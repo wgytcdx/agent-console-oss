@@ -1,6 +1,6 @@
 # Agent Console · 智能体指挥台
 
-[![Version](https://img.shields.io/badge/version-v0.12.2-10b981)](./android/app/build.gradle.kts)
+[![Version](https://img.shields.io/badge/version-v0.12.3-10b981)](./android/app/build.gradle.kts)
 [![Runtime](https://img.shields.io/badge/Hub-Node.js%2022%20%2B%20SQLite%20WAL-2563eb)](./hub)
 [![Android](https://img.shields.io/badge/Android-Jetpack%20Compose%20(minSdk%2026)-3ddc84)](./android)
 [![Zero Deps](https://img.shields.io/badge/dependencies-0%20npm%20packages-f59e0b)](./hub/src)
@@ -8,7 +8,7 @@
 
 面向多模型协同研发、实时额度统筹与多模态交付品控的**零外部依赖轻量中枢与双端（Web + Android）指挥工作台**。
 
-[实机演示图集](docs/product-showcase.md) · [核心特性](#-核心特性) · [典型使用场景](#-典型使用场景) · [系统架构](#-系统架构) · [快速开始](#-快速开始) · [目录与文档](#-目录结构与文档索引) · [Changelog](#changelog)
+[实机演示图集](docs/product-showcase.md) · [完全体六件套](#-完全体推荐形态六位一体发挥十倍协同威力) · [核心特性](#-核心特性) · [典型使用场景](#-典型使用场景) · [系统架构](#-系统架构) · [快速开始](#-快速开始) · [目录与文档](#-目录结构与文档索引) · [Changelog](#changelog)
 
 ---
 
@@ -31,6 +31,31 @@
 | ![实时额度看板](docs/images/showcase/05-quotas-and-ledger.webp) | ![可插拔个人智能体中心](docs/images/showcase/08-onboarding-plugins.webp) |
 
 > 📸 更多实机大图（**全视口沉浸审片灯箱、每小时智能巡检与 RSI 健康分简报、Mac/Win 节点探活矩阵、智能流水线建单器与移动端随身工作台**）请查阅 **[《Agent Console 全功能实机演示与产品宣传手册》](docs/product-showcase.md)**。
+
+---
+
+## 🏆 完全体推荐形态：六位一体发挥十倍协同威力
+
+Agent Console 采用可插拔架构，**单机仅需 Node.js 22 + 任一智能体即可 30 秒轻量跑通**；但若要真正释放本项目的全部设计潜力、跑出「全天候自治研发与多模态产线」的十倍乘数效应，强烈推荐组合以下**黄金六件套**：
+
+```mermaid
+flowchart TB
+    PA["🧠 个人主控 Agent<br/>(盯任务进度 · 拆单分配 · 预审把关)"] <-->|"双传输 MCP 总线"| HUB["⚡ Agent Console 中枢<br/>(状态机 · Git Worktree 沙箱 · 品控账本)"]
+    FS["🔔 飞书协同与告警<br/>(中断/待裁决/门禁提醒 · 每日秘书简报)"] <-->|"主动推送 & 异步回执"| HUB
+    MP["💎 Magpie 额度聚合网关<br/>(多源 API 路由 · 5h/7d 窗保 · 免费池消纳)"] <-->|"短期受限 Key · 实时探针"| HUB
+    HUB <-->|"并行调度 · 双盲方案 · 只读二审"| MA["🤖 多 Agent 专职执行群<br/>(Codex · Gemini · Claude · DSH · 混元/远端GPU)"]
+    TS["🌐 Tailscale 局域尾网组网<br/>(零公网暴露 · 跨设备端到端加密互联)"] --- DEV["💻📱 多端无缝协同<br/>Mac 主枢 · Windows 算力端 · 手机随身端"]
+    DEV <--> HUB
+```
+
+| 黄金组件 | 角色定位 | 为什么接入后会产生质变？ |
+| :--- | :--- | :--- |
+| **1. 多 Agent 专职执行群**<br/>*（任务处理主力）* | 异构并行实施与交叉审查 | 让不同模型各司其职（如 `Codex` 攻坚核心代码与只读二审、`Gemini / Claude` 处理前端视觉与长上下文架构、`DSH` 快速迭代、`混元 / 远端 GPU` 并行出图），通过**双盲独立方案 + 只读二审**消除单一模型盲区。 |
+| **2. 个人主控 Agent**<br/>*（盯任务进度 + 任务分配）* | 你的 7×24h 研发参谋长 | 将你日常对话的个人主力智能体（如 OpenClaw、Claude Code、本机 Codex 或自建秘书智能体）经内置 MCP 接入：自动替你**拆解大需求、按专长分配子任务、轮询紧盯在途进度与异常卡点**，只把最终拍板权留给你。 |
+| **3. 飞书通知与回执**<br/>*（运维告警提醒）* | 免盯盘主动触达神经末梢 | 任务执行中断、沙箱外网门禁待批、审查分歧阻塞、48h 临期额度预警与每日 `16:00` RSI 秘书简报实时推送到飞书，彻底告别人工守在屏幕前刷网页看板。 |
+| **4. 多端异构协同**<br/>*（Mac · Win · 手机端）* | 全场景算力与随身指挥权 | **Mac** 常驻核心中枢与全栈/Apple 构建，闲置 **Windows** 主机运行 `win-worker` 分担重型测试与桌面/安卓编译，离席外出时用 **Android 原生客户端 / 移动 Web** 一指审批门禁、看 Diff、挑片归档。 |
+| **5. Tailscale 局域网组网**<br/>*（私域安全互联）* | 零公网暴露跨端网络底座 | 免公网 IP、免繁琐端口映射与反向代理，一键将异地/局域网内的 Mac、Windows 节点与随身手机组成加密虚拟局域网，实现低延迟直连、跨机仓库同步与手机端流式 APK OTA 升级。 |
+| **6. Magpie 额度聚合网关**<br/>*（聚合各类 API 与免费额度）* | 算力成本最优调度大脑 | 统一纳管各家付费订阅周期窗（`5h/7d` 余量 `<20%` 自动排队保护、余量充裕自动升档旗舰模型）并**深度聚合各类免费 API 池与赠送体验包**——日常任务、巡检与标题整理优先吃满免费/临期额度，按任务签发短期受限 Key 实现零超支风险。 |
 
 ---
 
@@ -205,6 +230,9 @@ agent-console/
 ## Changelog
 
 > 后续每次版本变更均在此处简要记录核心更新。
+
+- **v0.12.3 增补「黄金六件套」完全体协同架构指南与宣传手册深化（Web & Android Build 49）**（2026-12-05）
+  - **在首页与核心文档系统阐述完全体六位一体协同范式**：在 `README.md`、`docs/product-showcase.md`、`docs/agent-onboarding.md` 与 `docs/pluggable-architecture.md` 补齐「多 Agent（任务处理）+ 个人 Agent（盯进度与分配）+ 飞书（运维告警提醒）+ 多端（Mac/Win/手机）+ Tailscale（私域组网）+ Magpie（聚合各类 API 与免费额度）」完整协同拓扑、分工矩阵与分阶段演进路线。
 
 - **v0.12.2 全功能实机演示图集与产品宣传手册、Mac 节点主机名掩码配置（Web & Android Build 48）**（2026-12-05）
   - **新增 10 幕 `@2x` 高清实机演示图集与《产品宣传手册》**：落地 [`docs/product-showcase.md`](docs/product-showcase.md) 与 `docs/images/showcase/*.webp` 全套实机渲染截图，并在首页 `README.md` 嵌入主视觉与 2×2 核心特性画廊，直观呈现三色血缘树、双盲二审 DAG、Worktree Diff、多通道视觉品控与全屏灯箱、多档实时额度、RSI 秘书简报、Mac+Win 算力农场与 4 驱动个人智能体中心。

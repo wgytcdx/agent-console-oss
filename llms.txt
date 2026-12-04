@@ -1,4 +1,4 @@
-# Agent Console (v0.12.2) — LLM & Agent Context Index
+# Agent Console (v0.12.3) — LLM & Agent Context Index
 
 > Self-hosted, zero-native-dependency multi-agent orchestration, Git Worktree sandbox, blind A/B planning, read-only code review, and quota/asset ledger console.
 

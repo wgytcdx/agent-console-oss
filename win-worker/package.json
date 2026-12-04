@@ -1,6 +1,6 @@
 {
   "name": "agent-console-win-worker",
-  "version": "0.12.2",
+  "version": "0.12.3",
   "private": true,
   "type": "module",
   "description": "Windows resident execution node worker for agent-console",
