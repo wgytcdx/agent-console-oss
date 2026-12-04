@@ -1,0 +1,44 @@
+# Agent Console (v0.12.1) — LLM & Agent Context Index
+
+> Self-hosted, zero-native-dependency multi-agent orchestration, Git Worktree sandbox, blind A/B planning, read-only code review, and quota/asset ledger console.
+
+## 1. Required Prerequisites (Minimum to Run)
+- **Node.js `>= 22.13.0`**: Uses built-in `node:sqlite` and native `fetch` (zero `npm install` binary build dependencies required for Hub).
+- **Private Config (`hub/config.json`, mode `0600`)**: Auto-generated via `npm --prefix hub run setup` (`./hub/scripts/node22 ./hub/scripts/setup.mjs --init`).
+- **Git CLI**: Required when binding local Git repositories for isolated `agent-task/<id>` worktrees and auto-landing; optional for pure text/research tasks.
+- **At Least One Execution Channel**:
+  1. **Zero-Gateway MCP Worker (Out-of-the-Box Default)**: Any MCP-connected AI agent claims tasks and submits deliverables via MCP tools (`task_claim` -> `task_submit_result`) with zero extra gateway or CLI needed.
+  2. **OpenAI-Compatible Direct API (`directProvider`)**: Configure `baseUrl` + `apiKeyEnv` in `hub/config.json`.
+  3. **Custom Personal Agent (`plugins.customAgents`)**: Register `mcp-worker`, `openai-compatible`, `cli`, or `webhook` agents.
+  4. **Optional Local CLIs / Magpie Gateway**: Codex CLI, Antigravity CLI, Grok CLI, or Magpie (`127.0.0.1:3425`).
+
+## 2. Dual-Transport Universal MCP Server
+Agent Console exposes identical JSON-RPC 2.0 MCP (`2024-11-05`) capabilities (`tools`, `prompts`, `resources`) over two transports:
+- **Stdio Transport**: `./hub/scripts/node22 ./hub/scripts/mcp-server.mjs` (auto-reads local `0600` credentials from `hub/data/dot-auth.json` or `hub/config.json`).
+- **Streamable HTTP Transport**: `POST http://127.0.0.1:42861/mcp` with header `Authorization: Bearer <TOKEN>` (and optional `X-Console-Actor: <agent-id>`).
+
+### Core MCP Tools (19 Tools)
+- **Onboarding & Pluggable Registry**:
+  - `console_onboarding_status`: Inspect required prerequisites, optional modules, MCP snippets, and prompts.
+  - `plugin_manage`: `list | upsert_agent | remove_agent | set_disabled_builtins | update_components | upsert_account | delete_account | upsert_asset | delete_asset`.
+- **Multi-Agent Collaboration Chain (Zero Proprietary CLI Required)**:
+  - `collab_configure`: Enable `blind` (independent A/B design) and/or `review` (read-only code second review) on a task.
+  - `collab_launch`: Launch `plan | merge | review | arbiter` stage.
+  - `collab_get_packet`: Fetch full collaboration state, Plan A/B texts, merge summary, and Git diff review packet.
+  - `collab_submit_job`: Submit `plan-*`, `merge`, `review` (`{blockers, suggestions}`), or `arbiter` (`{decision, headline, reason}`) directly over MCP.
+  - `collab_resolve`: Resolve review blockers or apply third-party arbiter verdict.
+- **Agent Worker Lifecycle**:
+  - `task_split`: Decompose a parent task into parallel child tasks.
+  - `task_claim`: Claim a task by `task_id` or next queued task for `assignee`; prepares Git Worktree and returns `TASK.md` brief.
+  - `task_report_progress`: Append real-time progress to `PROGRESS.md` and WebSocket stream.
+  - `task_ask_question`: Pause task and raise a human-in-the-loop gate question.
+  - `task_submit_result`: Consolidate Git Worktree commits, write `REPLY.md` + `outputs/*`, and transition task to `待验收` (Pending Review).
+- **Console Administration & Inspection**:
+  - `console_quotas_and_health`, `console_list_tasks`, `console_get_task`, `console_create_task`, `console_task_action`, `console_policy_and_admin`, `console_request`.
+
+## 3. Key Documentation & Release SOP Map
+- [AGENTS.md](./AGENTS.md): **Mandatory Dual-Repo Release SOP** — NEVER edit `../agent-console-oss` directly (blocked by pre-commit hook); always develop in `agent-console` and run `npm --prefix hub run release:sync` after committing.
+- [README.md](./README.md): Project overview, prerequisites matrix, 3-step quick start, and changelog.
+- [docs/agent-onboarding.md](./docs/agent-onboarding.md): Step-by-step human & agent onboarding guide + 6 copy-pasteable prompts.
+- [docs/pluggable-architecture.md](./docs/pluggable-architecture.md): Componentized configuration reference for Agents, Personal Agents, Feishu/Webhooks, Quotas, Accounts, and External Assets.
+- [TASK_LIFECYCLE.md](./TASK_LIFECYCLE.md): Authoritative state machine, gates, participants, and release pipeline contract.

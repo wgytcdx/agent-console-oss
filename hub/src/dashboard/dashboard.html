@@ -1,0 +1,574 @@
+<!doctype html>
+<html lang="zh-CN" data-style="codex" data-mode="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>智能体指挥台 · 工作台与实时额度</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="apple-touch-icon" href="/favicon.svg">
+<link rel="stylesheet" href="/dashboard.css">
+<script type="module" src="/dashboard.js"></script>
+</head>
+<body>
+<main>
+  <header class="topbar">
+    <div class="brand" title="多 Agent 协同派单与实时额度">
+      <img src="/favicon.svg" alt="" class="brand-mark" width="28" height="28">
+      <div class="brand-row">
+        <h1>智能体指挥台</h1>
+        <span id="auth-badge" class="tag s-neu"><i class="lamp"></i>未连接</span>
+        <span id="top-build-pill" class="tag s-neu mono" hidden></span>
+        <span id="collected" class="meta mono topbar-collected"></span>
+      </div>
+    </div>
+    <div class="appearance topbar-actions" aria-label="快捷操作与个人设置">
+      <button id="open-onboarding-btn" type="button" class="btn outline sm" hidden title="环境必要条件自检、一键复制智能体接入提示词与个人智能体注册">🧭 接入与插件</button>
+      <button id="quick-create" type="button" class="btn primary sm" hidden>＋ 新建任务</button>
+      <div class="notif-wrap" id="notif-wrap" hidden>
+        <button id="notif-btn" type="button" class="btn outline sm notif-btn" aria-expanded="false" aria-controls="notif-panel" title="任务关键节点消息提醒">
+          🔔 消息 <span id="notif-badge" class="badge-count notif-badge" hidden>0</span>
+        </button>
+        <div id="notif-panel" class="notif-panel card" role="region" aria-label="任务关键节点通知中心" hidden>
+          <div class="notif-panel-head">
+            <strong>🔔 任务关键节点提醒</strong>
+            <div class="actions">
+              <button id="notif-sys-perm" type="button" class="btn ghost sm" hidden>开启系统通知</button>
+              <button id="notif-clear" type="button" disabled class="btn ghost sm">全部已读</button>
+            </div>
+          </div>
+          <div id="notif-list" class="notif-list">
+            <div class="empty">暂无任务节点消息</div>
+          </div>
+        </div>
+      </div>
+      <div class="avatar-wrap" id="avatar-wrap">
+        <button id="avatar-btn" type="button" class="avatar-trigger" aria-expanded="false" aria-controls="avatar-dropdown" title="账户、外观与交互偏好">
+          <span class="avatar-circle" id="avatar-circle" aria-hidden="true">
+            <span id="avatar-initial">管</span>
+            <i id="avatar-dot" class="avatar-dot"></i>
+          </span>
+          <span class="avatar-caret" aria-hidden="true">▾</span>
+        </button>
+        <div id="avatar-dropdown" class="avatar-dropdown card" role="region" aria-label="个人与工作台分类设置" hidden>
+          <section class="avatar-cat" aria-label="账户与连接会话">
+            <div class="avatar-cat-title">账户与连接会话</div>
+            <div class="avatar-profile-row">
+              <span class="avatar-circle lg" id="avatar-menu-circle" aria-hidden="true">管</span>
+              <div class="avatar-profile-info">
+                <strong id="avatar-role-title">未连接会话</strong>
+                <span id="avatar-role-sub" class="meta">连接配对口令后可开启全功能派单</span>
+              </div>
+              <button id="logout" type="button" class="btn danger sm" hidden>断开连接</button>
+            </div>
+          </section>
+          <section class="avatar-cat" aria-label="外观与主题风格">
+            <div class="avatar-cat-title">外观与主题风格</div>
+            <div class="avatar-setting-stack">
+              <span class="meta">界面风格</span>
+              <div class="seg avatar-seg" id="seg-style" role="group" aria-label="界面风格">
+                <button type="button" data-v="codex">Codex</button>
+                <button type="button" data-v="antigravity">Antigravity</button>
+                <button type="button" data-v="claude">Claude Code</button>
+              </div>
+            </div>
+            <div class="avatar-setting-stack">
+              <span class="meta">显示模式</span>
+              <div class="seg avatar-seg" id="seg-mode" role="group" aria-label="显示模式">
+                <button type="button" data-v="dark">深色</button>
+                <button type="button" data-v="light">浅色</button>
+                <button type="button" data-v="system">跟随系统</button>
+              </div>
+            </div>
+          </section>
+          <section class="avatar-cat" aria-label="交互与通知偏好">
+            <div class="avatar-cat-title">交互与通知偏好</div>
+            <label class="avatar-pref-row check" for="reduce">
+              <span class="avatar-pref-label">减少动效</span>
+              <input type="checkbox" class="sw" id="reduce">
+            </label>
+            <div class="avatar-pref-row">
+              <span class="avatar-pref-label">浏览器桌面通知</span>
+              <button id="avatar-notif-perm" type="button" class="btn outline sm">点击授权</button>
+            </div>
+          </section>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <div id="boot-state" class="boot-state" role="status" aria-live="polite"><span class="boot-spinner" aria-hidden="true"></span>正在连接智能体指挥台…</div>
+
+  <form id="unlock" class="unlock-card" hidden>
+    <h2>连接智能体指挥台</h2>
+    <dl class="connection-modes">
+      <dt>配对口令</dt><dd>创建任务、派单和确认巡检</dd>
+      <dt>只读令牌</dt><dd>查看任务、额度和节点状态</dd>
+    </dl>
+    <p class="meta">首次连接后，此浏览器会记住会话。</p>
+    <div class="controls">
+      <input id="token" class="field" type="password" required autocomplete="off" spellcheck="false" placeholder="输入配对令牌（全功能）或看板只读令牌">
+      <button class="btn primary" type="submit">连接指挥台</button>
+    </div>
+  </form>
+
+  <p id="status" role="status" aria-live="polite"></p>
+
+  <div id="dashboard" hidden>
+    <nav class="main-tabs" id="main-tabs" aria-label="主导航">
+      <div class="nav-tabs-scroll" role="tablist" aria-label="主导航视图">
+        <button type="button" class="nav-tab" id="tab-tasks" role="tab" aria-controls="view-tasks" data-tab="tasks"><span class="wide-label">工作台 · 任务与派单</span><span class="compact-label">工作台</span> <span id="nav-tasks-count" class="badge-count">0</span></button>
+        <button type="button" class="nav-tab" id="tab-sweep" role="tab" aria-controls="view-sweep" data-tab="sweep"><span class="wide-label">智能巡检 · 每小时</span><span class="compact-label">巡检</span> <span id="nav-sweep-count" class="badge-count">0</span></button>
+        <button type="button" class="nav-tab" id="tab-quotas" role="tab" aria-controls="view-quotas" data-tab="quotas"><span class="wide-label">实时额度</span><span class="compact-label">额度</span></button>
+        <button type="button" class="nav-tab" id="tab-farm" role="tab" aria-controls="view-farm" data-tab="farm"><span class="wide-label">农场与策略</span><span class="compact-label">农场</span></button>
+      </div>
+      <div class="nav-tools">
+        <span id="quarantine-pill" class="tag s-warn mono quarantine-pill" hidden></span>
+        <span id="route" class="meta mono"></span>
+        <button id="refresh" type="button" class="btn outline sm">刷新</button>
+      </div>
+    </nav>
+
+    <!-- G1: global "needs me" action inbox — every pending human decision across all tabs, one tap away -->
+    <section id="action-inbox" class="action-inbox" aria-label="待我处理">
+      <span class="action-inbox-label">待我处理</span>
+      <div id="action-inbox-items" class="action-inbox-items" role="list"></div>
+    </section>
+    <!-- TAB 1: WORKBENCH (TASKS & DISPATCH) -->
+    <section id="view-tasks" class="tab-view" role="tabpanel" aria-labelledby="tab-tasks" hidden>
+      <div class="workbench">
+        <aside class="wb-sidebar">
+          <div class="wb-filter-box" title="快捷键：↑/↓ 或 j/k 巡检切换任务">
+            <div class="wb-filter-row1">
+              <input id="t-search" class="field wb-search-input" type="search" placeholder="搜索标题、说明或 #短号…" autocomplete="off" aria-label="搜索任务">
+              <select id="t-proj-filter" class="field select wb-proj-select" aria-label="按本地项目筛选">
+                <option value="">全部项目</option>
+              </select>
+              <button id="btn-collapse-all" type="button" class="btn ghost sm icon-tool-btn" title="全部折叠子任务树" aria-label="全部折叠">⊟</button>
+              <button id="btn-normalize-titles" type="button" class="btn outline sm icon-tool-btn" title="批量整理当前列表标题" aria-label="整理标题" hidden>✨</button>
+              <button id="btn-mobile-filters" type="button" class="btn outline sm wb-mobile-filter-btn" aria-expanded="false" aria-controls="wb-filter-more">筛选<span class="n" hidden>0</span></button>
+            </div>
+            <div id="wb-filter-more" class="wb-filter-more">
+            <div class="wb-filter-row2">
+              <div id="t-queue" class="seg wb-queue-seg" role="group" aria-label="任务队列视图">
+                <button type="button" data-queue="active" aria-pressed="true" title="默认工作队列：未完结活单与发布异常单">工作队列 <span class="n">0</span></button>
+                <button type="button" data-queue="archive" aria-pressed="false" title="历史归档：已通过且无发布异常的终态任务">历史归档 <span class="n">0</span></button>
+              </div>
+              <div id="t-scope" class="chips wb-scope-chips" role="group" aria-label="任务来源">
+                <button type="button" class="chip" data-scope="mine" aria-pressed="true" title="你创建或派发的任务">我的 <span>0</span></button>
+                <button type="button" class="chip" data-scope="system" aria-pressed="false" title="协作子任务、巡检与自迭代等系统托管任务">系统 <span>0</span></button>
+                <button type="button" class="chip" data-scope="all" aria-pressed="false" title="我的 + 系统">全部来源 <span>0</span></button>
+              </div>
+              <button id="btn-toggle-status-chips" type="button" class="btn ghost sm icon-tool-btn wb-chips-toggle" aria-expanded="true" aria-controls="t-filters" title="展开/收起状态筛选栏">▾</button>
+            </div>
+            <div class="chips" id="t-filters" role="group" aria-label="任务状态筛选"></div>
+            <div class="wb-filter-row3">
+              <div id="wb-archive-hint-slot" class="wb-row3-left"><div id="t-archive-hint" class="wb-archive-hint" hidden></div></div>
+              <div id="t-layout" class="seg wb-layout-seg" role="group" aria-label="列表布局">
+                <button type="button" data-layout="flat" aria-pressed="true" title="平铺：全部按最新时间倒序">平铺</button>
+                <button type="button" data-layout="group" aria-pressed="false" title="分组：需处理 / 异常 / 运行中 / 等待中 / 已完成，组内仍按最新时间倒序">分组</button>
+              </div>
+            </div>
+            </div>
+          </div>
+          <div id="task-tree" class="task-tree" aria-busy="true">
+            <div class="skeleton-card" aria-hidden="true"><i></i><i></i><i></i></div>
+            <div class="skeleton-card" aria-hidden="true"><i></i><i></i><i></i></div>
+            <div class="skeleton-card" aria-hidden="true"><i></i><i></i><i></i></div>
+          </div>
+        </aside>
+
+        <div class="wb-main">
+          <div id="wb-mobile-back" class="wb-mobile-back">
+            <button id="wb-mobile-back-btn" type="button" class="btn outline sm">‹ 返回列表</button>
+            <span id="wb-mobile-back-title" class="wb-mobile-back-title">任务详情</span>
+          </div>
+          <section id="task-filter-empty" class="filter-empty" hidden>
+            <h3 id="task-filter-empty-title">没有匹配的任务</h3>
+            <p id="task-filter-empty-desc" class="meta">调整搜索词或清除筛选，再选择要查看的任务。</p>
+            <div class="actions filter-empty-actions">
+              <button type="button" id="view-archive-matches" class="btn primary sm" hidden>查看历史归档</button>
+              <button type="button" id="clear-task-filters" class="btn outline sm">清除筛选</button>
+            </div>
+          </section>
+          <div id="task-detail" class="detail-pane">
+            <div class="detail-card skeleton-detail" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: HOURLY SMART SWEEP -->
+    <section id="view-sweep" class="tab-view" role="tabpanel" aria-labelledby="tab-sweep" hidden>
+      <div class="sweep-header-card card">
+        <div class="sweep-head-row">
+          <div>
+            <h2>智能巡检 · 每小时动态规划 <span id="sweep-date" class="meta mono"></span></h2>
+            <p class="meta">每 1 小时自动结合「临期赠送积分」「充裕会员窗口」与「本地活跃项目」生成执行计划建议，点击开始二次确认后立即执行。</p>
+          </div>
+          <div class="actions">
+            <label id="auto-sweep-wrap" class="check" title="开启后，落在零现金免费池且预估 ≤12万 tokens 的已建任务将自动执行">
+              <input type="checkbox" class="sw" id="auto-sweep-toggle">免费池自动执行
+            </label>
+            <button id="sweep-poll-now" type="button" class="btn outline sm">立即重新巡检</button>
+          </div>
+        </div>
+        <div id="auto-sweep-banner" class="auto-banner" hidden></div>
+        <p id="sweep-status" role="status" aria-live="polite"></p>
+      </div>
+
+      <!-- P0: actionable plan first (pending suggestions → expiring credits), diagnostics after -->
+      <div id="sweep-sections" class="sweep-sections"></div>
+
+      <section id="rsi-secretary-panel" class="card rsi-panel" aria-label="系统自检与秘书简报">
+        <div class="sweep-head-row rsi-head-row">
+          <div>
+            <h2>系统自检（RSI）与秘书简报 <span id="rsi-health-tag" class="tag s-ok">健康分 --</span></h2>
+            <p id="rsi-subtitle" class="meta">聚合失败七分类、二审阻断与避让热点，所有自演进建议均由人工确认后一键立项。</p>
+          </div>
+          <div class="actions">
+            <select id="rsi-days-select" class="field select sm" aria-label="RSI 统计时间窗">
+              <option value="7" selected>近 7 天</option>
+              <option value="14">近 14 天</option>
+              <option value="30">近 30 天</option>
+            </select>
+            <button id="rsi-refresh-btn" type="button" class="btn outline sm">刷新诊断</button>
+            <button id="rsi-push-brief-btn" type="button" class="btn primary sm" hidden>推送简报</button>
+          </div>
+        </div>
+        <div id="rsi-body" class="rsi-body">
+          <p class="meta">正在加载系统自检与秘书简报…</p>
+        </div>
+      </section>
+    </section>
+
+    <!-- TAB 3: LIVE QUOTA BOARD -->
+    <section id="view-quotas" class="tab-view" role="tabpanel" aria-labelledby="tab-quotas" hidden>
+      <dl id="metrics" class="cards"></dl>
+      <section id="external-assets-section" aria-label="真实外部资产与体验包台账">
+        <div class="sweep-head-row assets-head-row">
+          <h2>真实外部资产与体验包台账 <span id="assets-summary" class="meta"></span></h2>
+          <div class="actions">
+            <span id="assets-bridge-badge"></span>
+            <button id="assets-refresh" type="button" class="btn outline sm">刷新外部资产</button>
+          </div>
+        </div>
+        <div id="assets-comp-banner" class="auto-banner tripped" hidden></div>
+        <div id="external-assets-grid" class="grid"></div>
+        <details id="external-assets-more" class="tier-fold" hidden>
+          <summary class="tier-head tier-fold-summary"><span class="tier-fold-caret">▸</span><span class="assets-more-label">其余资产</span></summary>
+          <div id="external-assets-more-grid" class="grid aligned-grid"></div>
+        </details>
+      </section>
+      <section>
+        <div class="sweep-head-row section-head-row">
+          <h2>供应商额度 <span id="quota-count" class="meta"></span></h2>
+          <div class="actions">
+            <span id="quota-refresh-hint" class="meta"></span>
+            <button id="quota-refresh-all" type="button" class="btn outline sm">API 刷新额度与状态</button>
+          </div>
+        </div>
+        <div class="filters">
+          <div class="chips" id="f-group" role="group" aria-label="类别"></div>
+          <div class="chips" id="f-level" role="group" aria-label="额度情况"></div>
+          <label class="model-filter">
+            <span class="meta">模型</span>
+            <input id="f-model" class="field" list="model-list" placeholder="输入模型名筛选，如 gpt-6.2-sol、claude" autocomplete="off" spellcheck="false">
+            <button id="f-model-clear" type="button" class="btn ghost sm" hidden>清除</button>
+          </label>
+          <datalist id="model-list"></datalist>
+        </div>
+        <div id="quotas"></div>
+      </section>
+      <section id="node-usage-section" aria-label="节点与 Agent 双维度用量台账">
+        <h2>节点 × Agent 双维度用量台账</h2>
+        <div class="table-wrap">
+          <table class="quota-ledger-table">
+            <thead><tr><th>执行节点</th><th>Agent</th><th class="num">运行次数</th><th class="num">完成 / 失败</th><th class="num">累计 Tokens</th><th class="num">实扣 USD</th><th class="num">最近执行</th></tr></thead>
+            <tbody id="node-usage-body"></tbody>
+          </table>
+        </div>
+        <div id="node-usage-pager" class="ledger-pager" role="navigation" aria-label="用量台账翻页" hidden></div>
+      </section>
+      <section id="runs-ledger-section" aria-label="最近运行与对账">
+        <h2>最近运行与对账</h2>
+        <div class="table-wrap">
+          <table class="quota-ledger-table runs-ledger-table">
+            <thead><tr><th>状态</th><th>节点</th><th>任务</th><th>线路</th><th class="num">Tokens</th><th class="num">实扣 USD</th><th>归因</th><th>启动时间</th></tr></thead>
+            <tbody id="runs"></tbody>
+          </table>
+        </div>
+        <div id="runs-pager" class="ledger-pager" role="navigation" aria-label="运行与对账翻页" hidden></div>
+      </section>
+    </section>
+
+    <!-- TAB 4: FARM & POLICY -->
+    <section id="view-farm" class="tab-view" role="tabpanel" aria-labelledby="tab-farm" hidden>
+      <div class="farm-head">
+        <div>
+          <h2>本机探活与调度策略</h2>
+          <p class="meta">实时查看 Mac 连通状态、各执行池并发上限与单源热生效策略记录。</p>
+        </div>
+        <button id="farm-wake" type="button" class="btn primary sm">唤醒并重新探活</button>
+      </div>
+      <section id="build-status-bar" class="card build-status-card" aria-label="平台自举版本与平滑热重载">
+        <div class="sweep-head-row">
+          <div>
+            <h3>平台自举版本与平滑热重载</h3>
+            <p id="build-meta-line" class="meta mono">正在读取 Hub 构建信息…</p>
+          </div>
+          <div class="actions">
+            <span id="build-drain-badge"></span>
+            <button id="hub-reload-btn" type="button" class="btn outline sm" hidden>⟳ 平滑热重载 Hub</button>
+          </div>
+        </div>
+      </section>
+      <section id="nodes-status-section" aria-label="多节点执行状态">
+        <div class="sweep-head-row section-head-row">
+          <h2>执行节点状态（Mac / Win）</h2>
+          <div class="actions">
+            <button id="nodes-refresh-btn" type="button" class="btn outline sm">探测 Win 节点</button>
+          </div>
+        </div>
+        <div id="nodes-grid" class="grid"></div>
+      </section>
+      <div id="farm-grid" class="grid"></div>
+      <section>
+        <h2>执行池并发上限与单源策略变更记录</h2>
+        <div id="policy-box" class="card"></div>
+      </section>
+    </section>
+  </div>
+</main>
+<!-- Narrow screens: floating shortcut back to the task list after auto-scrolling into the detail pane -->
+<button id="back-to-list" type="button" class="fab-back" hidden>↑ 返回列表</button>
+
+<!-- Modal Task Composer (Preserves Draft on Collapse/Reopen!) -->
+<dialog id="composer-dialog" class="composer-dialog" aria-label="新建任务弹窗">
+  <div id="composer-card" class="composer-card">
+    <div class="composer-head">
+      <h3>新建任务</h3>
+      <span class="meta">支持 Markdown，收起后自动保留草稿。<span class="wide-label">按 ⌘+Enter 快速创建并开始。</span></span>
+      <button id="composer-reset" type="button" class="btn ghost sm">清空草稿</button>
+      <button id="composer-close" type="button" class="btn outline sm">收起 ✕</button>
+    </div>
+    <div id="c-expiring-preset-bar" class="expiring-preset-bar" hidden></div>
+    <textarea id="c-desc" class="composer-textarea" rows="5" placeholder="像与 AI 助手对话一样描述你要完成的任务…&#10;例如：为 agent-console 补充异常推送联调测试并检查边界情况"></textarea>
+    <div class="composer-bar composer-bar-stacked">
+      <div class="composer-row-primary">
+        <label class="inline-field">
+          <span class="meta">执行者</span>
+          <span id="c-agent-icon" class="agent-chip-inline"></span>
+          <select id="c-assignee" class="field select sm">
+            <option value="whale">DSH (免费主力)</option>
+            <option value="dot">本机 Codex (全接口权限)</option>
+            <option value="codex">Codex (auto · 6.2 sol)</option>
+            <option value="gemini">Gemini (Antigravity · 含 gemini-4)</option>
+            <option value="claude">Claude(Anti) (经 Antigravity 通道)</option>
+            <option value="grok">Grok (联网文本调研)</option>
+            <option value="cloudbase-image">CloudBase 混元批生图 (hy-image 10万张池)</option>
+            <option value="alice">远端协同 (飞书/浏览器/远程GPU)</option>
+            <option value="">暂不分派</option>
+          </select>
+        </label>
+        <label class="inline-field" id="c-model-field">
+          <span class="meta">执行模型</span>
+          <select id="c-model" class="field select sm" aria-label="执行模型（默认自动优选不变）">
+            <option value="">默认自动优选（不变）</option>
+          </select>
+        </label>
+        <label class="inline-field">
+          <span class="meta">执行节点</span>
+          <select id="c-node" class="field select sm">
+            <option value="mac">Mac 本机</option>
+            <option value="win">Win (win-worker · 配置的 Tailscale 地址)</option>
+          </select>
+        </label>
+        <div class="proj-picker" id="c-proj-picker">
+          <span class="meta">本地项目</span>
+          <div class="proj-dropdown-wrap">
+            <input id="c-repo-search" class="field sm proj-input" type="text" autocomplete="off" spellcheck="false" placeholder="搜索或选择本地项目（如 agent-console）…">
+            <input id="c-repo" type="hidden" value="">
+            <button id="c-repo-clear" type="button" class="btn ghost sm" hidden>✕</button>
+            <div id="c-repo-menu" class="proj-menu" hidden></div>
+          </div>
+        </div>
+      </div>
+      <div id="c-model-custom-row" class="composer-custom-model-row" hidden>
+        <span class="meta">自定义模型</span>
+        <input id="c-model-custom" class="field sm mono" type="text" autocomplete="off" spellcheck="false" placeholder="输入渠道/模型名，例如 carbon-bridge/gemini-4-carbon 或 workbuddy/glm-5.3">
+      </div>
+      <div class="composer-row-drawers">
+        <div class="actions">
+          <button id="c-image-toggle" type="button" class="btn outline sm">🎨 生图/视频与参考图 ▾</button>
+          <button id="c-more-toggle" type="button" class="btn outline sm">⚙ 高级与流水线 ▾</button>
+        </div>
+        <span class="meta mono composer-shortcut-hint">⌘ + Enter 快捷派发</span>
+      </div>
+    </div>
+    <div id="c-node-health" class="node-preflight-box" hidden></div>
+    <div id="c-image-bar" class="composer-bar composer-image-bar" hidden>
+      <label class="inline-field">
+        <span class="meta" title="目标生图/生视频模型与资产">目标模型</span>
+        <select id="c-image-target" class="field select sm">
+          <option value="">单通道跟随执行者（默认）</option>
+          <option value="cloudbase-hy-image">CloudBase 混元 hy-image-v3.5</option>
+          <option value="bailian-qwen-mt-image">百炼 qwen-mt-image-2.0（DSH关联）</option>
+          <option value="bailian-qwen-image-21">百炼 qwen-image-2.1（DSH关联）</option>
+          <option value="gemini-image">Gemini 创意生图</option>
+          <option value="alice-gpu">远端 GPU (ComfyUI)</option>
+          <option value="alice-flow-browser">Flow · 生图/生视频（实例额度 · 仅远端浏览器）</option>
+          <option value="alice-gemini-browser">Gemini · 生图/生视频（限流制 · 仅远端浏览器）</option>
+        </select>
+      </label>
+      <label class="inline-field">
+        <span class="meta" title="参考图上传（可选 PNG/JPG/WebP）">参考图</span>
+        <input id="c-ref-file" class="field sm" type="file" accept="image/png,image/jpeg,image/webp">
+      </label>
+      <button id="c-ref-clear" type="button" class="btn ghost sm" hidden>清除参考图</button>
+      <label class="inline-field">
+        <span class="meta" title="生成张数（1~20）">张数</span>
+        <input id="c-image-count" class="field sm image-count-input" type="number" min="1" max="20" value="4">
+      </label>
+      <span id="c-ref-preview-name" class="meta mono" hidden></span>
+    </div>
+    <div id="c-arena-bar" class="composer-bar composer-arena-bar" aria-label="多通道对比生成" hidden>
+      <span class="meta">多通道对比生成（可选 · 同时用 ≥2 个通道生成并横向挑图，单模型无需勾选）</span>
+      <div class="arena-channel-list" id="c-arena-channels">
+        <label class="check arena-opt"><input type="checkbox" class="arena-channel-cb" value="cloudbase-image">CloudBase 混元</label>
+        <label class="check arena-opt"><input type="checkbox" class="arena-channel-cb" value="gemini">Gemini 创意出图</label>
+        <label class="check arena-opt"><input type="checkbox" class="arena-channel-cb" value="bailian-expiring">百炼临期包(DSH)</label>
+        <label class="check arena-opt"><input type="checkbox" class="arena-channel-cb" value="alice">远端 GPU</label>
+        <label class="check arena-opt"><input type="checkbox" class="arena-channel-cb" value="alice-flow">Flow 浏览器(仅远端)</label>
+        <label class="check arena-opt"><input type="checkbox" class="arena-channel-cb" value="alice-gemini-web">Gemini 浏览器(仅远端)</label>
+      </div>
+      <span id="c-arena-hint" class="meta mono" hidden></span>
+    </div>
+    <div id="c-selected-repo" class="selected-repo meta mono" hidden></div>
+    <div id="c-more" class="composer-more" hidden>
+      <div class="more-grid">
+        <label class="stack-field">
+          <span class="meta">任务标题（可选，默认提取第一行）</span>
+          <input id="c-title" class="field full" type="text" placeholder="留空自动生成">
+        </label>
+        <label class="stack-field">
+          <span class="meta">负责人</span>
+          <select id="c-lead" class="field select full">
+            <option value="whale">DSH</option>
+            <option value="dot">本机 Codex</option>
+            <option value="alice">远端协同</option>
+            <option value="codex">Codex</option>
+            <option value="gemini">Gemini</option>
+            <option value="claude">Claude(Anti)</option>
+            <option value="grok">Grok</option>
+            <option value="cloudbase-image">CloudBase 混元批生图</option>
+          </select>
+        </label>
+        <label class="stack-field">
+          <span class="meta">前置依赖任务（可选，前置通过后自动接续启动）</span>
+          <select id="c-depends" class="field select full">
+            <option value="">无前置依赖</option>
+          </select>
+        </label>
+        <label class="stack-field stack-field-wide">
+          <span class="meta">验收标准（可选，供只读审查对照）</span>
+          <input id="c-criteria" class="field full" type="text" placeholder="留空不影响执行">
+        </label>
+      </div>
+      <div class="more-switches">
+        <label class="check"><input type="checkbox" class="sw" id="c-auto-approve">完成后自动验收（用于串联流水线中间步骤）</label>
+        <label class="check"><input type="checkbox" class="sw" id="c-blind">开启双盲独立方案</label>
+        <select id="c-sides" class="field select sm" hidden>
+          <option value="plan-dsh,plan-codex">DSH + Codex</option>
+          <option value="plan-codex,plan-claude">Codex + Claude(Anti)</option>
+          <option value="plan-codex,plan-gemini">Codex + Gemini</option>
+          <option value="plan-gemini,plan-claude">Gemini + Claude(Anti)</option>
+        </select>
+        <label class="check"><input type="checkbox" class="sw" id="c-review">开启只读代码/交付审查（最多2轮）</label>
+      </div>
+    </div>
+    <div class="composer-submit-row">
+      <span id="c-hint" class="meta"></span>
+      <div class="actions">
+        <button id="c-create-only" type="button" class="btn outline">仅创建<span class="wide-label">（加入待启动）</span></button>
+        <button id="c-create-start" type="button" class="btn primary"><span class="wide-label">创建并立即开始 ↵</span><span class="compact-label">创建并开始</span></button>
+      </div>
+    </div>
+  </div>
+</dialog>
+
+<!-- Onboarding, Prompts & Pluggable Agents Dialog -->
+<dialog id="onboarding-dialog" class="composer-dialog onboarding-dialog" aria-label="接入向导与可插拔组件中心">
+  <div class="composer-card onboarding-card">
+    <div class="composer-head">
+      <h3>🧭 开箱接入向导与可插拔组件中心</h3>
+      <span class="meta">面向人类用户与智能体双向友好 · 支持零网关 MCP 协作接入</span>
+      <button id="onboarding-refresh" type="button" class="btn ghost sm">↻ 重新自检</button>
+      <button id="onboarding-close" type="button" class="btn outline sm">关闭 ✕</button>
+    </div>
+    <div class="seg onboarding-tabs" id="onboarding-tabs" role="tablist" aria-label="接入与插件分页">
+      <button type="button" data-ob-tab="prereq" aria-pressed="true">① 必要环境与组件状态</button>
+      <button type="button" data-ob-tab="prompts" aria-pressed="false">② 一键复制提示词与 MCP</button>
+      <button type="button" data-ob-tab="plugins" aria-pressed="false">③ 个人智能体与角色插拔</button>
+    </div>
+    <div id="ob-pane-prereq" class="ob-pane"></div>
+    <div id="ob-pane-prompts" class="ob-pane" hidden></div>
+    <div id="ob-pane-plugins" class="ob-pane" hidden></div>
+  </div>
+</dialog>
+
+<!-- Secondary Confirmation Modal (NO Password Box!) -->
+<dialog id="confirm-dialog">
+  <form id="confirm-form" method="dialog">
+    <h2 id="confirm-title">确认开始执行</h2>
+    <p id="confirm-desc" class="confirm-desc"></p>
+    <div id="confirm-meta" class="confirm-meta mono"></div>
+    <p id="confirm-error" role="alert" class="err-text"></p>
+    <div class="actions end">
+      <button id="confirm-cancel" type="button" class="btn outline">取消</button>
+      <button id="confirm-alternate" type="submit" class="btn outline" hidden>仅验收通过、不自动发布</button>
+      <button id="confirm-ok" type="submit" class="btn primary">确认开始执行</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Fullscreen Lightbox Image Viewer (Full-Viewport Stage + Bottom Translucent Eval Scrim) -->
+<dialog id="lightbox-dialog" class="lightbox-dialog" aria-label="图片放大预览">
+  <div class="lb-shell">
+    <header class="lb-topbar">
+      <span id="lb-hint" class="meta lb-top-hint" hidden>滚轮 / + - 0 缩放 · 拖拽平移 · 方向键翻页</span>
+      <div class="lb-actions">
+        <button id="lb-zoom-pill" type="button" class="btn outline sm lb-float-btn" hidden title="点击还原 100% 缩放">100%</button>
+        <a id="lb-raw-link" class="btn outline sm lb-float-btn lb-desktop-only" target="_blank" rel="noopener noreferrer">↗ 原图</a>
+        <button id="lb-close" type="button" class="btn outline sm lb-float-btn" aria-label="关闭大图">✕ 关闭</button>
+      </div>
+    </header>
+    <div id="lb-stage" class="lb-stage">
+      <button id="lb-prev" type="button" class="lb-nav lb-prev" aria-label="上一张">‹</button>
+      <div id="lb-img-wrap" class="lb-img-wrap">
+        <img id="lb-img" alt="">
+      </div>
+      <div id="lb-status" class="lb-status" hidden aria-live="polite">
+        <span class="boot-spinner" aria-hidden="true"></span>
+        <span id="lb-status-text">正在加载图片…</span>
+        <button id="lb-retry" type="button" class="btn outline sm lb-float-btn" hidden>重试</button>
+      </div>
+      <button id="lb-next" type="button" class="lb-nav lb-next" aria-label="下一张">›</button>
+    </div>
+    <footer class="lb-foot">
+      <div id="lb-eval-badge" class="lb-eval-overlay img-eval-line" hidden></div>
+      <div class="lb-foot-row">
+        <div class="lb-meta-left">
+          <span id="lb-counter" class="tag s-ac mono">1 / 1</span>
+          <span id="lb-title" class="lb-title mono"></span>
+        </div>
+        <div class="lb-actions">
+          <button id="lb-select-btn" type="button" class="btn outline sm lb-float-btn">☐ 选片定稿</button>
+        </div>
+      </div>
+    </footer>
+  </div>
+</dialog>
+<!-- Global Toast Feedback Stack (top-layer popover so it stays visible above open dialogs) -->
+<div id="toast-stack" class="toast-stack" popover="manual" role="region" aria-label="操作提示" aria-live="polite"></div>
+</body>
+</html>

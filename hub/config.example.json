@@ -1,0 +1,67 @@
+{
+  "token": "replace-with-at-least-32-random-characters-chmod-0600",
+  "port": 42861,
+  "tailscaleIp": "",
+  "magpie": {
+    "enabled": false,
+    "url": "http://127.0.0.1:3425"
+  },
+  "externalAssets": {
+    "seedPreset": "clean"
+  },
+  "directProvider": {
+    "enabled": false,
+    "baseUrl": "https://api.openai.com/v1",
+    "apiKeyEnv": "AGENT_CONSOLE_OPENAI_API_KEY",
+    "model": "gpt-4o-mini",
+    "reviewModel": "gpt-4o-mini"
+  },
+  "notifications": {
+    "webhook": {
+      "enabled": false,
+      "url": "",
+      "format": "auto"
+    }
+  },
+  "plugins": {
+    "disabledAgents": [],
+    "customAgents": [
+      {
+        "id": "my-agent",
+        "name": "我的个人智能体",
+        "driver": "mcp-worker",
+        "enabled": false,
+        "supports_lead": true,
+        "supports_code": true,
+        "supports_media": false,
+        "description": "示例：通过 MCP 主动领单与回执的外部或个人智能体"
+      }
+    ]
+  },
+  "identityLabels": {
+    "agents": {
+      "admin": "管理员"
+    },
+    "providers": {
+      "direct": "OpenAI 兼容直连"
+    }
+  },
+  "phase1": {
+    "codexEnabled": false,
+    "codexRepositories": [],
+    "admittedDshProviders": []
+  },
+  "phase2": {
+    "sweepEnabled": false,
+    "agyEnabled": false,
+    "agyAccount": "",
+    "agyPlan": "",
+    "dotIsolated": true,
+    "codexFullRouting": false,
+    "aliceFeishu": false,
+    "sweepFeishuRecipient": ""
+  },
+  "quotaPolicy": {
+    "autoReleaseOnApprove": false
+  }
+}

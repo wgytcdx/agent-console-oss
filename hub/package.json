@@ -1,0 +1,21 @@
+{
+  "name": "agent-console-hub",
+  "private": true,
+  "type": "module",
+  "version": "0.12.1",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "setup": "node scripts/run-node22.mjs scripts/setup.mjs --init",
+    "doctor": "node scripts/run-node22.mjs scripts/setup.mjs --check",
+    "mcp": "node scripts/run-node22.mjs scripts/mcp-server.mjs",
+    "start": "node scripts/run-node22.mjs src/server.mjs",
+    "test": "node scripts/run-node22.mjs --test test/*.test.mjs",
+    "smoke": "node scripts/run-node22.mjs scripts/smoke-gate.mjs",
+    "audit:public": "node scripts/run-node22.mjs scripts/audit-public-history.mjs",
+    "oss:sync": "node scripts/run-node22.mjs scripts/oss-sync.mjs",
+    "release:check": "node scripts/run-node22.mjs scripts/release-sync.mjs --check",
+    "release:sync": "node scripts/run-node22.mjs scripts/release-sync.mjs"
+  }
+}

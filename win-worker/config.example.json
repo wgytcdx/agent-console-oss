@@ -1,0 +1,27 @@
+{
+  "nodeId": "win",
+  "hostname": "win-worker",
+  "tailscaleIp": "100.x.y.z",
+  "port": 42862,
+  "hubUrl": "http://100.x.y.z:42861",
+  "token": "REPLACE_WITH_HUB_CONFIG_JSON_TOKEN_AT_LEAST_32_CHARS",
+  "heartbeatIntervalMs": 15000,
+  "magpieUrl": "http://127.0.0.1:3425",
+  "agyBinary": "C:\\Users\\<USER>\\AppData\\Local\\Programs\\Antigravity\\resources\\app\\bin\\agy.cmd",
+  "agyAccount": "",
+  "agyPlan": "ultra",
+  "codexBinary": "C:\\Users\\<USER>\\AppData\\Local\\Programs\\ChatGPT\\resources\\codex-cli\\bin\\codex.exe",
+  "codexPlan": "plus",
+  "codexModel": "gpt-6.2-sol",
+  "dshBinary": "C:\\Users\\<USER>\\AppData\\Local\\Programs\\DeepSeek Harness\\resources\\bin\\dsh.exe",
+  "dshInstanceId": "win-worker",
+  "dshHome": "C:\\agent-console-win-worker\\dsh-home",
+  "javaHome": "C:\\Program Files\\Eclipse Adoptium\\jdk-21",
+  "androidSdk": "C:\\Users\\<USER>\\AppData\\Local\\Android\\Sdk",
+  "gitBinary": "C:\\Program Files\\Git\\cmd\\git.exe",
+  "gitCredentials": {
+    "store": "wincredman",
+    "nonInteractive": true,
+    "expectedHost": "github.com"
+  }
+}

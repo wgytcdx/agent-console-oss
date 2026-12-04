@@ -1,0 +1,20 @@
+#!/bin/sh
+set -eu
+for candidate in \
+  "${HUB_NODE:-}" \
+  "$(command -v node || true)" \
+  "$HOME"/.nvm/versions/node/v2[2-9].*/bin/node \
+  /opt/homebrew/opt/node@22/bin/node \
+  /opt/homebrew/bin/node \
+  /usr/local/opt/node@22/bin/node \
+  /usr/local/opt/node/bin/node \
+  /usr/local/bin/node \
+  "$HOME"/.volta/bin/node \
+  "$HOME"/.local/share/mise/shims/node \
+  "$HOME"/.local/share/fnm/aliases/default/bin/node; do
+  if [ -n "$candidate" ] && [ -x "$candidate" ] && "$candidate" --disable-warning=ExperimentalWarning -e "require('node:sqlite');if(typeof WebSocket!=='function')process.exit(1)" >/dev/null 2>&1; then
+    exec "$candidate" "$@"
+  fi
+done
+echo '需要 Node 22.13+（含 node:sqlite 和 WebSocket）' >&2
+exit 1

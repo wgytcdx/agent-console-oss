@@ -1,0 +1,13 @@
+{
+  "name": "agent-console-win-worker",
+  "version": "0.12.1",
+  "private": true,
+  "type": "module",
+  "description": "Windows resident execution node worker for agent-console",
+  "scripts": {
+    "start": "node src/index.mjs",
+    "supervise": "node src/supervisor.mjs",
+    "health": "node src/index.mjs --health-only",
+    "test": "node --test test/*.test.mjs"
+  }
+}
