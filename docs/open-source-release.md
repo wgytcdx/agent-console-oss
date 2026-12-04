@@ -15,7 +15,7 @@
 
 ## 当前发布基线状态
 
-- **当前版本**：`v0.12.1`（同步自开发主干 `7a2a83f`）
+- **当前版本**：`v0.12.2`（同步自开发主干 `d1c1d2c`）
 - **公开历史审计（`audit-public-history.mjs`）**：`PASSED (ok: true, findings: 0)`
 - **第三方许可证与图标合规**：`PASSED`（全部通道图标均已替换为 `generate-oss-icons.mjs` 程序化生成的 MIT 几何图标）
 

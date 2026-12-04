@@ -283,10 +283,12 @@ export class NodeManager {
     const dshOk=local.dshOk!==false
     const magpieOk=local.magpieOk!==false
     const ts=now()
+    const macName=String(this.cfg?.nodes?.mac?.name || this.cfg?.nodes?.mac?.hostname || os.hostname() || 'Mac Hub').trim()
+    const macHost=String(this.cfg?.nodes?.mac?.hostname || this.cfg?.nodes?.mac?.name || os.hostname() || 'Mac Hub').trim()
     return {
       id:'mac',
-      name:os.hostname() || 'Mac Hub',
-      hostname:os.hostname() || 'Mac Hub',
+      name:macName,
+      hostname:macHost,
       platform:process.platform,
       is_local:true,
       tailscale_ip:this.cfg?.tailscaleIp || '127.0.0.1',
@@ -300,7 +302,7 @@ export class NodeManager {
       last_heartbeat_at:ts,
       magpie_ok:magpieOk,
       magpie_url:'http://127.0.0.1:3425',
-      version:'0.12.1',
+      version:'0.12.2',
       supported_project_kinds:['agent_console','macos_app_script','android_gradle','node_package','swift_package','cargo_rust','go_module','git_static','plain'],
       agents:{
         alice:{ready:true,process_ok:true,auth_valid:true,magpie_ok:true,channel:'feishu_mailbox',detail:'远端异步回执通道'},

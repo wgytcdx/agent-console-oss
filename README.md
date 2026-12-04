@@ -1,6 +1,6 @@
 # Agent Console · 智能体指挥台
 
-[![Version](https://img.shields.io/badge/version-v0.12.1-10b981)](./android/app/build.gradle.kts)
+[![Version](https://img.shields.io/badge/version-v0.12.2-10b981)](./android/app/build.gradle.kts)
 [![Runtime](https://img.shields.io/badge/Hub-Node.js%2022%20%2B%20SQLite%20WAL-2563eb)](./hub)
 [![Android](https://img.shields.io/badge/Android-Jetpack%20Compose%20(minSdk%2026)-3ddc84)](./android)
 [![Zero Deps](https://img.shields.io/badge/dependencies-0%20npm%20packages-f59e0b)](./hub/src)
@@ -8,7 +8,7 @@
 
 面向多模型协同研发、实时额度统筹与多模态交付品控的**零外部依赖轻量中枢与双端（Web + Android）指挥工作台**。
 
-[核心特性](#-核心特性) · [典型使用场景](#-典型使用场景) · [系统架构](#-系统架构) · [快速开始](#-快速开始) · [目录与文档](#-目录结构与文档索引) · [Changelog](#changelog)
+[实机演示图集](docs/product-showcase.md) · [核心特性](#-核心特性) · [典型使用场景](#-典型使用场景) · [系统架构](#-系统架构) · [快速开始](#-快速开始) · [目录与文档](#-目录结构与文档索引) · [Changelog](#changelog)
 
 ---
 
@@ -17,6 +17,20 @@
 在同时调度多个 AI 编程 CLI、网关订阅窗口、云厂商临期体验包以及远程 GPU/浏览器节点时，常见痛点包括：**跨端派单割裂、临期额度浪费或误耗付费主池、异步通道无产物空转、多路生图缺乏统一品控与归档闭环**。
 
 **Agent Console** 以运行在本机/内网的 **Node.js 22 零第三方依赖中枢（Hub）** 为核心，结合内置 `node:sqlite`（WAL 模式）统一账本、原生 Web 工作台与通过 Tailscale 互联的 Jetpack Compose Android 客户端，将**任务编排、双盲审查、动态额度路由、多通道视觉生成评分与规范归档**收敛至同一套可审计闭环中。
+
+---
+
+## 🖼️ 全功能实机演示概览（[查看完整 10 幕高清产品宣传手册 →](docs/product-showcase.md)）
+
+![Agent Console 全景指挥工作台实机截图](docs/images/showcase/01-workbench-collab.webp)
+
+| 隔离 Git Worktree 与双盲二审 DAG | 多通道对比生图与 100 分制品控（异常 0 分否决） |
+| :---: | :---: |
+| ![Git Worktree Diff](docs/images/showcase/02-worktree-code-diff.webp) | ![多通道视觉品控](docs/images/showcase/03-visual-arena-qa.webp) |
+| **多档位实时额度四窗监控与双维对账** | **Mac + Win 异构算力农场与 4 驱动可插拔智能体** |
+| ![实时额度看板](docs/images/showcase/05-quotas-and-ledger.webp) | ![可插拔个人智能体中心](docs/images/showcase/08-onboarding-plugins.webp) |
+
+> 📸 更多实机大图（**全视口沉浸审片灯箱、每小时智能巡检与 RSI 健康分简报、Mac/Win 节点探活矩阵、智能流水线建单器与移动端随身工作台**）请查阅 **[《Agent Console 全功能实机演示与产品宣传手册》](docs/product-showcase.md)**。
 
 ---
 
@@ -173,6 +187,7 @@ agent-console/
 
 | 专题文档 | 说明 |
 | :--- | :--- |
+| [全功能实机演示与产品宣传手册](docs/product-showcase.md) | **直观速览**：10 幕 `@2x` 真实运行高清截图，完整覆盖双盲二审、Git Diff、视觉品控灯箱、多档额度、RSI 巡检、双端农场与插件中心 |
 | [开箱接入指南与智能体提示词库](docs/agent-onboarding.md) | **推荐首读**：必要环境 vs 选配组件清单、3 步快速接入及 **6 段即粘即用智能体接入提示词** |
 | [可插拔与组件化架构手册](docs/pluggable-architecture.md) | Agent、个人智能体、飞书/Webhook、额度网关、配额账号与外部资产全模块插拔配置参考 |
 | [LLM & Agent 机器索引 (`llms.txt`)](llms.txt) | 面向 AI 智能体快速检索的仓库结构、双传输 MCP 协议与 19 个工具速查表 |
@@ -190,6 +205,10 @@ agent-console/
 ## Changelog
 
 > 后续每次版本变更均在此处简要记录核心更新。
+
+- **v0.12.2 全功能实机演示图集与产品宣传手册、Mac 节点主机名掩码配置（Web & Android Build 48）**（2026-12-05）
+  - **新增 10 幕 `@2x` 高清实机演示图集与《产品宣传手册》**：落地 [`docs/product-showcase.md`](docs/product-showcase.md) 与 `docs/images/showcase/*.webp` 全套实机渲染截图，并在首页 `README.md` 嵌入主视觉与 2×2 核心特性画廊，直观呈现三色血缘树、双盲二审 DAG、Worktree Diff、多通道视觉品控与全屏灯箱、多档实时额度、RSI 秘书简报、Mac+Win 算力农场与 4 驱动个人智能体中心。
+  - **新增 Mac 节点展示主机名可配置覆盖与公开审计增强**：`nodes.mjs` 支持通过 `nodes.mac.name / hostname` 自定义或脱敏展示本机节点名称，`audit-public-history.mjs` 同步扩充设备主机名摘要指纹校验。
 
 - **v0.12.1 全栈角色与账户标识彻底中性化、实例级自定义命名隔离与根路径/多实例启动体验优化（Web & Android Build 47）**（2026-12-05）
   - **全栈清理用户自定义角色与私密账户名**：将代码库、Web 工作台、Android 客户端、SQLite 默认种子、图标资源（`remote.png` / `ic_agent_remote.png`）与飞书通知模块（`feishu-notify.mjs`）中的所有个人自定义命名统一收敛为通用中性默认值（`admin` / `管理员`、`DSH`、`本机 Codex`、`远端协同`、`codex-sub`、`codex-pool`、`remote-collab`），个人自定义昵称与凭据路径完全收口至本地 `.gitignore` 隔离的 `hub/config.json`（`identityLabels` / `feishu`）。
