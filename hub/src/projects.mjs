@@ -74,7 +74,11 @@ function inspectGit(dir,force=false) {
       {encoding:'utf8',timeout:2000,stdio:['ignore','pipe','ignore']})
     const dirty=status.split('\n').filter(Boolean).length
     const value={is_git:true,branch,dirty_count:dirty}
-    if(stamp) gitStateCache.set(dir,{stamp,at:nowMs,value})
+    if(stamp) {
+      if(gitStateCache.has(dir)) gitStateCache.delete(dir)
+      else if(gitStateCache.size>=256) gitStateCache.delete(gitStateCache.keys().next().value)
+      gitStateCache.set(dir,{stamp,at:nowMs,value})
+    }
     return value
   } catch {
     return {is_git:true,branch:null,dirty_count:0}

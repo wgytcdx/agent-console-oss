@@ -3,6 +3,7 @@ import http from 'node:http'
 import {Readable} from 'node:stream'
 import fs from 'node:fs'
 import zlib from 'node:zlib'
+import {promisify} from 'node:util'
 import {spawn} from 'node:child_process'
 import {output,artifact,rawImage,rawImageThumb,openRawMedia,openTaskDownload} from './output.mjs'
 import {createHash,createHmac,timingSafeEqual} from 'node:crypto'
@@ -207,6 +208,13 @@ async function body(req,maxBytes=256*1024) {
   } catch {fail('需要有效 JSON 对象')}
 }
 
+const gzipAsync=promisify(zlib.gzip)
+const brotliCompressAsync=promisify(zlib.brotliCompress)
+
+function acceptsBrotli(req) {
+  const ae=req.headers['accept-encoding']
+  return typeof ae==='string' && /\bbr\b/i.test(ae) && !/\bbr\s*;\s*q=0(?:\.0+)?\b/i.test(ae)
+}
 function acceptsGzip(req) {
   const ae=req.headers['accept-encoding']
   return typeof ae==='string' && /\bgzip\b/i.test(ae) && !/\bgzip\s*;\s*q=0(?:\.0+)?\b/i.test(ae)
@@ -1049,7 +1057,8 @@ async function route(req,res) {
   if(url.pathname==='/api/assets' && req.method==='GET') {
     if(!readOnlyAuthorized(req) && !execAuthorized(req)) fail('需要鉴权',401)
     const cbCfg=resolveCloudbaseConfig()
-    const bridge=uiSmoke ? {available:false} : await probeCloudbaseBridge({port:cbCfg.port,db:ledger.db})
+    const forceProbe=url.searchParams.get('refresh')==='1'
+    const bridge=uiSmoke ? {available:false} : await cachedCloudbaseBridgeProbe(cbCfg.port,forceProbe)
     const includeExpired=url.searchParams.get('include_expired')==='1'
     const allAssets=listExternalAssets(ledger.db,{includeExpired:true})
     const visibleAssets=includeExpired ? allAssets : listExternalAssets(ledger.db,{includeExpired:false})
@@ -1071,6 +1080,7 @@ async function route(req,res) {
     if(!execAuthorized(req)) fail('需要配对执行权限',401)
     const data=await body(req)
     const asset=updateExternalAsset(ledger.db,data.id,data)
+    invalidateCloudbaseBridgeCache()
     return {ok:true,asset,assets:listExternalAssets(ledger.db)}
   }
   if(url.pathname==='/api/assets/register' && req.method==='POST') {
@@ -1078,6 +1088,7 @@ async function route(req,res) {
     if(!execAuthorized(req)) fail('需要配对执行权限',401)
     const data=await body(req)
     const asset=registerExternalAsset(ledger.db,data)
+    invalidateCloudbaseBridgeCache()
     return {ok:true,asset,assets:listExternalAssets(ledger.db)}
   }
   if(url.pathname==='/api/assets' && req.method==='POST') {
@@ -1086,6 +1097,7 @@ async function route(req,res) {
     const data=await body(req)
     const exists=data?.id && ledger.db.prepare('SELECT id FROM external_assets WHERE id=?').get(String(data.id).trim())
     const asset=exists ? updateExternalAsset(ledger.db,data.id,data) : registerExternalAsset(ledger.db,data)
+    invalidateCloudbaseBridgeCache()
     return {ok:true,asset,assets:listExternalAssets(ledger.db)}
   }
   if(url.pathname==='/api/assets/delete' && req.method==='POST') {
@@ -1093,6 +1105,7 @@ async function route(req,res) {
     if(!execAuthorized(req)) fail('需要配对执行权限',401)
     const data=await body(req)
     const resDel=deleteExternalAsset(ledger.db,data.id)
+    invalidateCloudbaseBridgeCache()
     return {ok:true,...resDel,assets:listExternalAssets(ledger.db)}
   }
   if(url.pathname==='/api/console/onboarding' && req.method==='GET') {
@@ -1422,7 +1435,9 @@ async function route(req,res) {
     if(req.method==='HEAD' && !['raw','download'].includes(sub[1])) fail('接口不存在',405)
     if(sub.length===0) {
       const items=dispatcher.views(ledger.list())
-      return {tasks:items.map(readOnlyTaskView)}
+      const out={tasks:items.map(readOnlyTaskView)}
+      if(items._memoStamp) Object.defineProperty(out,'_memoStamp',{value:`ro:${items._memoStamp}`,enumerable:false})
+      return out
     }
     const [tid,taction]=sub
     const t=ledger.task(tid)
@@ -1835,16 +1850,64 @@ function isBrowserTasksPage(req) {
     !req.headers.authorization && typeof req.headers.accept==='string' && req.headers.accept.includes('text/html')
 }
 
+let cloudbaseBridgeCache={port:0,at:0,value:null,inflight:null}
+function invalidateCloudbaseBridgeCache() {
+  cloudbaseBridgeCache={port:0,at:0,value:null,inflight:null}
+}
+async function cachedCloudbaseBridgeProbe(port,force=false) {
+  const nowMs=Date.now()
+  if(!force && cloudbaseBridgeCache.value && cloudbaseBridgeCache.port===port && nowMs-cloudbaseBridgeCache.at<15000) {
+    return cloudbaseBridgeCache.value
+  }
+  if(!force && cloudbaseBridgeCache.inflight && cloudbaseBridgeCache.port===port) {
+    return await cloudbaseBridgeCache.inflight
+  }
+  const p=probeCloudbaseBridge({port,db:ledger.db})
+    .then(val=>{cloudbaseBridgeCache={port,at:Date.now(),value:val,inflight:null}; return val})
+    .finally(()=>{if(cloudbaseBridgeCache.inflight===p) cloudbaseBridgeCache.inflight=null})
+  cloudbaseBridgeCache.port=port
+  cloudbaseBridgeCache.inflight=p
+  return await p
+}
+
 const staticAssetCache=new Map()
+const dynamicCompressedCache=new Map()
+const memoSerializedCache=new Map()
+
+function rememberDynamicCompressed(etag,field,buf) {
+  if(!etag || buf.length>2*1024*1024) return
+  let rec=dynamicCompressedCache.get(etag)
+  if(rec) dynamicCompressedCache.delete(etag)
+  else {
+    while(dynamicCompressedCache.size>=32) dynamicCompressedCache.delete(dynamicCompressedCache.keys().next().value)
+    rec={br:null,gzip:null}
+  }
+  rec[field]=buf
+  dynamicCompressedCache.set(etag,rec)
+}
+
 function loadStaticAsset(fileName) {
+  const hit=staticAssetCache.get(fileName)
+  const nowMs=Date.now()
+  if(!uiSmokeAssets && hit && nowMs-hit.checkedAt<500) return hit
   const fileUrl=uiSmokeAssets ? path.resolve(uiSmokeAssets,fileName) : new URL('./dashboard/'+fileName,import.meta.url)
   const st=fs.statSync(fileUrl)
-  const hit=staticAssetCache.get(fileName)
-  if(hit && hit.mtimeMs===st.mtimeMs && hit.size===st.size) return hit
+  if(hit && hit.mtimeMs===st.mtimeMs && hit.size===st.size) {
+    hit.checkedAt=nowMs
+    return hit
+  }
   const raw=fs.readFileSync(fileUrl)
   const etag=`"${createHash('sha1').update(raw).digest('base64url').slice(0,22)}"`
-  const gzip=raw.length>=1024 ? zlib.gzipSync(raw,{level:6}) : null
-  const entry={mtimeMs:st.mtimeMs,size:st.size,raw,gzip,etag}
+  const compressible=!fileName.endsWith('.png') && raw.length>=512
+  const br=compressible ? zlib.brotliCompressSync(raw,{
+    params:{
+      [zlib.constants.BROTLI_PARAM_MODE]:zlib.constants.BROTLI_MODE_TEXT,
+      [zlib.constants.BROTLI_PARAM_QUALITY]:11,
+      [zlib.constants.BROTLI_PARAM_SIZE_HINT]:raw.length
+    }
+  }) : null
+  const gzip=raw.length>=1024 ? zlib.gzipSync(raw,{level:9}) : null
+  const entry={mtimeMs:st.mtimeMs,size:st.size,checkedAt:nowMs,raw,br,gzip,etag}
   staticAssetCache.set(fileName,entry)
   return entry
 }
@@ -1871,6 +1934,10 @@ function listen(host) {
         res.writeHead(304,baseHeaders)
         return res.end()
       }
+      if(!isIcon && entry.br && acceptsBrotli(req)) {
+        res.writeHead(200,{...baseHeaders,'Content-Encoding':'br','Content-Length':String(entry.br.length)})
+        return res.end(entry.br)
+      }
       if(!isIcon && entry.gzip && acceptsGzip(req)) {
         res.writeHead(200,{...baseHeaders,'Content-Encoding':'gzip','Content-Length':String(entry.gzip.length)})
         return res.end(entry.gzip)
@@ -1886,7 +1953,28 @@ function listen(host) {
       if(!e.status) console.error('请求失败',e.code || e.name)
     }
     if(result===STREAMED) return
-    const jsonBuf=Buffer.from(JSON.stringify(result),'utf8')
+    const memoStamp=code===200 && req.method==='GET' && result && typeof result==='object' ? result._memoStamp : null
+    const memoHit=memoStamp ? memoSerializedCache.get(cleanUrl) : null
+    let jsonBuf
+    let etag=null
+    if(memoHit && memoHit.stamp===memoStamp) {
+      jsonBuf=memoHit.raw
+      etag=memoHit.etag
+    } else {
+      jsonBuf=Buffer.from(JSON.stringify(result),'utf8')
+      if(code===200 && req.method==='GET') {
+        const presetEtag=res.getHeader('ETag')
+        etag=typeof presetEtag==='string' && presetEtag
+          ? presetEtag
+          : `"${createHash('sha1').update(jsonBuf).digest('base64url').slice(0,22)}"`
+        if(memoStamp && jsonBuf.length<=2*1024*1024) {
+          if(memoSerializedCache.size>=8 && !memoSerializedCache.has(cleanUrl)) {
+            memoSerializedCache.delete(memoSerializedCache.keys().next().value)
+          }
+          memoSerializedCache.set(cleanUrl,{stamp:memoStamp,raw:jsonBuf,etag})
+        }
+      }
+    }
     const baseJsonHeaders={
       'Content-Type':'application/json; charset=utf-8',
       'Cache-Control':'no-store',
@@ -1894,21 +1982,36 @@ function listen(host) {
       'X-Content-Type-Options':'nosniff',
       'X-Agent-Console':'1'
     }
-    if(code===200 && req.method==='GET') {
-      const presetEtag=res.getHeader('ETag')
-      const etag=typeof presetEtag==='string' && presetEtag
-        ? presetEtag
-        : `"${createHash('sha1').update(jsonBuf).digest('base64url').slice(0,22)}"`
+    if(etag) {
       baseJsonHeaders['ETag']=etag
       if(ifNoneMatchMatches(req.headers['if-none-match'],etag)) {
         res.writeHead(304,baseJsonHeaders)
         return res.end()
       }
     }
-    if(jsonBuf.length>=1024 && acceptsGzip(req)) {
-      const gz=zlib.gzipSync(jsonBuf,{level:4})
-      res.writeHead(code,{...baseJsonHeaders,'Content-Encoding':'gzip','Content-Length':String(gz.length)})
-      return res.end(gz)
+    if(jsonBuf.length>=1024) {
+      const cached=etag ? dynamicCompressedCache.get(etag) : null
+      if(acceptsBrotli(req)) {
+        const brBuf=cached?.br || await brotliCompressAsync(jsonBuf,{
+          params:{
+            [zlib.constants.BROTLI_PARAM_MODE]:zlib.constants.BROTLI_MODE_TEXT,
+            [zlib.constants.BROTLI_PARAM_QUALITY]:4,
+            [zlib.constants.BROTLI_PARAM_LGWIN]:19,
+            [zlib.constants.BROTLI_PARAM_SIZE_HINT]:jsonBuf.length
+          }
+        })
+        if(etag && !cached?.br) rememberDynamicCompressed(etag,'br',brBuf)
+        if(res.writableEnded || res.destroyed) return
+        res.writeHead(code,{...baseJsonHeaders,'Content-Encoding':'br','Content-Length':String(brBuf.length)})
+        return res.end(brBuf)
+      }
+      if(acceptsGzip(req)) {
+        const gzBuf=cached?.gzip || await gzipAsync(jsonBuf,{level:4})
+        if(etag && !cached?.gzip) rememberDynamicCompressed(etag,'gzip',gzBuf)
+        if(res.writableEnded || res.destroyed) return
+        res.writeHead(code,{...baseJsonHeaders,'Content-Encoding':'gzip','Content-Length':String(gzBuf.length)})
+        return res.end(gzBuf)
+      }
     }
     res.writeHead(code,{...baseJsonHeaders,'Content-Length':String(jsonBuf.length)})
     res.end(jsonBuf)

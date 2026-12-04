@@ -237,6 +237,17 @@ export class Ledger {
       CREATE INDEX IF NOT EXISTS tasks_status_idx ON tasks(status);
       CREATE INDEX IF NOT EXISTS runs_task_idx ON task_runs(task_id, reserved_at);
     `)
+    this._stmtTotalChanges = this.db.prepare('SELECT total_changes() AS c')
+    this._stmtDataVersion = this.db.prepare('PRAGMA data_version')
+    this._stmtListTasks = this.db.prepare('SELECT * FROM tasks ORDER BY created_at DESC,rowid DESC')
+    this._listCache = {stamp: '', items: []}
+  }
+  dbStamp() {
+    try {
+      return `${this._stmtTotalChanges.get().c}:${this._stmtDataVersion.get().data_version}`
+    } catch {
+      return String(Date.now())
+    }
   }
   tx(fn) {
     // 可重入：已在外层事务内时直接执行，提交/回滚与事件广播由最外层负责
@@ -265,8 +276,15 @@ export class Ledger {
     return hydrateTask(t)
   }
   list() {
-    return this.db.prepare('SELECT * FROM tasks ORDER BY created_at DESC,rowid DESC').all()
-      .map(hydrateTask)
+    const stamp = this.dbStamp()
+    let base = this._listCache.items
+    if (this._listCache.stamp !== stamp) {
+      base = this._stmtListTasks.all().map(hydrateTask)
+      this._listCache = {stamp, items: base}
+    }
+    const copy = base.map(t => ({...t}))
+    Object.defineProperty(copy, '_fullListStamp', {value: stamp, enumerable: false})
+    return copy
   }
   busyAgents() {
     return this.db.prepare("SELECT DISTINCT assignee FROM tasks WHERE status='执行中' AND run_id IS NOT NULL AND assignee IS NOT NULL").all().map(t=>t.assignee)

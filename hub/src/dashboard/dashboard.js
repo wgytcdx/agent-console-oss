@@ -107,22 +107,30 @@ const agentIconMeta=id=>{
   if(key==='cloudbase-image' || key==='cloudbase' || key==='hunyuan') return {src:'/icons/hunyuan.png',alt:'CloudBase 混元',anti:false}
   return null
 }
+const agentIconProtoCache=new Map()
 const agentIconEl=(id,{size=18,showAntiBadge=true}={})=>{
   const meta=agentIconMeta(id)
   if(!meta) return null
-  const wrap=make('span',null,'agent-icon-wrap')
-  wrap.style.width=size+'px'
-  wrap.style.height=size+'px'
-  const img=document.createElement('img')
-  img.src=meta.src
-  img.alt=meta.alt
-  img.width=size
-  img.height=size
-  img.className='agent-icon-img'
-  img.decoding='async'
-  wrap.append(img)
-  if(meta.anti && showAntiBadge) wrap.append(make('span','Anti','anti-badge'))
-  return wrap
+  const protoKey=`${meta.src}|${meta.alt}|${size}|${meta.anti && showAntiBadge ? 1 : 0}`
+  let proto=agentIconProtoCache.get(protoKey)
+  if(!proto) {
+    const wrap=make('span',null,'agent-icon-wrap')
+    wrap.style.width=size+'px'
+    wrap.style.height=size+'px'
+    const img=document.createElement('img')
+    img.src=meta.src
+    img.alt=meta.alt
+    img.width=size
+    img.height=size
+    img.className='agent-icon-img'
+    img.decoding='async'
+    wrap.append(img)
+    if(meta.anti && showAntiBadge) wrap.append(make('span','Anti','anti-badge'))
+    if(agentIconProtoCache.size>=64) agentIconProtoCache.delete(agentIconProtoCache.keys().next().value)
+    agentIconProtoCache.set(protoKey,wrap)
+    proto=wrap
+  }
+  return proto.cloneNode(true)
 }
 const agentBadgeEl=(id,{size=16,label=null,cls='agent-badge',showAntiBadge=true}={})=>{
   const span=make('span',null,cls)
@@ -849,7 +857,7 @@ function bindTablistKeys(container,tabSelector,onActivate) {
   })
 }
 
-function switchTab(tab,{pushUrl=true}={}) {
+function switchTab(tab,{pushUrl=true,skipAutoFetch=false}={}) {
   activeTab=tab
   for(const b of get('main-tabs').querySelectorAll('.nav-tab')) {
     const on=b.dataset.tab===tab
@@ -863,9 +871,11 @@ function switchTab(tab,{pushUrl=true}={}) {
     const nextPath=tab==='tasks'?'/tasks':'/dashboard'
     if(location.pathname!==nextPath) history.replaceState(null,'',nextPath)
   }
-  if(tab==='farm') void refreshFarm()
-  if(tab==='quotas' && authMode && typeof scheduleLiveQuotaRefresh==='function') scheduleLiveQuotaRefresh({immediate:true})
-  if(tab==='sweep' && !lastRsiReport && authMode) void refreshRsiAndBrief()
+  if(!skipAutoFetch) {
+    if(tab==='farm') void refreshFarm()
+    if(tab==='quotas' && authMode && typeof scheduleLiveQuotaRefresh==='function') scheduleLiveQuotaRefresh({immediate:true})
+    if(tab==='sweep' && !lastRsiReport && authMode) void refreshRsiAndBrief()
+  }
   if(typeof syncBackToListFab==='function') syncBackToListFab()
 }
 get('main-tabs').addEventListener('click',e=>{
@@ -1167,7 +1177,18 @@ function syncClampedMdSections(pane) {
 
 // S4: live re-renders rebuild the detail pane — keep in-progress input, expansion and scroll state across them,
 // and postpone background re-renders while the user is typing inside the pane.
-const detailUiState=new Map()
+class BoundedMap extends Map {
+  constructor(max=256) {
+    super()
+    this._max=max
+  }
+  set(key,value) {
+    if(this.has(key)) super.delete(key)
+    else while(this.size>=this._max) super.delete(this.keys().next().value)
+    return super.set(key,value)
+  }
+}
+const detailUiState=new BoundedMap(256)
 const detailUiKey=name=>`${detailCache?.id || ''}|${name}`
 const keepEl=(el,name)=>{el.dataset.keep=name; return el}
 function snapshotDetailPane(pane) {
@@ -3610,6 +3631,23 @@ function selectLinkedTask(id) {
   void loadTaskDetail(id,true)
 }
 
+function syncSelectedTaskNodeInPlace(nextId) {
+  const tree=get('task-tree')
+  if(!tree) return false
+  for(const prev of tree.querySelectorAll('.task-node.active')) {
+    if(prev.dataset.taskId!==nextId) {
+      prev.classList.remove('active')
+      prev.removeAttribute('aria-current')
+    }
+  }
+  if(!nextId) return true
+  const target=tree.querySelector(`.task-node[data-task-id="${CSS.escape(nextId)}"]`)
+  if(!target) return false
+  target.classList.add('active')
+  target.setAttribute('aria-current','true')
+  return true
+}
+
 function renderTaskNode(t,isChild,kids,job,expandBranch) {
   const hasKids=kids.length>0
   const runningKids=kids.some(k=>k.status==='执行中')
@@ -3731,7 +3769,7 @@ function renderTaskNode(t,isChild,kids,job,expandBranch) {
   const selectTask=()=>{
     selectedTaskId=t.id
     saveWorkbenchState()
-    renderTaskTree()
+    if(!syncSelectedTaskNodeInPlace(t.id)) renderTaskTree()
     void loadTaskDetail(t.id,true)
     revealDetailOnNarrow()
   }
@@ -3951,7 +3989,32 @@ function renderActionInbox() {
   }))
 }
 
-function renderTaskTree() {
+let lastRenderedTreeSig=''
+function computeTaskTreeSignature() {
+  let acc=`${authMode}|${taskQueueMode}|${taskScope}|${taskFilter}|${taskLayout}|${taskSearch}|${taskProjFilter}|${[...expandedParentIds].join(',')}|${tasksLoadError ? (tasksLoadError.message || '1') : ''}|${tasksData.length}|`
+  for(let i=0;i<tasksData.length;i++) {
+    const t=tasksData[i]
+    acc+=`${t.id}:${t.status}:${t.status_version}:${t.updated_at}:${t.waiting_on}:${t.duration_seconds}:${t.title}:${t.ops_badge?.text || ''};`
+    const jobs=t.collab_pipeline?.jobs
+    if(jobs && jobs.length) {
+      for(let j=0;j<jobs.length;j++) {
+        const jb=jobs[j]
+        acc+=`${jb.id}:${jb.status}:${jb.updated_at}:${jb.duration_seconds},`
+      }
+    }
+  }
+  return acc
+}
+
+function renderTaskTree({skipIfUnchanged=false}={}) {
+  const treeEl=get('task-tree')
+  const nextSig=computeTaskTreeSignature()
+  if(skipIfUnchanged && nextSig===lastRenderedTreeSig && treeEl && treeEl.childElementCount>0 && !treeEl.hasAttribute('aria-busy')) {
+    syncSelectedTaskNodeInPlace(selectedTaskId)
+    renderActionInbox()
+    return
+  }
+  lastRenderedTreeSig=nextSig
   const sidebarEl=document.querySelector('.wb-sidebar')
   const savedScrollTop=sidebarEl ? sidebarEl.scrollTop : 0
   const byId=new Map(tasksData.map(t=>[t.id,t]))
@@ -4202,7 +4265,7 @@ get('t-queue')?.addEventListener('click',e=>{
   if(first && !tree.querySelector('.task-node.active')) {
     selectedTaskId=first.dataset.taskId
     saveWorkbenchState()
-    renderTaskTree()
+    syncSelectedTaskNodeInPlace(selectedTaskId)
     void loadTaskDetail(selectedTaskId,true)
   }
 })
@@ -4221,7 +4284,7 @@ get('view-archive-matches')?.addEventListener('click',e=>{
   if(first) {
     selectedTaskId=first.dataset.taskId
     saveWorkbenchState()
-    renderTaskTree()
+    syncSelectedTaskNodeInPlace(selectedTaskId)
     void loadTaskDetail(selectedTaskId,true)
   }
 })
@@ -4236,7 +4299,7 @@ get('t-scope').addEventListener('click',e=>{
   if(first && !tree.querySelector('.task-node.active')) {
     selectedTaskId=first.dataset.taskId
     saveWorkbenchState()
-    renderTaskTree()
+    syncSelectedTaskNodeInPlace(selectedTaskId)
     void loadTaskDetail(selectedTaskId,true)
   }
 })
@@ -4298,7 +4361,7 @@ document.addEventListener('keydown',e=>{
   const keepFocusInTree=Boolean(ae && get('task-tree')?.contains(ae))
   selectedTaskId=targetCard.dataset.taskId
   saveWorkbenchState()
-  renderTaskTree()
+  if(!syncSelectedTaskNodeInPlace(selectedTaskId)) renderTaskTree()
   const activeEl=document.querySelector(`#task-tree .task-node[data-task-id="${CSS.escape(selectedTaskId)}"]`)
   activeEl?.scrollIntoView({block:'nearest'})
   if(keepFocusInTree) activeEl?.focus({preventScroll:true})
@@ -4998,7 +5061,11 @@ function acquireThumbImg(rawUrl,altText) {
   thumbUsedInRender.add(img)
   if(thumbImgPool.size>=64) {
     const oldest=thumbImgPool.keys().next().value
+    const evicted=thumbImgPool.get(oldest)
     thumbImgPool.delete(oldest)
+    if(evicted && !evicted.isConnected) {
+      evicted.removeAttribute('src')
+    }
   }
   thumbImgPool.set(rawUrl,img)
   return img
@@ -8044,7 +8111,9 @@ async function refreshTasks() {
       }
       if(selectedTaskId) void loadTaskDetail(selectedTaskId,true)
     } else if(!selectedTaskId) void loadTaskDetail(null)
-    if(!unchanged || get('task-tree').querySelector('.list-sync-error')) renderTaskTree()
+    if(!unchanged || get('task-tree').querySelector('.list-sync-error')) {
+      renderTaskTree({skipIfUnchanged:!get('task-tree').querySelector('.list-sync-error')})
+    }
   } catch(err) {
     // U15: never fail silently — show an error state (first load) or a slim retry strip over stale data
     tasksLoadError=err
@@ -10005,22 +10074,44 @@ async function doRefreshAll({silent401=false,manual=false}={}) {
     updateAuthBadge()
     get('unlock').hidden=true; get('dashboard').hidden=false; get('status').textContent=''
     setBootState(false)
-    const results=await Promise.allSettled([
-      api('/api/quotas/live'),
-      refreshAssets(),
-      loadProjects(false),
-      loadModelCatalog(),
-      refreshTasks(),
-      refreshSweep(),
-      activeTab==='sweep' ? refreshRsiAndBrief() : Promise.resolve(),
-      refreshNodes(false)
-    ])
+    switchTab(activeTab,{pushUrl:false,skipAutoFetch:true})
+    syncWorkbenchPaneHeight()
+    const isInitialBoot=!lastFullRefreshAt && !manual
+    let results=[]
+    let liveRes=null
+    if(isInitialBoot && activeTab==='tasks') {
+      const tasksOutcome=await Promise.allSettled([refreshTasks()])
+      syncWorkbenchPaneHeight()
+      const bgResults=await Promise.allSettled([
+        api('/api/quotas/live'),
+        refreshAssets(),
+        loadProjects(false),
+        loadModelCatalog(),
+        refreshSweep(),
+        refreshNodes(false)
+      ])
+      liveRes=bgResults[0]
+      results=[...tasksOutcome,...bgResults]
+    } else {
+      results=await Promise.allSettled([
+        api('/api/quotas/live'),
+        refreshAssets(),
+        loadProjects(false),
+        loadModelCatalog(),
+        refreshTasks(),
+        refreshSweep(),
+        activeTab==='sweep' ? refreshRsiAndBrief() : Promise.resolve(),
+        refreshNodes(false)
+      ])
+      liveRes=results[0]
+    }
     lastFullRefreshAt=Date.now()
-    const [liveRes]=results
-    if(liveRes.status==='fulfilled') {
+    if(liveRes && liveRes.status==='fulfilled') {
       if(liveRes.value!==lastQuotaData) renderQuotaBoard(liveRes.value)
-    } else showQuotaLoadError(liveRes.reason)
-    switchTab(activeTab,{pushUrl:false})
+    } else if(liveRes) showQuotaLoadError(liveRes.reason)
+    if(!isInitialBoot || activeTab!=='tasks') {
+      switchTab(activeTab,{pushUrl:false})
+    }
     syncWorkbenchPaneHeight()
     const failed=results.filter(r=>r.status==='rejected')
     if(failed.length && manual) toast(`部分数据刷新失败：${failed[0].reason?.message || '网络异常'}`,'warn')

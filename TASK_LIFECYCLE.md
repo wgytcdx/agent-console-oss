@@ -6,7 +6,7 @@
 > 2. **开发后（再确认并更新）**：代码修改完成后、运行门禁测试与提交前，**必须再次对照本文档逐项确认本轮改动是否调整、新增或删除了本文档包含的流程阶段、状态流转、参与方、默认/升档/备选模型、并发/超时/预算阈值、策略开关、门禁分支或编译发布逻辑**；若涉及其中任一内容，**必须同步更新本文档对应的表格、思维导图与基线信息**，确保本文档始终与最新代码保持 100% 一致。
 
 > [!NOTE]
-> **当前代码基线**：`v0.12.3`（在核心文档与宣传手册系统化补充「多 Agent 任务处理 + 个人 Agent 盯进度与分配 + 飞书运维告警 + Mac/Win/手机多端 + Tailscale 组网 + Magpie 聚合免费与多源额度」六位一体完全体协同指南；延续 `v0.12.2` 10 幕 `@2x` 高清全功能实机演示图集 `docs/images/showcase/*.webp` 与《产品宣传手册》`docs/product-showcase.md`、`nodes.mjs` 主机名自定义掩码覆盖及 `v0.12.1` 全栈中性化与零明文摘要指纹公开审计门禁）。
+> **当前代码基线**：`v0.12.4`（完成全栈六维深度性能优化：修复 `Dispatcher.view` 终态缓存前置核验并支持完结协作流缓存、引入 SQLite `total_changes + data_version` 变更指纹与批量预载、纯 JS `.git/HEAD` 与 Worktree 快速核验、Brotli 静态预压缩与动态异步压缩、前端首屏关键路径直出与原位激活切换、CSS 布局隔离及前后端全缓存有界 LRU 回收；延续 `v0.12.3` 六位一体完全体协同指南与 `v0.12.2` 10 幕实机演示图集）。
 > 核心源码索引：[hub/src/ledger.mjs](./hub/src/ledger.mjs) · [hub/src/dispatch.mjs](./hub/src/dispatch.mjs) · [hub/src/plugin-registry.mjs](./hub/src/plugin-registry.mjs) · [hub/src/mcp-server.mjs](./hub/src/mcp-server.mjs) · [hub/src/onboarding.mjs](./hub/src/onboarding.mjs) · [hub/src/webhook-notify.mjs](./hub/src/webhook-notify.mjs) · [hub/src/identity.mjs](./hub/src/identity.mjs) · [hub/src/adapters/direct-openai.mjs](./hub/src/adapters/direct-openai.mjs) · [hub/src/worktree.mjs](./hub/src/worktree.mjs) · [hub/src/sandbox-policy.mjs](./hub/src/sandbox-policy.mjs) · [hub/src/workspace-refs.mjs](./hub/src/workspace-refs.mjs) · [hub/src/nodes.mjs](./hub/src/nodes.mjs) · [hub/src/rsi.mjs](./hub/src/rsi.mjs) · [hub/src/sweep.mjs](./hub/src/sweep.mjs) · [hub/src/feishu-notify.mjs](./hub/src/feishu-notify.mjs) · [hub/src/title-normalizer.mjs](./hub/src/title-normalizer.mjs) · [hub/src/adapters/agy.mjs](./hub/src/adapters/agy.mjs) · [hub/src/adapters/dot.mjs](./hub/src/adapters/dot.mjs) · [hub/scripts/mcp-server.mjs](./hub/scripts/mcp-server.mjs) · [hub/scripts/setup.mjs](./hub/scripts/setup.mjs) · [hub/scripts/dot-console.mjs](./hub/scripts/dot-console.mjs) · [hub/scripts/dot-mcp-server.mjs](./hub/scripts/dot-mcp-server.mjs) · [hub/scripts/oss-sync.mjs](./hub/scripts/oss-sync.mjs) · [hub/scripts/release-sync.mjs](./hub/scripts/release-sync.mjs) · [hub/src/quota-policy.mjs](./hub/src/quota-policy.mjs) · [hub/src/routing-policy.mjs](./hub/src/routing-policy.mjs) · [hub/src/collaboration.mjs](./hub/src/collaboration.mjs) · [hub/src/gate-question.mjs](./hub/src/gate-question.mjs) · [hub/src/failure-taxonomy.mjs](./hub/src/failure-taxonomy.mjs) · [hub/src/daily-quarantine.mjs](./hub/src/daily-quarantine.mjs) · [hub/src/image-eval.mjs](./hub/src/image-eval.mjs) · [hub/src/self-iterate.mjs](./hub/src/self-iterate.mjs) · [win-worker/src/server.mjs](./win-worker/src/server.mjs) · [win-worker/src/supervisor.mjs](./win-worker/src/supervisor.mjs) · [win-worker/scripts/watchdog-win-worker.ps1](./win-worker/scripts/watchdog-win-worker.ps1) · [win-worker/src/release.mjs](./win-worker/src/release.mjs)
 
 > 当前基线的任务视图由 [ops-badge.mjs](./hub/src/ops-badge.mjs) 派生只读运维徽章、由 `taskScope()` 派生 `task_scope`（`mine` / `system`），详情经脱敏后供列表与详情接口共用。
@@ -129,7 +129,7 @@ flowchart TD
 ### 1.3 全分支细项树状思维导图（文本速查版）
 
 ```text
-Agent Console 任务全流程全景 (v0.12.1)
+Agent Console 任务全流程全景 (v0.12.4)
 ├── [阶段 0] 新建任务与任务编排 (Ledger.create / split / fanoutTask)
 │   ├── 发起渠道：Web 工作台 (:42861) ｜ Android 客户端 (Tailscale + OTA) ｜ 本机 Codex 全权限 MCP/CLI (`actor='dot'`) ｜ 临期资产卡片一键建单 ｜ 已完成任务「据此新建」
 │   ├── 拓扑模式

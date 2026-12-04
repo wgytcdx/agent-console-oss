@@ -61,13 +61,21 @@ export class Collaboration {
     if(!jobCols.includes('arbiter_auto')) {
       ledger.db.exec('ALTER TABLE collaboration_jobs ADD COLUMN arbiter_auto INTEGER NOT NULL DEFAULT 0')
     }
+    this.jobReplyCache=new Map()
   }
-  option(id) {return this.ledger.db.prepare('SELECT * FROM task_collaboration WHERE task_id=?').get(id)}
+  option(id,batchCtx=null) {
+    if(batchCtx?.collabOptionsByTask) return batchCtx.collabOptionsByTask.get(id)
+    return this.ledger.db.prepare('SELECT * FROM task_collaboration WHERE task_id=?').get(id)
+  }
   sides(option) {return parseSides(option?.blind_sides)}
-  records(id) {
+  records(id,batchCtx=null) {
+    if(batchCtx?.collabRecordsByTask) return batchCtx.collabRecordsByTask.get(id) || []
     return this.ledger.db.prepare('SELECT * FROM collaboration_jobs WHERE task_id=? ORDER BY round,rowid').all(id)
   }
-  link(id) {return this.ledger.db.prepare('SELECT * FROM collaboration_jobs WHERE job_id=?').get(id)}
+  link(id,batchCtx=null) {
+    if(batchCtx?.collabLinksByJob) return batchCtx.collabLinksByJob.get(id)
+    return this.ledger.db.prepare('SELECT * FROM collaboration_jobs WHERE job_id=?').get(id)
+  }
   allowsJob(task) {
     const link=this.link(task.id)
     if(!link) return false
@@ -129,12 +137,14 @@ export class Collaboration {
       manifest,patchPreview,extraPreview].filter(Boolean).join('\n\n')
     return {text:compactText,hash,inspectRepo:true}
   }
-  replyDetail(row) {
+  replyDetail(row,batchCtx=null) {
     if(!row) return {text:null,ready:false,reason:'尚未生成独立方案任务'}
     const label=jobs[row.kind]?.[0] || row.kind
-    let job
-    try {job=this.ledger.task(row.job_id)} catch {
-      return {text:null,ready:false,reason:`${label} 子任务记录不存在`}
+    let job=batchCtx?.tasksById?.get(row.job_id) || null
+    if(!job) {
+      try {job=this.ledger.task(row.job_id)} catch {
+        return {text:null,ready:false,reason:`${label} 子任务记录不存在`}
+      }
     }
     if(!ready(job)) {
       return {text:null,ready:false,reason:`${label} 当前状态为「${job.status}」`}
@@ -142,31 +152,49 @@ export class Collaboration {
     if(!job.artifacts.includes('REPLY.md')) {
       return {text:null,ready:true,reason:`${label} (#${job.id.slice(0,8)}) 未登记 REPLY.md 产物`}
     }
+    let cacheKey=null
+    if(!job.run_id && this.dispatcher?.root) {
+      try {
+        const st=fs.statSync(path.join(this.dispatcher.root,'workspaces',job.id,'REPLY.md'))
+        cacheKey=`${job.id}:${job.status_version}:${st.mtimeMs}:${st.size}:${row.kind || ''}:${job.repository || ''}`
+        const hit=this.jobReplyCache.get(cacheKey)
+        if(hit) return hit
+      } catch {}
+    }
+    const store=val=>{
+      if(cacheKey) {
+        if(this.jobReplyCache.size>=512 && !this.jobReplyCache.has(cacheKey)) {
+          this.jobReplyCache.delete(this.jobReplyCache.keys().next().value)
+        }
+        this.jobReplyCache.set(cacheKey,val)
+      }
+      return val
+    }
     try {
       const ev=this.evidence(job,'REPLY.md',{maxBytes:512*1024,allowTruncate:true})
       const trimmed=ev.text.trim()
-      if(!trimmed) return {text:null,ready:true,reason:`${label} (#${job.id.slice(0,8)}) 的 REPLY.md 内容为空`}
+      if(!trimmed) return store({text:null,ready:true,reason:`${label} (#${job.id.slice(0,8)}) 的 REPLY.md 内容为空`})
       if(row.kind?.startsWith('plan-') && job.repository) {
         const unverified=detectUninspectedSourceReport(trimmed)
         if(unverified) {
-          return {
+          return store({
             text:null,
             ready:true,
             sourceUnverified:true,
             reason:`${label} (#${job.id.slice(0,8)}) 未能读取仓库源码（${unverified}），不能当成走查完成，请打回重跑后再汇总`
-          }
+          })
         }
       }
-      return {text:trimmed,ready:true,reason:null}
+      return store({text:trimmed,ready:true,reason:null})
     } catch(e) {
       return {text:null,ready:true,reason:`${label} (#${job.id.slice(0,8)}) 读取 REPLY.md 失败：${e?.message || '未知错误'}`}
     }
   }
-  reply(row) {
-    return this.replyDetail(row).text
+  reply(row,batchCtx=null) {
+    return this.replyDetail(row,batchCtx).text
   }
-  verdict(row) {
-    const text=this.reply(row)
+  verdict(row,batchCtx=null) {
+    const text=this.reply(row,batchCtx)
     if(!text) return null
     try {
       const parsed=JSON.parse(text.replace(/^```(?:json)?\s*|\s*```$/g,''))
@@ -175,8 +203,8 @@ export class Collaboration {
       return {blockers:parsed.blockers,suggestions:parsed.suggestions}
     } catch {return null}
   }
-  arbiterVerdict(row) {
-    const text=this.reply(row)
+  arbiterVerdict(row,batchCtx=null) {
+    const text=this.reply(row,batchCtx)
     if(!text) return null
     const cleaned=text.replace(/^```(?:json)?\s*|\s*```$/g,'').trim()
     let parsed=null
@@ -343,22 +371,25 @@ export class Collaboration {
     }
     return {phase_label:task.status,needs_human:false,tone:'info',action_key:null,hint:'按需选择下一步操作。'}
   }
-  status(id) {
-    const option=this.option(id)
+  status(id,batchCtx=null) {
+    const option=this.option(id,batchCtx)
     if(!option?.blind && !option?.review) return null
-    const records=this.records(id), latest=records.filter(r=>r.kind==='review').at(-1)
-    if(latest?.round===2 && ready(this.ledger.task(latest.job_id)) && !option.resolution_digest &&
-      (this.verdict(latest)?.blockers.length ?? 1)>0) return '阻塞待裁决'
+    const records=this.records(id,batchCtx), latest=records.filter(r=>r.kind==='review').at(-1)
+    const latestJob=latest ? (batchCtx?.tasksById?.get(latest.job_id) || this.ledger.task(latest.job_id)) : null
+    if(latest?.round===2 && latestJob && ready(latestJob) && !option.resolution_digest &&
+      (this.verdict(latest,batchCtx)?.blockers.length ?? 1)>0) return '阻塞待裁决'
     return '已开启选配'
   }
-  view(id) {
-    const option=this.option(id)
-    const records=this.records(id)
-    const state=this.status(id)
+  view(id,batchCtx=null) {
+    const option=this.option(id,batchCtx)
+    const records=this.records(id,batchCtx)
+    const state=this.status(id,batchCtx)
     const jobsList=records.map(row=>{
-      const job=this.ledger.task(row.job_id)
-      const metrics=this.dispatcher.computeMetrics ? this.dispatcher.computeMetrics(job) : null
-      const interrupted=this.dispatcher.interruption ? this.dispatcher.interruption(job) : null
+      const job=batchCtx?.tasksById?.get(row.job_id) || this.ledger.task(row.job_id)
+      const jobRun=job.run_id && batchCtx?.runsById ? batchCtx.runsById.get(job.run_id) : undefined
+      const preRuns=batchCtx?.runsByTask ? (batchCtx.runsByTask.get(job.id) || []) : null
+      const metrics=this.dispatcher.computeMetrics ? this.dispatcher.computeMetrics(job,jobRun,preRuns) : null
+      const interrupted=this.dispatcher.interruption ? this.dispatcher.interruption(job,batchCtx) : null
       let gateBlocked=null
       if(job.status==='已分派' && !interrupted) {
         const lastRej=this.ledger.db.prepare(
@@ -369,7 +400,7 @@ export class Collaboration {
       }
       let sourceUnverified=null
       if(row.kind?.startsWith('plan-') && ready(job) && job.repository) {
-        const det=this.replyDetail(row)
+        const det=this.replyDetail(row,batchCtx)
         if(det.sourceUnverified) sourceUnverified=det.reason
       }
       return {
@@ -386,18 +417,21 @@ export class Collaboration {
         ...(sourceUnverified && {source_unverified:sourceUnverified}),
         duration_seconds:metrics?.duration_seconds ?? null,
         tokens_known:metrics?.tokens_known ?? null,
-        ...(row.kind==='review' && ready(job) && {verdict:this.verdict(row)}),
-        ...(row.kind==='arbiter' && ready(job) && {arbiter_verdict:this.arbiterVerdict(row)})
+        ...(row.kind==='review' && ready(job) && {verdict:this.verdict(row,batchCtx)}),
+        ...(row.kind==='arbiter' && ready(job) && {arbiter_verdict:this.arbiterVerdict(row,batchCtx)})
       }
     })
-    let rootTask=null
-    try {rootTask=this.ledger.task(id)} catch {}
-    const next_guide=!this.link(id) ? this.computeGuide(rootTask,option,jobsList,state) : null
+    let rootTask=batchCtx?.tasksById?.get(id) || null
+    if(!rootTask) {
+      try {rootTask=this.ledger.task(id)} catch {}
+    }
+    const isManaged=Boolean(this.link(id,batchCtx))
+    const next_guide=!isManaged ? this.computeGuide(rootTask,option,jobsList,state) : null
     return {
       blind:!!option?.blind,
       review:!!option?.review,
       sides:this.sides(option),
-      managed_job:!!this.link(id),
+      managed_job:isManaged,
       state,
       resolution:option?.resolution_note ?? null,
       ...(next_guide && {next_guide}),

@@ -1,6 +1,6 @@
 # Agent Console · 智能体指挥台
 
-[![Version](https://img.shields.io/badge/version-v0.12.3-10b981)](./android/app/build.gradle.kts)
+[![Version](https://img.shields.io/badge/version-v0.12.4-10b981)](./android/app/build.gradle.kts)
 [![Runtime](https://img.shields.io/badge/Hub-Node.js%2022%20%2B%20SQLite%20WAL-2563eb)](./hub)
 [![Android](https://img.shields.io/badge/Android-Jetpack%20Compose%20(minSdk%2026)-3ddc84)](./android)
 [![Zero Deps](https://img.shields.io/badge/dependencies-0%20npm%20packages-f59e0b)](./hub/src)
@@ -230,6 +230,11 @@ agent-console/
 ## Changelog
 
 > 后续每次版本变更均在此处简要记录核心更新。
+
+- **v0.12.4 全栈六维深度性能优化：毫秒级任务视图、首屏关键路径直出与有界内存治理（Web & Android Build 50）**（2026-12-05）
+  - **服务端资源与接口耗时数量级压缩**：修复 `Dispatcher.view` 在命中终态缓存前调用 `taskChecks` 与重复派生 Git 子进程的瓶颈，支持完结态双盲/二审任务进入 `settledViewCache`；新增基于 SQLite `total_changes + data_version` 的全表变更指纹、`views()` 批量预载与 JSON 序列化缓存、纯 JS `.git/HEAD` / Worktree 元数据快速核验及 `Brotli (br)` 静态预压缩与动态异步压缩，实测 165 任务压测集 `GET /tasks` 稳态 P50 由 `2021 ms` 降至 `1.50 ms`（`GET /tasks/:id` P50 由 `167.18 ms` 降至 `0.68 ms`）。
+  - **前端首屏耗时、DOM 渲染与 CSS 布局隔离优化**：HTML 新增 `modulepreload` 预加载，`doRefreshAll` 首屏按当前激活视图拆分关键路径优先渲染任务树、消除等待后台额度接口导致的队头阻塞（实测首屏任务列表可交互耗时由 `2111 ms` 降至 `59 ms`）；卡片点击、键盘巡检与队列切换升级为 `O(1)` 原位激活切换并引入列表签名跳过无变化重排，同步补齐 `.card` / `.git-tree-panel` 等 `contain: layout style` 与折叠区 `content-visibility: auto`。
+  - **前后端全链路有界内存治理**：为 `diffCache`、`diffDetailCache`、`settledViewCache`、`manifestCache`、`sourceCheckCache`、`jobReplyCache`、`gitStateCache`、`headCache`、`dynamicCompressedCache` 以及前端 `detailUiState`（`BoundedMap`）与 `thumbImgPool`（淘汰离屏节点时主动释放解码位图 `src`）建立严格容量上限，彻底根治长稳运行内存线性增长。
 
 - **v0.12.3 增补「黄金六件套」完全体协同架构指南与宣传手册深化（Web & Android Build 49）**（2026-12-05）
   - **在首页与核心文档系统阐述完全体六位一体协同范式**：在 `README.md`、`docs/product-showcase.md`、`docs/agent-onboarding.md` 与 `docs/pluggable-architecture.md` 补齐「多 Agent（任务处理）+ 个人 Agent（盯进度与分配）+ 飞书（运维告警提醒）+ 多端（Mac/Win/手机）+ Tailscale（私域组网）+ Magpie（聚合各类 API 与免费额度）」完整协同拓扑、分工矩阵与分阶段演进路线。

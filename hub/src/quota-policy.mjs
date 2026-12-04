@@ -143,13 +143,19 @@ export function policyFile(hubRoot=defaultRoot) {
 }
 
 export function loadQuotaPolicy(hubRoot=defaultRoot,cfg={}) {
+  const key=hubRoot, hit=cache.get(key)
+  const nowMs=Date.now()
+  if(hit && hit.inlineRef===cfg?.quotaPolicy && nowMs-hit.checkedAt<250) return hit.policy
   const file=policyFile(hubRoot), cfgFile=path.join(hubRoot,'config.json')
   let mtime=0, cfgMtime=0
   try {mtime=fs.statSync(file).mtimeMs} catch {}
   try {cfgMtime=fs.statSync(cfgFile).mtimeMs} catch {}
-  const key=hubRoot, hit=cache.get(key)
   const inlineKey=cfg?.quotaPolicy ? JSON.stringify(cfg.quotaPolicy) : ''
-  if(hit && hit.mtime===mtime && hit.cfgMtime===cfgMtime && hit.inlineKey===inlineKey) return hit.policy
+  if(hit && hit.mtime===mtime && hit.cfgMtime===cfgMtime && hit.inlineKey===inlineKey) {
+    hit.checkedAt=nowMs
+    hit.inlineRef=cfg?.quotaPolicy
+    return hit.policy
+  }
   let diskConfigPolicy=null, diskPhase2=null, override=null
   if(cfgMtime) {
     try {
@@ -185,7 +191,10 @@ export function loadQuotaPolicy(hubRoot=defaultRoot,cfg={}) {
   merged.dshRoleModels=Object.entries(merged.freeModels || {}).flatMap(([provider,models])=>
     (Array.isArray(models)?models:[]).map(model=>({provider,model,kind:'free'})))
   merged.agyCatalog=[...agyModels.gemini,...agyModels.claude]
-  cache.set(key,{mtime,cfgMtime,inlineKey,policy:merged})
+  if(cache.size>=64 && !cache.has(key)) cache.delete(cache.keys().next().value)
+  const stamp=`${mtime}:${cfgMtime}:${inlineKey.length}`
+  Object.defineProperty(merged,'_stamp',{value:stamp,enumerable:false})
+  cache.set(key,{mtime,cfgMtime,inlineKey,inlineRef:cfg?.quotaPolicy,checkedAt:nowMs,policy:merged})
   return merged
 }
 

@@ -457,7 +457,61 @@ function parseNumstatZ(raw) {
   return map
 }
 
-export function reviewWorktree(task,workspace) {
+function resolveLooseRefSha(commonDir,refRel) {
+  try {
+    const p=path.join(commonDir,refRel)
+    const sha=fs.readFileSync(p,'utf8').trim()
+    if(/^[0-9a-f]{40}$/i.test(sha)) return sha
+  } catch {}
+  return ''
+}
+
+function fastInspectExistingWorktree(task,workspace) {
+  try {
+    if(!task?.repository || !task?.worktree_path) return null
+    const target=path.join(fs.realpathSync(workspace),'repository')
+    if(task.worktree_path!==target || !fs.existsSync(target) || fs.realpathSync(target)!==target) return null
+    const repoReal=fs.realpathSync(task.repository)
+    const repoDotGit=path.join(repoReal,'.git')
+    if(!fs.statSync(repoDotGit).isDirectory()) return null
+    const commonDir=fs.realpathSync(repoDotGit)
+    const wtGitFile=path.join(target,'.git')
+    if(!fs.statSync(wtGitFile).isFile()) return null
+    const gitPtr=fs.readFileSync(wtGitFile,'utf8').trim()
+    if(!gitPtr.startsWith('gitdir:')) return null
+    const wtGitDir=fs.realpathSync(path.resolve(target,gitPtr.slice(7).trim()))
+    const wtCommonRel=fs.readFileSync(path.join(wtGitDir,'commondir'),'utf8').trim()
+    if(fs.realpathSync(path.resolve(wtGitDir,wtCommonRel))!==commonDir) return null
+    const expectedRef=`refs/heads/agent-task/${task.id}`
+    const wtHeadTxt=fs.readFileSync(path.join(wtGitDir,'HEAD'),'utf8').trim()
+    if(wtHeadTxt!==`ref: ${expectedRef}`) return null
+    const head=resolveLooseRefSha(commonDir,expectedRef) || git(target,'rev-parse','HEAD').trim()
+    let repoHead=''
+    const repoHeadTxt=fs.readFileSync(path.join(commonDir,'HEAD'),'utf8').trim()
+    if(repoHeadTxt.startsWith('ref: ')) {
+      repoHead=resolveLooseRefSha(commonDir,repoHeadTxt.slice(5).trim())
+    } else if(/^[0-9a-f]{40}$/i.test(repoHeadTxt)) {
+      repoHead=repoHeadTxt
+    }
+    if(!repoHead) repoHead=git(repoReal,'rev-parse','HEAD').trim()
+    const base=head===repoHead ? head : git(target,'merge-base','HEAD',repoHead).trim()
+    if(!head || !base) return null
+    return {target,head,base}
+  } catch {
+    return null
+  }
+}
+
+export function reviewWorktree(task,workspace,{includePatch=true}={}) {
+  const fast=fastInspectExistingWorktree(task,workspace)
+  if(fast) {
+    return {
+      head:fast.head,
+      base:fast.base,
+      patch:includePatch!==false ? git(fast.target,'diff','--no-ext-diff','--no-textconv','--binary',fast.base) : '',
+      untracked:git(fast.target,'ls-files','--others','--exclude-standard','-z').split('\0').filter(Boolean)
+    }
+  }
   const target=path.join(fs.realpathSync(workspace),'repository')
   if(task.worktree_path!==target || !fs.existsSync(target) || worktree(task,workspace,{applyUncommitted:false})!==target) {
     fail('无法核对当前 Worktree',409,'worktree_conflict')
@@ -472,14 +526,14 @@ export function reviewWorktree(task,workspace) {
     const revisions=git(target,'reflog','show','--format=%H','refs/heads/agent-task/'+task.id).trim().split('\n')
     base=revisions.at(-1) || head
   }
-  return {head,base,patch:git(target,'diff','--no-ext-diff','--no-textconv','--binary',base),
+  return {head,base,patch:includePatch!==false ? git(target,'diff','--no-ext-diff','--no-textconv','--binary',base) : '',
     untracked:git(target,'ls-files','--others','--exclude-standard','-z').split('\0').filter(Boolean)}
 }
 
 export function diffWorktree(task,workspace,{includePatch=true,maxBytes=65536}={}) {
   if(!task.worktree_path || !fs.existsSync(task.worktree_path)) return null
   try {
-    const info=reviewWorktree(task,workspace)
+    const info=reviewWorktree(task,workspace,{includePatch})
     const target=task.worktree_path
     const statusMap=parseNameStatusZ(git(target,'diff','--name-status','-z',info.base))
     const statMap=parseNumstatZ(git(target,'diff','--numstat','-z',info.base))

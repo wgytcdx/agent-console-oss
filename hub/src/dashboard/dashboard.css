@@ -141,7 +141,7 @@ input[type=file].field:hover::file-selector-button{border-color:color-mix(in srg
 .nav-tabs-scroll::-webkit-scrollbar{display:none}
 .nav-tools{display:flex;align-items:center;gap:var(--sp-2);flex-wrap:nowrap;margin-left:auto;min-width:0}
 .nav-tools #route{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:155px;font-size:var(--fs-2xs)}
-.nav-tab{border:1px solid transparent;background:transparent;color:var(--mu);font:inherit;font-weight:600;font-size:var(--fs-sm);padding:5px var(--sp-3);border-radius:var(--r-sm);cursor:pointer;display:inline-flex;align-items:center;gap:var(--sp-2);white-space:nowrap;flex-shrink:0;transition:all var(--dur) var(--ease)}
+.nav-tab{border:1px solid transparent;background:transparent;color:var(--mu);font:inherit;font-weight:600;font-size:var(--fs-sm);padding:5px var(--sp-3);border-radius:var(--r-sm);cursor:pointer;display:inline-flex;align-items:center;gap:var(--sp-2);white-space:nowrap;flex-shrink:0;transition:color var(--dur) var(--ease),background-color var(--dur) var(--ease),border-color var(--dur) var(--ease),box-shadow var(--dur) var(--ease),transform 120ms var(--ease)}
 .nav-tab:hover{color:var(--tx);background:var(--sf2)}
 .nav-tab:active{transform:scale(.97)}
 .nav-tab:disabled{opacity:.4;pointer-events:none}
@@ -840,6 +840,8 @@ dialog form{display:grid;gap:var(--sp-3)}
 .empty{color:var(--mu);font-size:var(--fs-sm);padding:var(--sp-4);border:1px dashed var(--bd);border-radius:var(--r)}
 .task-node{content-visibility:auto;contain-intrinsic-size:auto 60px}
 .img-thumb-card{contain:layout style}
+.card:not(#notif-panel):not(.avatar-dropdown),.git-tree-panel,.pipeline-overview-card,.collab-dag-panel,.rsi-proposal-item{contain:layout style}
+#node-usage-section,#runs-ledger-section,#rsi-secretary-panel{content-visibility:auto;contain-intrinsic-size:auto 320px}
 /* Lightweight Built-in Streaming Video Player (PC & Mobile Web) */
 .lvp-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:var(--sp-3);margin:var(--sp-1) 0}
 .lvp-card{background:var(--sf2);border:1px solid var(--bd);border-radius:var(--r);overflow:hidden;display:flex;flex-direction:column;transition:border-color var(--dur) var(--ease),box-shadow var(--dur) var(--ease)}

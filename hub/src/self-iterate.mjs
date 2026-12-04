@@ -14,10 +14,14 @@ const execFileAsync=promisify(execFile)
 const dashboardDir=fileURLToPath(new URL('./dashboard/',import.meta.url))
 const node22Bin=path.join(os.homedir(),'.nvm/versions/node/v22.22.2/bin/node')
 
-let assetCache={sig:'',hash:''}
+let assetCache={sig:'',hash:'',checkedAt:0,dir:''}
 
 export function computeAssetHash(dir=dashboardDir) {
   try {
+    const nowMs=Date.now()
+    if(assetCache.hash && assetCache.dir===dir && nowMs-assetCache.checkedAt<500) {
+      return assetCache.hash
+    }
     const names=['dashboard.html','dashboard.css','dashboard.js','favicon.svg']
     const iconsDir=path.join(dir,'icons')
     if(fs.existsSync(iconsDir)) {
@@ -31,11 +35,15 @@ export function computeAssetHash(dir=dashboardDir) {
       return {p,mtime:st.mtimeMs,size:st.size}
     })
     const sig=stats.map(s=>`${s.mtime}:${s.size}`).join('|')
-    if(assetCache.sig===sig && assetCache.hash) return assetCache.hash
+    if(assetCache.sig===sig && assetCache.hash) {
+      assetCache.checkedAt=nowMs
+      assetCache.dir=dir
+      return assetCache.hash
+    }
     const h=createHash('sha256')
     for(const s of stats) h.update(fs.readFileSync(s.p))
     const hash=h.digest('hex').slice(0,12)
-    assetCache={sig,hash}
+    assetCache={sig,hash,checkedAt:nowMs,dir}
     return hash
   } catch {
     return 'unknown'
@@ -46,17 +54,26 @@ const headCache=new Map()
 
 export function currentRepoHead(repoDir) {
   try {
-    const gitHeadFile=path.join(repoDir,'.git','HEAD')
+    const nowMs=Date.now()
+    const dotGit=path.join(repoDir,'.git')
+    if(!fs.existsSync(dotGit)) {
+      const neg=headCache.get(repoDir)
+      if(neg && neg.sig==='no-git' && nowMs-neg.at<15000) return null
+      if(headCache.size>=64) headCache.delete(headCache.keys().next().value)
+      headCache.set(repoDir,{sig:'no-git',at:nowMs,head:null})
+      return null
+    }
+    const gitHeadFile=path.join(dotGit,'HEAD')
     let sig=''
     if(fs.existsSync(gitHeadFile)) {
       const hStat=fs.statSync(gitHeadFile)
       const headTxt=fs.readFileSync(gitHeadFile,'utf8').trim()
       let refMtime=0
       if(headTxt.startsWith('ref: ')) {
-        const refPath=path.join(repoDir,'.git',headTxt.slice(5))
+        const refPath=path.join(dotGit,headTxt.slice(5))
         if(fs.existsSync(refPath)) refMtime=fs.statSync(refPath).mtimeMs
       }
-      const packedPath=path.join(repoDir,'.git','packed-refs')
+      const packedPath=path.join(dotGit,'packed-refs')
       const packedMtime=fs.existsSync(packedPath) ? fs.statSync(packedPath).mtimeMs : 0
       sig=`${hStat.mtimeMs}:${refMtime}:${packedMtime}`
       const hit=headCache.get(repoDir)
@@ -64,7 +81,10 @@ export function currentRepoHead(repoDir) {
     }
     const head=execFileSync('/usr/bin/git',['-C',repoDir,'rev-parse','--short','HEAD'],
       {encoding:'utf8',timeout:3000,stdio:['ignore','pipe','ignore']}).trim()
-    if(sig) headCache.set(repoDir,{sig,head})
+    if(sig) {
+      if(headCache.size>=64 && !headCache.has(repoDir)) headCache.delete(headCache.keys().next().value)
+      headCache.set(repoDir,{sig,at:nowMs,head})
+    }
     return head
   } catch {
     return null
@@ -1307,7 +1327,17 @@ export function releaseTarget(task,hubRoot) {
   if(!repository) return null
   let branch=task.spec?.last_landed?.branch || 'main'
   if(task.execution_node!=='win') {
-    try {branch=git(repository,'symbolic-ref','--short','HEAD').trim() || branch} catch {}
+    try {
+      const headFile=path.join(repository,'.git','HEAD')
+      const headTxt=fs.existsSync(headFile) && fs.statSync(headFile).isFile()
+        ? fs.readFileSync(headFile,'utf8').trim()
+        : ''
+      if(headTxt.startsWith('ref: refs/heads/')) {
+        branch=headTxt.slice(16).trim() || branch
+      } else {
+        branch=git(repository,'symbolic-ref','--short','HEAD').trim() || branch
+      }
+    } catch {}
   }
   return {repository,branch}
 }
