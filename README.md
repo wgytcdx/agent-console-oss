@@ -153,6 +153,9 @@ flowchart LR
 ### 二、人类用户 3 步接入
 
 ```bash
+# 0. 克隆公开仓库
+git clone https://github.com/wgytcdx/agent-console-oss.git && cd agent-console-oss
+
 # 1. 一键环境自检并自动初始化 0600 私密配置（随时可跑 npm --prefix hub run doctor 复检）
 npm --prefix hub run setup
 

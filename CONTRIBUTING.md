@@ -11,8 +11,8 @@
 ## 开始开发
 
 ```sh
-git clone https://github.com/wgytcdx/agent-console.git
-cd agent-console
+git clone https://github.com/wgytcdx/agent-console-oss.git
+cd agent-console-oss
 ```
 
 运行 Hub 测试和冒烟门禁：
