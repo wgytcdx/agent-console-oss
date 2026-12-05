@@ -830,6 +830,12 @@ internal fun NewTask(
                         modifier = Modifier.widthIn(max = 180.dp)
                     )
                 }
+                ToolChip(
+                    if (willStartNow) "✓ 即跑" else "仅建",
+                    willStartNow,
+                    { onDraftChange(draft.copy(startNow = !startNow)) },
+                    compact = true
+                )
             }
             Row(
                 Modifier.fillMaxWidth(),
@@ -841,7 +847,7 @@ internal fun NewTask(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    ToolChip(if (isImageTask) "🎨 生图/视频" else "🎨 生图", isImageTask, {
+                    ToolChip("🎨 生图", isImageTask, {
                         if (isImageTask && initialDraft == null) {
                             onDraftChange(
                                 draft.copy(
@@ -862,12 +868,6 @@ internal fun NewTask(
                         }
                     }, compact = true)
                     ToolChip("⚙ 更多", more, { more = !more }, compact = true)
-                    ToolChip(
-                        if (willStartNow) "✓ 即跑" else "仅建",
-                        willStartNow,
-                        { onDraftChange(draft.copy(startNow = !startNow)) },
-                        compact = true
-                    )
                 }
                 SubmitTaskPill(
                     if (willStartNow) "创建并开始" else "创建任务",

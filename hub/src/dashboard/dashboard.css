@@ -260,7 +260,7 @@ input[type=file].field:hover::file-selector-button{border-color:color-mix(in srg
 .composer-head{display:flex;align-items:center;gap:var(--sp-2);flex-wrap:wrap}
 .composer-head .meta{flex:1;min-width:0}
 .composer-head h3{font-size:var(--fs-xl)}
-.composer-textarea{width:100%;height:auto;min-height:112px;max-height:320px;padding:var(--sp-3) var(--sp-4);resize:vertical;line-height:1.65;font-size:var(--fs-md)}
+textarea.composer-textarea{width:100%;height:auto;min-height:112px;max-height:320px;padding:var(--sp-3) var(--sp-4);resize:vertical;line-height:1.65;font-size:var(--fs-md)}
 .composer-bar{display:flex;align-items:center;gap:var(--sp-2);flex-wrap:wrap}
 .composer-bar-stacked{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--sp-2)}
 .composer-row-primary{display:grid;grid-template-columns:minmax(0,.95fr) minmax(0,1.25fr) minmax(0,.78fr) minmax(0,1.2fr);gap:var(--sp-3);align-items:start}
@@ -552,8 +552,21 @@ input[type=file].field:hover::file-selector-button{border-color:color-mix(in srg
 .detail-kpi-v>.mono{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .detail-kpi-v>.tag{flex:none;padding:0 5px;font-size:10.5px;line-height:17px}
 .detail-action-bar{display:flex;align-items:center;justify-content:space-between;gap:var(--sp-3);flex-wrap:wrap}
-.detail-action-left,.detail-action-right{display:flex;align-items:center;gap:var(--sp-2);flex-wrap:wrap}
+.detail-action-left,.detail-action-right{display:flex;align-items:center;gap:var(--sp-2) var(--sp-3);flex-wrap:wrap;min-width:0}
+.detail-action-left{flex:1 1 auto}
 .detail-action-right{margin-left:auto}
+.detail-action-field{display:inline-flex;align-items:center;gap:var(--sp-2);min-width:0;max-width:100%}
+.detail-action-field>.field{min-width:0;max-width:min(340px,100%)}
+@media (max-width:640px){
+  .detail-action-bar{flex-direction:column;align-items:stretch}
+  .detail-action-left{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--sp-2)}
+  .detail-action-field{display:flex;width:100%}
+  .detail-action-field>.meta:first-child{flex:none;min-width:3.2em}
+  .detail-action-field>.field{flex:1 1 auto;width:auto;max-width:none}
+  .detail-action-left>.btn{justify-self:start}
+  .detail-action-right{margin-left:0;justify-content:flex-end}
+  .detail-action-right:empty{display:none}
+}
 .kv-row{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:var(--sp-3) var(--sp-4);padding:2px 0}
 .kv-row>div{display:grid;align-content:start;gap:2px;min-width:0;overflow-wrap:anywhere}
 .kv-row .kv-wide{grid-column:span 2}
@@ -777,7 +790,8 @@ tbody tr:last-child td{border-bottom:0}
 .rsi-proposal-main{flex:1;min-width:min(240px,100%);display:grid;gap:4px}
 .rsi-proposal-title{display:flex;align-items:center;gap:var(--sp-2);flex-wrap:wrap;font-weight:600;font-size:var(--fs-sm);color:var(--tx)}
 .rsi-proposal-acts{display:flex;align-items:center;gap:var(--sp-2);flex:none}
-.rsi-inline-chips{display:flex;flex-wrap:wrap;gap:6px}
+.rsi-inline-chips{display:flex;flex-wrap:wrap;gap:6px;min-width:0}
+.rsi-inline-chips .tag{max-width:100%;white-space:normal;overflow-wrap:anywhere;line-height:1.45;padding-block:2px}
 
 dialog{width:min(460px,calc(100% - 28px));border:1px solid var(--bd);border-radius:var(--r);padding:var(--sp-5);color:var(--tx);background:var(--sf);box-shadow:var(--shadow-pop)}
 dialog::backdrop{background:rgba(0,0,0,.58);backdrop-filter:blur(3px)}
@@ -840,7 +854,8 @@ dialog form{display:grid;gap:var(--sp-3)}
 .empty{color:var(--mu);font-size:var(--fs-sm);padding:var(--sp-4);border:1px dashed var(--bd);border-radius:var(--r)}
 .task-node{content-visibility:auto;contain-intrinsic-size:auto 60px}
 .img-thumb-card{contain:layout style}
-.card:not(#notif-panel):not(.avatar-dropdown),.git-tree-panel,.pipeline-overview-card,.collab-dag-panel,.rsi-proposal-item{contain:layout style}
+/* aligned-card 依赖 subgrid 对齐，布局隔离会让 subgrid 失效导致卡片内容叠压，必须排除 */
+.card:not(#notif-panel):not(.avatar-dropdown):not(.aligned-card),.git-tree-panel,.pipeline-overview-card,.collab-dag-panel,.rsi-proposal-item{contain:layout style}
 #node-usage-section,#runs-ledger-section,#rsi-secretary-panel{content-visibility:auto;contain-intrinsic-size:auto 320px}
 /* Lightweight Built-in Streaming Video Player (PC & Mobile Web) */
 .lvp-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:var(--sp-3);margin:var(--sp-1) 0}

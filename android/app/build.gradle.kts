@@ -10,8 +10,8 @@ android {
         applicationId = "local.agentconsole"
         minSdk = 26
         targetSdk = 35
-        versionCode = 52
-        versionName = "0.12.6"
+        versionCode = 53
+        versionName = "0.12.7"
     }
     buildTypes {
         getByName("debug") {

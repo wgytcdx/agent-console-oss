@@ -1,6 +1,6 @@
 # Agent Console · 智能体指挥台
 
-[![Version](https://img.shields.io/badge/version-v0.12.6-10b981)](./android/app/build.gradle.kts)
+[![Version](https://img.shields.io/badge/version-v0.12.7-10b981)](./android/app/build.gradle.kts)
 [![Runtime](https://img.shields.io/badge/Hub-Node.js%2022%20%2B%20SQLite%20WAL-2563eb)](./hub)
 [![Android](https://img.shields.io/badge/Android-Jetpack%20Compose%20(minSdk%2026)-3ddc84)](./android)
 [![Zero Deps](https://img.shields.io/badge/dependencies-0%20npm%20packages-f59e0b)](./hub/src)
@@ -234,6 +234,9 @@ agent-console/
 
 > 后续每次版本变更均在此处简要记录核心更新。
 
+- **v0.12.7 PC / 手机双端视觉走查修复：额度卡片叠压、详情操作栏窄屏溢出与新建任务细节（Web & Android Build 53）**（2026-12-05）
+  - **修复额度卡片内容叠压（PC + 移动 Web）**：`v0.12.4` 给 `.card` 加的 `contain:layout` 使 `aligned-card` 的 `subgrid` 失效，配额窗口、重置时间与标签互相覆盖；现对齐卡片豁免布局隔离并补回归测试。
+  - **窄屏溢出与细节**：任务详情「执行者 / 节点 / 模型」改为成组换行、≤640px 单列铺满，消除横向滚动及由此导致的新建弹窗偏移；新建任务输入框恢复内边距；巡检 RSI 长标签可换行；Android 新建任务「即跑」移入自动换行首行，底部按钮在 360dp 真机宽度下不再裁切。
 - **v0.12.6 Android 移动端样式优化：新建任务工具栏防溢出、模型选择弹窗与待我处理紧凑化（Android Build 52）**（2026-12-05）
   - **新建任务工具栏不再裁切**：执行者/模型/节点/项目一行改为自动换行布局并限制长模型名宽度，修复「选择项目」被挤成空胶囊；底部操作行左侧可横滑、「创建并开始」始终完整可点。
   - **模型选择改为分组弹窗 + 「待我处理」紧凑化**：长模型列表改为按 provider 分组、可筛选、带选中勾的弹窗，默认项拆为主/副标题不再折行；首页行动条缩短标签并收紧胶囊尺寸，由 3 行降至约 2 行。

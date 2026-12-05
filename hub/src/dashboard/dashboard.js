@@ -7385,7 +7385,8 @@ function renderDetailPane({background=false}={}) {
             fail:'切换执行节点失败'
           })
         })
-        leftBar.append(make('span','执行者','meta'),assignIconSlot,sel,make('span','节点','meta'),nodeSel)
+        const actionField=(label,...els)=>{const f=make('div',null,'detail-action-field'); f.append(make('span',label,'meta'),...els); return f}
+        leftBar.append(actionField('执行者',assignIconSlot,sel),actionField('节点',nodeSel))
         const mdlSpec=getExecutorModelSpec(sel.value)
         if(mdlSpec && !aliceOnly) {
           const mdlSel=make('select',null,'field select sm')
@@ -7413,7 +7414,7 @@ function renderDetailPane({background=false}={}) {
               fail:'切换执行模型失败'
             })
           })
-          leftBar.append(make('span','模型','meta'),mdlSel)
+          leftBar.append(actionField('模型',mdlSel))
         }
       }
       const curEffAssignee=sel ? sel.value : t.assignee
