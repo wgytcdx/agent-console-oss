@@ -118,12 +118,12 @@ internal fun UpdateDialog(
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("发现新版本", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
                         color = p.text, modifier = Modifier.weight(1f))
-                    StatusTag("v${remote.versionName}", Tone.ACCENT, pulse = true)
+                    StatusTag("v${remote.versionName}", Tone.ACT)
                 }
-                Mono("当前版本 v$localVersionName → 最新 v${remote.versionName} · ${formatFileSizeMb(remote.sizeBytes)}")
+                Num("当前版本 v$localVersionName → 最新 v${remote.versionName} · ${formatFileSizeMb(remote.sizeBytes)}")
 
                 Box(Modifier.fillMaxWidth().heightIn(max = 180.dp).background(p.surface2, t.shapeSm)
-                    .border(1.dp, p.border, t.shapeSm).verticalScroll(rememberScrollState()).padding(12.dp)) {
+                    .verticalScroll(rememberScrollState()).padding(12.dp)) {
                     Text(remote.notes, color = p.text, fontSize = 13.sp, lineHeight = 20.sp)
                 }
 
@@ -131,10 +131,10 @@ internal fun UpdateDialog(
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Muted("正在通过尾网下载更新包…", Modifier.weight(1f))
-                            Mono(pct?.let { "${it.toInt()}%" } ?: "")
+                            Num(pct?.let { "${it.toInt()}%" } ?: "")
                         }
-                        QuotaBar(pct)
-                        Mono("${formatFileSizeMb(downloadedBytes)} / ${formatFileSizeMb(effTotal)}")
+                        QuotaBar(pct, progress = true)
+                        Num("${formatFileSizeMb(downloadedBytes)} / ${formatFileSizeMb(effTotal)}")
                     }
                 }
 

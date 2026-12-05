@@ -226,7 +226,7 @@ internal fun buildAndroidExpiringPresets(src: ExpiringSource, defaultProjectName
         return listOf(
             ExpiringPresetTemplate(
                 id = "alice-browser-vid",
-                chipLabel = "🎬 动态视频（推荐）",
+                chipLabel = "动态视频（推荐）",
                 title = "[远端浏览器生视频] $shortPortal · 晨雾海岸电影感推进短片",
                 description = "请指派远端协同通道在浏览器中打开 $shortPortal，间接生成一段 5~8 秒高清电影感动态视频：清晨海岸礁石薄雾，镜头缓慢推进，金色晨光穿透海雾洒在浪花表面，完成后将视频回执至本任务。",
                 criteria = "仅限远端协同通道在浏览器操作界面间接执行完成并回传视频产物。",
@@ -244,7 +244,7 @@ internal fun buildAndroidExpiringPresets(src: ExpiringSource, defaultProjectName
             ),
             ExpiringPresetTemplate(
                 id = "alice-browser-img",
-                chipLabel = "🎨 高清组图",
+                chipLabel = "高清组图",
                 title = "[远端浏览器生图] $shortPortal · 自然光影人文与风景组图",
                 description = "请指派远端协同通道在浏览器中打开 $shortPortal，间接生成 4 张构图考究、光影通透的高清人文与自然风光组图并回传至任务画廊。",
                 criteria = "仅限远端协同通道在浏览器操作界面间接生成高清成图并回传。",
@@ -266,7 +266,7 @@ internal fun buildAndroidExpiringPresets(src: ExpiringSource, defaultProjectName
             return listOf(
                 ExpiringPresetTemplate(
                     id = "img-mt-zh",
-                    chipLabel = "🌐 海报英译中（推荐）",
+                    chipLabel = "海报英译中（推荐）",
                     title = "[图片翻译] $cleanModel · 商业视觉海报英译中",
                     description = "请调用「$cleanModel」将输入原图中的英文视觉文案精准翻译为简体中文，保持原图版式构图与背景光影一致（若未上传原图，将自动生成高清英文商业海报样张完成翻译）。",
                     criteria = "使用 qwen-mt-image-2.0 完成图片内文字翻译并输出高清 PNG 至画廊。",
@@ -283,7 +283,7 @@ internal fun buildAndroidExpiringPresets(src: ExpiringSource, defaultProjectName
                 ),
                 ExpiringPresetTemplate(
                     id = "img-mt-multi",
-                    chipLabel = "🌏 多语种出海图翻",
+                    chipLabel = "多语种出海图翻",
                     title = "[图片翻译] $cleanModel · 电商主图英日双语本地化",
                     description = "请调用「$cleanModel」将输入原图中的文案分别翻译为英文 (English) 与日文 (Japanese) 共 2 张本地化视觉成图，用于画廊选片定稿。",
                     criteria = "输出多语种翻译后的高清 PNG。",
@@ -303,7 +303,7 @@ internal fun buildAndroidExpiringPresets(src: ExpiringSource, defaultProjectName
         return listOf(
             ExpiringPresetTemplate(
                 id = "img-portrait",
-                chipLabel = "👤 人物写真（推荐）",
+                chipLabel = "人物写真（推荐）",
                 title = "[人物写真] $cleanModel · 自然光多场景生活肖像组图",
                 description = "请使用「$cleanModel」生成 4 张不同场景与穿搭风格的青年人物生活写真：涵盖清晨阳光咖啡馆木桌阅读、午后梧桐树影街拍、海边日落微风白衬衫半身像与极简暖调室内肖像；五官与手部关节自然真实。",
                 criteria = "人物面部与肢体自然无畸变，可在 APP 画廊直接左右滑动选片归档。",
@@ -321,7 +321,7 @@ internal fun buildAndroidExpiringPresets(src: ExpiringSource, defaultProjectName
             ),
             ExpiringPresetTemplate(
                 id = "img-landscape",
-                chipLabel = "🏔️ 自然景观",
+                chipLabel = "自然景观",
                 title = "[自然景观] $cleanModel · 日照金山与冰川湖泊风光组图",
                 description = "请使用「$cleanModel」生成 4 张壮丽自然风光摄影图：清晨第一缕金光映照雪山主峰（日照金山），山脚清澈冰川湖完整倒映雪峰与朝霞，前景岩石纹理清晰，超广角通透景深。",
                 criteria = "光影层次丰富、无涂抹伪影，支持一键归档。",
@@ -339,7 +339,7 @@ internal fun buildAndroidExpiringPresets(src: ExpiringSource, defaultProjectName
             ),
             ExpiringPresetTemplate(
                 id = "img-humanities",
-                chipLabel = "🏮 人文纪实",
+                chipLabel = "人文纪实",
                 title = "[人文纪实] $cleanModel · 江南烟雨老街与传统手艺人",
                 description = "请使用「$cleanModel」生成 4 张人文纪实摄影：清晨微雨中的江南青石板老巷，暖黄木门工坊内老手艺人专注制作竹编油纸伞，门外屋檐雨滴滑落，充满真实生活烟火气。",
                 criteria = "纪实摄影质感真实，人物五官与手部动作自然准确。",
@@ -357,7 +357,7 @@ internal fun buildAndroidExpiringPresets(src: ExpiringSource, defaultProjectName
             ),
             ExpiringPresetTemplate(
                 id = "img-geography",
-                chipLabel = "🌍 地理风貌",
+                chipLabel = "地理风貌",
                 title = "[地理风貌] $cleanModel · 七彩丹霞层理地貌航拍视觉",
                 description = "请使用「$cleanModel」生成 4 张国家地理风格地貌航拍图：低角度斜阳勾勒出连绵起伏的彩色丹霞岩层纹理，赤红、橙黄与灰白沉积岩脉络分明。",
                 criteria = "地质肌理与空间透视真实震撼，高清输出。",
@@ -375,7 +375,7 @@ internal fun buildAndroidExpiringPresets(src: ExpiringSource, defaultProjectName
             ),
             ExpiringPresetTemplate(
                 id = "img-product",
-                chipLabel = "🛍️ 商业静物",
+                chipLabel = "商业静物",
                 title = "[商业静物] $cleanModel · 极简胡桃木桌面器皿与自然光影",
                 description = "请使用「$cleanModel」生成 4 张商业静物摄影组图：温润胡桃木桌面上摆放磨砂玻璃香氛瓶、手工粗陶花器与绿植，百叶窗斜射午后暖阳形成柔和投影。",
                 criteria = "单模型独立生成高清商业静物成图。",
@@ -395,7 +395,7 @@ internal fun buildAndroidExpiringPresets(src: ExpiringSource, defaultProjectName
     return listOf(
         ExpiringPresetTemplate(
             id = "txt-code",
-            chipLabel = "💻 代码型 · 边界巡检（推荐）",
+            chipLabel = "代码型 · 边界巡检（推荐）",
             title = "[临期快消·代码] $defaultProjectName 核心模块边界巡检与单测补强",
             description = "请使用「$cleanModel」针对 $defaultProjectName 近期改动模块进行系统性代码巡检：\n1. 排查空值边界、异步异常处理遗漏与潜在状态竞争；\n2. 补充覆盖关键边界路径的自动化单元测试并运行通过；\n3. 在 REPLY.md 汇总修复点与测试结果。",
             criteria = "新增与既有测试全部通过，改动干净最小化，附清晰验证摘要。",
@@ -405,7 +405,7 @@ internal fun buildAndroidExpiringPresets(src: ExpiringSource, defaultProjectName
         ),
         ExpiringPresetTemplate(
             id = "txt-creative",
-            chipLabel = "✍️ 文字创作型 · 深度方案长文",
+            chipLabel = "文字创作型 · 深度方案长文",
             title = "[临期快消·创作] 多模态智能体指挥台演进方案与实战指南",
             description = "请使用「$cleanModel」结合「多 Agent 协同派单 + 单模型精准生图 + 临期资产智能快消」场景，撰写一份结构严谨的产品演进方案与最佳实践长文（含痛点剖析、架构流程说明与落地清单）。",
             criteria = "结构清晰、论据详实，输出完整 Markdown 成稿至 REPLY.md。",
@@ -415,7 +415,7 @@ internal fun buildAndroidExpiringPresets(src: ExpiringSource, defaultProjectName
         ),
         ExpiringPresetTemplate(
             id = "txt-review",
-            chipLabel = "🔍 评审型 · 安全与性能审查",
+            chipLabel = "评审型 · 安全与性能审查",
             title = "[临期快消·评审] $defaultProjectName 鉴权安全与并发性能深度评审",
             description = "请使用「$cleanModel」对 $defaultProjectName 执行深度代码与架构评审：\n1. 核查接口鉴权边界、文件路径安全与敏感凭据脱敏完备性；\n2. 排查高频轮询、WebSocket 与 SQLite 查询性能瓶颈；\n3. 按 P0/P1/P2 输出具体代码位置与改进建议。",
             criteria = "给出精确文件名、行号、风险等级与可执行改进建议。",

@@ -133,20 +133,23 @@ internal fun ActionBar(counts: ActionCounts, onClick: (ActionTarget) -> Unit) {
             if (counts.total > 0) StatusTag("${counts.total} 项", Tone.ACT, solid = true)
         }
         if (counts.total == 0) {
-            Text("✓ 当前没有需要你处理的事项", color = tk.tone(Tone.DONE), fontSize = 13.5.sp)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("✓", color = p.ok, fontSize = 13.5.sp)
+                Text("当前没有需要你处理的事项", color = p.muted, fontSize = 13.5.sp)
+            }
         } else {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 val chips = listOf(
                     Triple("门禁", counts.gate, ActionTarget.GATE) to Tone.ACT,
                     Triple("待验收", counts.review, ActionTarget.REVIEW) to Tone.ACT,
                     Triple("异常", counts.err, ActionTarget.ERR) to Tone.ERR,
-                    Triple("巡检", counts.sweepPending, ActionTarget.SWEEP) to Tone.ACCENT,
+                    Triple("巡检", counts.sweepPending, ActionTarget.SWEEP) to Tone.INFO,
                     Triple("48h 临期", counts.expiring, ActionTarget.EXPIRING) to Tone.WARN,
                     Triple("节点离线", counts.nodesOffline, ActionTarget.NODES) to Tone.ERR
                 )
                 for ((spec, tone) in chips) {
                     val (label, n, target) = spec
-                    if (n > 0) ActionChip(label, n, tk.tone(tone), solid = tone == Tone.ACT) { onClick(target) }
+                    if (n > 0) ActionChip(label, n, tk.tone(tone)) { onClick(target) }
                 }
             }
         }
@@ -154,23 +157,22 @@ internal fun ActionBar(counts: ActionCounts, onClick: (ActionTarget) -> Unit) {
 }
 
 @Composable
-private fun ActionChip(label: String, count: Int, color: Color, solid: Boolean, onClick: () -> Unit) {
+private fun ActionChip(label: String, count: Int, color: Color, onClick: () -> Unit) {
     val t = tk
     val shape = t.tagShape
+    // 安静版：行动胶囊 = 约 11% 语义淡底 + 正文色标签 + 语义色计数，无描边、不实心填充。
     Row(
         Modifier.clip(shape)
-            .background(if (solid) color else color.copy(alpha = .12f))
-            .border(1.dp, if (solid) color else color.copy(alpha = .45f), shape)
+            .background(color.copy(alpha = .11f))
             .clickable(onClick = onClick)
             .heightIn(min = 32.dp)
             .padding(horizontal = 10.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp)
     ) {
-        val fg = if (solid) t.p.bg else color
-        Text(label, color = fg, fontSize = 12.5.sp, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false)
-        Text(count.toString(), color = fg, fontSize = 13.5.sp, fontWeight = FontWeight.Bold, style = MonoStyle, maxLines = 1, softWrap = false)
-        Text("›", color = fg.copy(alpha = .7f), fontSize = 12.5.sp)
+        Text(label, color = t.p.text, fontSize = 12.5.sp, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false)
+        Text(count.toString(), color = color, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, style = NumStyle, maxLines = 1, softWrap = false)
+        Text("›", color = t.p.muted, fontSize = 12.5.sp)
     }
 }
 
@@ -329,7 +331,7 @@ internal fun SweepPage(
                         }
                         Muted(listOf(pr.category, pr.evidence).filter { it.isNotBlank() }.joinToString(" · "), maxLines = 1)
                         pr.existingTaskId?.let { tid ->
-                            Text("已建任务 ›", color = p.accent, fontSize = 12.sp, modifier = Modifier.clickable { openTask(tid) })
+                            Text("已建任务 ›", color = p.muted, fontSize = 12.sp, fontWeight = FontWeight.Medium, modifier = Modifier.clickable { openTask(tid) })
                         }
                     }
                 }
@@ -341,7 +343,7 @@ internal fun SweepPage(
 
 @Composable
 private fun HealthLine(name: String, value: String) {
-    Row(Modifier.fillMaxWidth()) { Muted(name, Modifier.weight(1f)); Mono(value, color = tk.p.text) }
+    Row(Modifier.fillMaxWidth()) { Muted(name, Modifier.weight(1f)); Num(value, color = tk.p.text) }
 }
 
 @Composable
@@ -360,7 +362,7 @@ private fun SweepCard(
 ) {
     val p = tk.p
     Column(
-        Modifier.fillMaxWidth().clip(tk.shapeSm).background(p.surface2).border(1.dp, p.border, tk.shapeSm).padding(10.dp),
+        Modifier.fillMaxWidth().clip(tk.shapeSm).background(p.surface2).padding(10.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {

@@ -1,8 +1,68 @@
 const get=id=>document.getElementById(id)
 const root=document.documentElement
+// Quiet UI: decorative emoji become 15px line icons (currentColor); plain-text surfaces (toast, OS notification, markdown) drop them
+const ICON_PATHS={plug:'<path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/>',
+  plus:'<path d="M5 12h14M12 5v14"/>',
+  bell:'<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>',
+  flag:'<path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><path d="M4 22v-7"/>',
+  alert:'<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4M12 17h.01"/>',
+  zap:'<path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/>',
+  spark:'<path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2z"/>',
+  bot:'<rect x="3" y="8" width="18" height="12" rx="2"/><path d="M12 8V4H8M2 14h2M20 14h2M9 13v2M15 13v2"/>',
+  folder:'<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>',
+  branch:'<path d="M6 3v12"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/>',
+  check:'<path d="M20 6 9 17l-5-5"/>',
+  x:'<path d="M18 6 6 18M6 6l12 12"/>',
+  refresh:'<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>',
+  search:'<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
+  package:'<path d="M21 8 12 3 3 8v8l9 5 9-5z"/><path d="M3 8l9 5 9-5M12 13v8"/>',
+  download:'<path d="M12 3v12M7 10l5 5 5-5M5 21h14"/>',
+  lock:'<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
+  send:'<path d="M22 2 11 13"/><path d="M22 2 15 22l-4-9-9-4z"/>',
+  image:'<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21"/>',
+  film:'<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M7 3v18M17 3v18M3 7.5h4M3 12h18M3 16.5h4M17 7.5h4M17 16.5h4"/>',
+  repeat:'<path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/>',
+  star:'<path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1 6.2L12 17.3 6.5 20.2l1-6.2L3 9.6l6.2-.9z"/>',
+  file:'<path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6"/>',
+  filetext:'<path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6M8 13h8M8 17h5"/>',
+  puzzle:'<path d="M14 4a2 2 0 1 0-4 0v2H6v4h2a2 2 0 1 1 0 4H6v4h4v-2a2 2 0 1 1 4 0v2h4v-4h-2a2 2 0 1 1 0-4h2V6h-4z"/>',
+  globe:'<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>',
+  clock:'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  monitor:'<rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/>',
+  phone:'<rect x="6" y="2" width="12" height="20" rx="2"/><path d="M11 18h2"/>',
+  terminal:'<path d="m4 17 6-6-6-6M12 19h8"/>',
+  user:'<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
+  mountain:'<path d="m8 3 4 8 5-5 5 15H2z"/>',
+  camera:'<path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3z"/><circle cx="12" cy="13" r="3"/>',
+  bag:'<path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z"/><path d="M3 6h18M16 10a4 4 0 0 1-8 0"/>',
+  code:'<path d="m16 18 6-6-6-6M8 6l-6 6 6 6"/>',
+  pen:'<path d="M17 3a2.85 2.85 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5z"/>',
+  shuffle:'<path d="M2 18h1.4c1.3 0 2.5-.6 3.3-1.7l6.1-8.6c.7-1.1 2-1.7 3.3-1.7H22"/><path d="m18 2 4 4-4 4M2 6h1.9c1.5 0 2.9.9 3.6 2.2M22 18h-5.9c-1.3 0-2.6-.7-3.3-1.8l-.5-.8"/><path d="m18 14 4 4-4 4"/>',
+  scale:'<path d="M12 3v18M5 21h14M3 7h18M6 7l-3 7a3 3 0 0 0 6 0zM18 7l-3 7a3 3 0 0 0 6 0z"/>',
+  volume:'<path d="M11 5 6 9H2v6h4l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"/>',
+  mute:'<path d="M11 5 6 9H2v6h4l5 4z"/><path d="m22 9-6 6M16 9l6 6"/>',
+  clipboard:'<rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/>',
+  party:'<path d="M20 6 9 17l-5-5"/>'}
+const EMOJI_ICON={'📦':'package','⚡':'zap','⬇':'download','🤖':'bot','⚠':'alert','🔒':'lock','🚀':'send','🎨':'image','✅':'check','⟳':'refresh','🖼':'image','🔁':'repeat','🔄':'refresh','✨':'spark','🔔':'bell','🔍':'search','📁':'folder','🎬':'film','🌿':'branch','🧭':'plug','🧩':'puzzle','📝':'filetext','📄':'file','⭐':'star','⚑':'flag','⏳':'clock','🌐':'globe','❌':'x','🍎':'monitor','🖥':'monitor','💻':'code','📱':'phone','🐧':'terminal','🌏':'globe','🌍':'globe','👤':'user','🏔':'mountain','🏮':'camera','🛍':'bag','✍':'pen','✏':'pen','✎':'pen','🎲':'shuffle','🎉':'check','⚖':'scale','🧾':'filetext','🔊':'volume','🔇':'mute','📋':'clipboard'}
+const LEADING_EMOJI=/^(📦|⚡|⬇|🤖|⚠|🔒|🚀|🎨|✅|⟳|🖼|🔁|🔄|✨|🔔|🔍|📁|🎬|🌿|🧭|🧩|📝|📄|⭐|⚑|⏳|🌐|❌|🍎|🖥|💻|📱|🐧|🌏|🌍|👤|🏔|🏮|🛍|✍|✏|✎|🎲|🎉|⚖|🧾|🔊|🔇|📋)\uFE0F?\s*/u
+const icon=name=>{
+  const svg=document.createElementNS('http://www.w3.org/2000/svg','svg')
+  svg.setAttribute('viewBox','0 0 24 24'); svg.setAttribute('class','ic'); svg.setAttribute('aria-hidden','true')
+  svg.innerHTML=ICON_PATHS[name] || ''
+  return svg
+}
+const stripLeadingEmoji=text=>typeof text==='string' ? text.replace(LEADING_EMOJI,'') : text
+const setIconText=(el,text)=>{
+  const m=LEADING_EMOJI.exec(text)
+  if(!m) {el.textContent=text; return el}
+  if(el.tagName==='OPTION') {el.textContent=text.slice(m[0].length); return el}
+  const rest=text.slice(m[0].length)
+  el.replaceChildren(icon(EMOJI_ICON[m[1]]),...(rest ? [document.createTextNode(' '+rest)] : []))
+  return el
+}
 const make=(tagName,value,cls)=>{
   const el=document.createElement(tagName)
-  if(value!==null && value!==undefined) el.textContent=String(value)
+  if(value!==null && value!==undefined) setIconText(el,String(value))
   if(cls) el.className=cls
   return el
 }
@@ -363,8 +423,10 @@ const readFileAsDataUrl=file=>new Promise((resolve,reject)=>{
 
 const tag=(label,tone,{pulse=false,solid=false,lampTone=null,noLamp=false}={})=>{
   const el=make('span',null,`tag s-${tone}${solid?' solid':''}`)
-  if(!noLamp) el.append(make('i',null,`lamp${lampTone?' s-'+lampTone:''}${pulse?' pulse':''}`))
-  el.append(document.createTextNode(label))
+  const iconLed=LEADING_EMOJI.test(String(label))
+  if(!noLamp && (!iconLed || pulse)) el.append(make('i',null,`lamp${lampTone?' s-'+lampTone:''}${pulse?' pulse':''}`))
+  const text=make('span',String(label))
+  el.append(...text.childNodes)
   return el
 }
 // U5: status is never conveyed by colour alone — status tags carry a glyph (▶ 执行中 / ✓ 通过 / ! 待处理 / ✕ 失败 / ⏸ 暂停)
@@ -451,6 +513,8 @@ const eventTone=ev=>({
 const runTag=(state,outcome)=>({reserved:['已预留','info'],launched:['执行中','run',true],reconciling:['待对账','warn',true],
   settled:outcome==='failed'?['失败','err']:['已结算','ok']})[state] || ['未知','neu']
 const windowTone=p=>p==null?'neu':p>=50?'ok':p>=20?'warn':'err'
+// Quiet UI meters (mirrors Android meterTone): neutral while healthy, act below 30%, err below 10%
+const meterTone=p=>p==null?'neu':p>=30?'ok':p>=10?'act':'err'
 
 // Appearance preferences (local per browser)
 const prefsKey='dashboard-appearance'
@@ -488,6 +552,7 @@ const busy=(button,on)=>{if(!button)return;button.disabled=on;button.classList.t
 const toastStack=get('toast-stack')
 function toast(msg,tone='info',{timeout=null,action=null,subtitle=null}={}) {
   if(!toastStack || !msg) return null
+  msg=stripLeadingEmoji(String(msg))
   const el=make('div',null,`toast s-${tone}`)
   el.setAttribute('role',tone==='err'?'alert':'status')
   const msgWrap=make('span',null,'toast-msg')
@@ -961,8 +1026,8 @@ function normalizeStructuredMd(raw) {
             `### 只读审查报告（${blockers.length} 项阻断关注 · ${suggestions.length} 项改进建议）`,
             '',
             blockers.length===0
-              ? '> ✅ **审查通过**：本轮未发现阻断交付的问题。'
-              : `> ⚠️ **本轮提出 ${blockers.length} 项阻断关注**：你可使用「第三方 AI 协助判定」评估是否放行，或选择预设裁决通过 / 打回返修。`,
+              ? '> **审查通过**：本轮未发现阻断交付的问题。'
+              : `> **本轮提出 ${blockers.length} 项阻断关注**：你可使用「第三方 AI 协助判定」评估是否放行，或选择预设裁决通过 / 打回返修。`,
             '',
             '#### 阻断关注项（Blockers）',
             ...(blockers.length ? blockers.map((b,i)=>`${i+1}. ${String(b).trim()}`) : ['- 无阻断项']),
@@ -974,7 +1039,7 @@ function normalizeStructuredMd(raw) {
         }
         // 2. Third-Party AI Arbiter Verdict JSON -> Rich Markdown
         if(['approve','reject'].includes(obj.decision) && (obj.headline || obj.reason)) {
-          const badge=obj.decision==='approve' ? '✅ 建议放行通过' : '🔄 建议打回返修'
+          const badge=obj.decision==='approve' ? '建议放行通过' : '建议打回返修'
           const conf=obj.confidence==='medium' ? '中' : '高'
           return [
             `### 第三方 AI 裁判结论：${badge}`,
@@ -2607,7 +2672,7 @@ function syncComposerImageDrawer(forceOpen=null) {
   if(arenaBar) arenaBar.hidden=!show
   if(toggleBtn) {
     toggleBtn.classList.toggle('active-toggle',show)
-    toggleBtn.textContent=show ? '🎨 收起生图/视频选项 ▴' : '🎨 生图/视频与参考图 ▾'
+    setIconText(toggleBtn,show ? '🎨 收起生图/视频选项 ▴' : '🎨 生图/视频与参考图 ▾')
   }
 }
 
@@ -2668,7 +2733,7 @@ function applyExpiringPreset(preset) {
   const viaNote=preset.assignee==='whale' && activeExpiringPreset?.invocation?.target_name
     ? `（通过 DSH 定向关联调用「${formatCleanModelLabel({},activeExpiringPreset.invocation)}」，单模型独立生成）`
     : ''
-  get('c-hint').textContent=`已按「${preset.chip}」填好参数${viaNote}，点击「立即执行」即可派单！`
+  get('c-hint').textContent=`已按「${stripLeadingEmoji(preset.chip)}」填好参数${viaNote}，点击「立即执行」即可派单！`
 }
 
 // S14: a preset from an expiring card must not silently overwrite a draft the user is writing — confirm first,
@@ -2776,7 +2841,7 @@ function openExpiringTaskCreatorNow(info={}) {
           desc:picked.desc || curPreset.desc,
           imageCount:picked.imageCount ?? curPreset.imageCount
         })
-        get('c-hint').textContent=`🎲 已随机刷新「${curPreset.chip}」提示词（方案 ${nextIdx+1}/${pool.length}），可直接执行或继续点击换一换`
+        setIconText(get('c-hint'),`🎲 已随机刷新「${stripLeadingEmoji(curPreset.chip)}」提示词（方案 ${nextIdx+1}/${pool.length}），可直接执行或继续点击换一换`)
         saveComposerDraft()
       })
       chipRow.append(refreshBtn)
@@ -3456,7 +3521,7 @@ function pushTaskMilestoneNotif({taskId,title,body,tone='info'}) {
   const windowUnfocused=document.hidden || (typeof document.hasFocus==='function' && !document.hasFocus())
   if(typeof Notification!=='undefined' && Notification.permission==='granted' && windowUnfocused) {
     try {
-      const sysN=new Notification(title,{body,tag:`agent-console-${taskId}`})
+      const sysN=new Notification(stripLeadingEmoji(title),{body,tag:`agent-console-${taskId}`})
       sysN.onclick=()=>{window.focus(); jumpToTaskFromNotif(taskId); sysN.close()}
     } catch {}
   }
@@ -4810,7 +4875,7 @@ function renderMountedCollabDag(rootTask,rootCollab,focusedId,canExec) {
         bindAction(b,`${rootTask.id}:dispatch`,async()=>{await api(`/tasks/${rootTask.id}/dispatch`,{method:'POST',body:{}});await refreshTasks();await loadTaskDetail(rootTask.id,true)},{ok:'主方案已开始执行',fail:'启动主方案失败'})
         gAct.append(b)
       } else if(guide.action_key==='arbiter_or_resolve') {
-        const b=make('button','🤖 第三方 AI 判定并自动结案','btn primary sm'); b.type='button'
+        const b=make('button','🤖 第三方 AI 判定并自动结案','btn outline sm'); b.type='button'
         bindAction(b,`${rootTask.id}:collab-arbiter`,()=>taskAction(rootTask.id,'collaboration',{action:'arbiter',auto_apply:true}),{ok:'已交由第三方 AI 判定并自动结案',fail:'发起判定失败',confirm:()=>arbiterAutoConfirm(rootTask)})
         gAct.append(b)
       } else if(guide.action_key==='apply_arbiter') {
@@ -5601,7 +5666,7 @@ function createLightweightVideoPlayer({sourceTaskId,artifact,rawUrl,caption,sele
   const muteBtn=make('button','🔊','lvp-btn'); muteBtn.type='button'; muteBtn.title='静音开关'
   muteBtn.addEventListener('click',()=>{
     video.muted=!video.muted
-    muteBtn.textContent=video.muted?'🔇':'🔊'
+    setIconText(muteBtn,video.muted?'🔇':'🔊')
   })
 
   let pipBtn=null
@@ -5693,7 +5758,7 @@ function createLightweightVideoPlayer({sourceTaskId,artifact,rawUrl,caption,sele
       video.play().catch(err=>{
         if(err?.name!=='AbortError') {
           statusPill.hidden=false
-          statusPill.textContent='无法直接播放，可点击右下角 ⬇ 下载查看'
+          statusPill.textContent='无法直接播放，可点击右下角下载按钮查看'
         }
       })
     } else {
@@ -5740,7 +5805,7 @@ function createLightweightVideoPlayer({sourceTaskId,artifact,rawUrl,caption,sele
   video.addEventListener('progress',syncUi)
   video.addEventListener('waiting',()=>{statusPill.textContent='缓冲中…'; statusPill.hidden=false})
   video.addEventListener('playing',()=>{statusPill.hidden=true; syncUi()})
-  video.addEventListener('error',()=>{statusPill.textContent='视频流加载失败，可点击 ⬇ 下载'; statusPill.hidden=false})
+  video.addEventListener('error',()=>{statusPill.textContent='视频流加载失败，可点击下载按钮获取'; statusPill.hidden=false})
 
   let scrubbing=false
   const seekAtClientX=clientX=>{
@@ -6551,7 +6616,7 @@ function renderPackageDeliverablesCard(task,packages=[]) {
     info.append(topRow,make('div',pkg.name,'meta mono pkg-path'))
 
     const dlUrl=`/api/dashboard/tasks/${encodeURIComponent(task.id)}/download?name=${encodeURIComponent(pkg.name)}`
-    const dlBtn=make('a',(pkg.installable_android || pkg.installable_mac || spec.install) ? '⬇ 下载安装' : '⬇ 下载资源包','btn primary sm pkg-dl-btn')
+    const dlBtn=make('a',(pkg.installable_android || pkg.installable_mac || spec.install) ? '⬇ 下载安装' : '⬇ 下载资源包','btn outline sm pkg-dl-btn')
     dlBtn.href=dlUrl
     dlBtn.download=pkg.file_name || pkg.name.split('/').pop() || 'package'
     item.append(info,dlBtn)
@@ -7724,12 +7789,12 @@ function renderDetailPane({background=false}={}) {
           }
           const arbRow=make('div',null,'controls')
           if(lastArb?.arbiter_verdict) {
-            const applyBtn=make('button','✓ 一键采纳第三方裁判结论','btn primary sm'); applyBtn.type='button'
+            const applyBtn=make('button','✓ 一键采纳第三方裁判结论','btn outline sm'); applyBtn.type='button'
             bindAction(applyBtn,`${t.id}:collab-apply`,()=>taskAction(t.id,'collaboration',{action:'apply_arbiter'}),{ok:'已采纳裁判结论',fail:'采纳失败',confirm:()=>applyArbiterConfirm(t,lastArb.arbiter_verdict)})
             arbRow.append(applyBtn)
           }
           if(lastArb?.status!=='执行中') {
-            const autoArbBtn=make('button','🤖 第三方 AI 判定并自动结案','btn primary sm'); autoArbBtn.type='button'
+            const autoArbBtn=make('button','🤖 第三方 AI 判定并自动结案','btn outline sm'); autoArbBtn.type='button'
             bindAction(autoArbBtn,`${t.id}:collab-arbiter`,()=>taskAction(t.id,'collaboration',{action:'arbiter',auto_apply:true}),{ok:'已交由第三方 AI 判定并自动结案',fail:'发起判定失败',confirm:()=>arbiterAutoConfirm(t)})
             const suggestArbBtn=make('button','🤖 仅评估给出建议','btn outline sm'); suggestArbBtn.type='button'
             bindAction(suggestArbBtn,`${t.id}:collab-arbiter`,()=>taskAction(t.id,'collaboration',{action:'arbiter',auto_apply:false}),{ok:'已请求第三方 AI 给出建议',fail:'发起评估失败'})
@@ -8208,7 +8273,7 @@ function renderSweepPayload(payload) {
     if(item.auto_eligible) lines.push(tag('零现金免费池','ok'))
     const acts=[]
     if(item.state==='pending' && authMode==='exec') {
-      const b=make('button','开始执行','btn primary sm'); b.type='button'
+      const b=make('button','开始执行','btn outline sm'); b.type='button'
       b.addEventListener('click',()=>openConfirm({
         title:'确认开始执行待办任务',
         desc:item.title,
@@ -8241,7 +8306,7 @@ function renderSweepPayload(payload) {
     ]
     const acts=[]
     if(!done && authMode==='exec') {
-      const b=make('button','开始执行','btn primary sm'); b.type='button'
+      const b=make('button','开始执行','btn outline sm'); b.type='button'
       b.addEventListener('click',()=>openConfirm({
         title:'确认创建并开始项目建议任务',
         desc:sug.title,
@@ -8514,7 +8579,7 @@ function renderRsiSecretaryPanel() {
         })
         acts.append(openBtn)
       } else if(authMode==='exec') {
-        const createBtn=make('button','一键立项自迭代','btn primary sm rsi-propose-btn')
+        const createBtn=make('button','一键立项自迭代','btn outline sm rsi-propose-btn')
         createBtn.type='button'
         createBtn.addEventListener('click',()=>openConfirm({
           title:'确认一键立项自迭代任务',
@@ -8807,7 +8872,7 @@ function normalizeAntigravityRowClient(row) {
 
 function quotaMeter(pct,unknownLabel) {
   if(!Number.isFinite(pct)) return make('div',unknownLabel,'quota-unknown')
-  const bar=make('div',null,`bar s-${windowTone(pct)}`), fill=make('i')
+  const bar=make('div',null,`bar s-${meterTone(pct)}`), fill=make('i')
   bar.append(fill)
   requestAnimationFrame(()=>fill.style.setProperty('width',Math.max(0,Math.min(100,pct))+'%'))
   return bar
@@ -9202,7 +9267,7 @@ function renderQuotaBoard(data) {
     if(recommendation) {
       const fullRoute=`${recommendation.provider}/${recommendation.model}`
       const shortRoute=String(recommendation.model || fullRoute)
-      routeEl.textContent=`⚡ ${shortRoute}`
+      setIconText(routeEl,`⚡ ${shortRoute}`)
       routeEl.title=`推荐路线：${fullRoute}`
       routeEl.setAttribute('aria-label',`推荐路线 ${fullRoute}`)
     } else {
@@ -9219,7 +9284,7 @@ function renderQuotaBoard(data) {
       const displayItems=parseQuarantineDisplayItems(qList)
       const qCnt=displayItems.length || qProvs.length
       qPill.hidden=false
-      qPill.textContent=`⚠ 避让 ${qCnt}`
+      setIconText(qPill,`⚠ 避让 ${qCnt}`)
       qPill.title=displayItems.map(it=>`时间：${it.time} | 问题：${it.issue} | 涉及模型：${it.model} | 报错：${it.error}`).join('\n')
       qPill.setAttribute('aria-label',`今日避让 ${qCnt} 项，点击查看详情`)
       const kvCards=displayItems.map(it=>[
@@ -9991,13 +10056,13 @@ function connectSocket() {
       return
     }
     if(data.event==='hub_draining') {
-      get('status').textContent=`⟳ 控制台准备平滑更新（等待 ${data.active_jobs || 0} 项运行中任务收尾）…`
+      setIconText(get('status'),`⟳ 控制台准备平滑更新（等待 ${data.active_jobs || 0} 项运行中任务收尾）…`)
       renderBuildStatusBar({...(lastBuildMeta || {}),draining:true})
       return
     }
     if(data.event==='hub_restarting') {
       hubRestartingGrace=true
-      get('status').textContent='⟳ 控制台正在平滑热重启，约 1 秒后自动恢复连接…'
+      setIconText(get('status'),'⟳ 控制台正在平滑热重启，约 1 秒后自动恢复连接…')
       try {sock.close()} catch {}
       scheduleWsReconnect(data.retry_ms || 700)
       return
@@ -10029,7 +10094,7 @@ function connectSocket() {
     liveSocketState='down'; updateAuthBadge()
     if(ev.code===1012 || hubRestartingGrace) {
       hubRestartingGrace=true
-      get('status').textContent='⟳ 控制台正在热重启重连…'
+      setIconText(get('status'),'⟳ 控制台正在热重启重连…')
       scheduleWsReconnect(700)
     } else {
       scheduleWsReconnect()
@@ -10247,7 +10312,7 @@ function renderOnboardingPromptsPane(data) {
     const h=make('div',null,'ob-prompt-head')
     const left=make('div')
     left.append(make('strong',p.title),make('div',`适用对象：${p.target_agent} · ${p.summary}`,'meta'))
-    const btn=make('button','📋 一键复制提示词','btn primary sm'); btn.type='button'
+    const btn=make('button','📋 一键复制提示词','btn outline sm'); btn.type='button'
     btn.addEventListener('click',()=>void copyTextWithToast(p.prompt,p.title))
     h.append(left,btn)
     card.append(h,make('pre',p.prompt,'ob-code-box'))

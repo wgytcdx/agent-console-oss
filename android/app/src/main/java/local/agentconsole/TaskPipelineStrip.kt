@@ -216,7 +216,7 @@ internal fun buildTaskPipelineNodesFromMaps(
             if (lastArb != null) {
                 val av = lastArb.obj("arbiter_verdict")
                 nodes += PipelineNodeSpec(
-                    stepNum = "⚖",
+                    stepNum = "裁",
                     title = "AI 裁判",
                     subtitle = if (lastArb.str("status") == "执行中") "评估中"
                     else if (av?.str("decision") == "reject") "建议打回" else "建议放行",
@@ -345,7 +345,7 @@ internal fun buildTaskPipelineNodesFromMaps(
                 cancelled -> "已终止"
                 root["interrupted"] != null -> "执行中断"
                 execDone -> rootDur
-                rootWaiting == "已暂停" -> "⏸ 已暂停"
+                rootWaiting == "已暂停" -> "已暂停"
                 execRun -> "运行中 · $rootDur"
                 else -> "待投递"
             },
@@ -396,9 +396,9 @@ internal fun buildTaskPipelineNodesFromMaps(
                 cancelled -> "已终止"
                 root["interrupted"] != null -> "${mdlPrefix}执行中断"
                 rootStatus == "已打回" -> "已打回"
-                rootWaiting == "待门禁确认" -> "🔒 待门禁确认"
+                rootWaiting == "待门禁确认" -> "待门禁确认"
                 rootWaiting == "待节点就绪" -> "待 Win 就绪"
-                rootWaiting == "已暂停" -> "⏸ 已暂停"
+                rootWaiting == "已暂停" -> "已暂停"
                 execRun -> "${mdlPrefix}运行中 · $rootDur"
                 execDone -> "$mdlPrefix$rootDur"
                 else -> if (root.nstr("manual_model") != null && compactModel != null) "指定 $compactModel" else "待启动"
@@ -565,9 +565,10 @@ private fun PipeAnimatedConnector(
     val isErr = next == PipeNodeState.ERR
 
     val baseColor = when {
+        // 安静版：已完成连线为中性灰，运行段用 run 色，无光晕。
         isErr -> p.err.copy(alpha = .75f)
-        isDone -> p.ok
-        isFlowingActive -> p.accent.copy(alpha = .26f)
+        isDone -> p.neu.copy(alpha = .6f)
+        isFlowingActive -> p.run.copy(alpha = .26f)
         isFlowingWarn -> p.warn.copy(alpha = .32f)
         else -> p.border
     }
@@ -576,14 +577,6 @@ private fun PipeAnimatedConnector(
         val trackH = 2.8.dp.toPx()
         val topY = (size.height - trackH) / 2f
         val radius = CornerRadius(trackH / 2f, trackH / 2f)
-        if (isDone) {
-            drawRoundRect(
-                color = p.ok.copy(alpha = .24f),
-                topLeft = Offset(0f, topY - 1.5.dp.toPx()),
-                size = Size(size.width, trackH + 3.dp.toPx()),
-                cornerRadius = CornerRadius(trackH, trackH)
-            )
-        }
         drawRoundRect(
             color = baseColor,
             topLeft = Offset(0f, topY),
@@ -591,8 +584,8 @@ private fun PipeAnimatedConnector(
             cornerRadius = radius
         )
         if (!reduceMotion && (isFlowingActive || isFlowingWarn)) {
-            val beamColor = if (isFlowingActive) p.accent else p.warn
-            val tailColor = if (isFlowingActive) p.ok else p.warn
+            val beamColor = if (isFlowingActive) p.run else p.warn
+            val tailColor = beamColor
             val span = size.width * 0.85f
             val startX = -span + (size.width + span) * beamProgress
             val endX = startX + span
@@ -621,24 +614,18 @@ private fun PipeStageCapsule(
     val p = t.p
     val toneColor = when (node.state) {
         PipeNodeState.DONE -> p.ok
-        PipeNodeState.ACTIVE -> p.accent
+        PipeNodeState.ACTIVE -> p.run
         PipeNodeState.WARN -> p.warn
         PipeNodeState.ERR -> p.err
         PipeNodeState.PENDING -> p.muted
     }
+    // 安静版：胶囊统一中性底、无彩色描边；仅异常保留柔和淡底，当前聚焦用中性加深描边。
     val containerBg = when (node.state) {
-        PipeNodeState.DONE -> p.ok.copy(alpha = .08f)
-        PipeNodeState.ACTIVE -> p.accent.copy(alpha = .12f)
-        PipeNodeState.WARN -> p.warn.copy(alpha = .09f)
-        PipeNodeState.ERR -> p.err.copy(alpha = .09f)
-        PipeNodeState.PENDING -> p.surface2
+        PipeNodeState.ERR -> p.err.copy(alpha = .10f)
+        PipeNodeState.ACTIVE -> t.selectedBg
+        else -> p.surface2
     }
-    val borderColor = when {
-        node.focused -> p.accent
-        node.state == PipeNodeState.PENDING -> p.border
-        node.state == PipeNodeState.ACTIVE -> p.accent.copy(alpha = .75f)
-        else -> toneColor.copy(alpha = .42f)
-    }
+    val borderColor = if (node.focused) p.text.copy(alpha = .45f) else Color.Transparent
     val shape = RoundedCornerShape(8.dp)
     val clickableId = node.targetTaskId
     val interaction = remember { MutableInteractionSource() }
@@ -648,7 +635,7 @@ private fun PipeStageCapsule(
             .then(if (clickableId != null) Modifier.pressScale(interaction, .97f) else Modifier)
             .clip(shape)
             .background(containerBg)
-            .border(if (node.focused) 1.5.dp else 1.dp, borderColor, shape)
+            .border(1.dp, borderColor, shape)
             .then(
                 if (clickableId != null) {
                     Modifier.clickable(interaction, LocalIndication.current) { onSelectTask(clickableId) }
@@ -660,16 +647,11 @@ private fun PipeStageCapsule(
     ) {
         if (node.state == PipeNodeState.ACTIVE) {
             Box(Modifier.size(18.dp), contentAlignment = Alignment.Center) {
-                Lamp(color = p.accent, pulse = true, size = 7.dp)
+                Lamp(color = p.run, pulse = true, size = 7.dp)
             }
         } else {
-            val badgeBg = if (node.state == PipeNodeState.PENDING) p.surface3 else toneColor
-            val badgeFg = when (node.state) {
-                PipeNodeState.PENDING -> p.muted
-                PipeNodeState.WARN -> Color(0xFF141416)
-                PipeNodeState.ERR -> Color.White
-                else -> p.bg
-            }
+            val badgeBg = if (node.state == PipeNodeState.ERR) p.err.copy(alpha = .16f) else p.surface3
+            val badgeFg = toneColor
             Box(
                 Modifier.size(18.dp).clip(CircleShape).background(badgeBg),
                 contentAlignment = Alignment.Center
@@ -701,7 +683,7 @@ private fun PipeStageCapsule(
             )
             Text(
                 text = node.subtitle,
-                color = if (node.state == PipeNodeState.ACTIVE) p.accent else p.muted,
+                color = if (node.state == PipeNodeState.ACTIVE) p.run else p.muted,
                 fontSize = 10.5.sp,
                 lineHeight = 13.5.sp,
                 style = MonoStyle,

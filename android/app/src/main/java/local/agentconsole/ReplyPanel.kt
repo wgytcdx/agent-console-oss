@@ -41,12 +41,12 @@ internal fun ReplyPanel(taskId: String, version: Any?, emphasize: Boolean, load:
           catch (e: HttpFailure) { error = e.message }
           catch (_: Exception) { error = "读取回执失败" }
     }
-    Panel(accent = if (emphasize) p.accent else null) {
+    Panel(accent = if (emphasize) p.neu else null) {
         val lines = text?.lines().orEmpty()
         val long = lines.size > COLLAPSED_LINES
         Row(verticalAlignment = Alignment.CenterVertically) {
             Heading("执行回执", Modifier.weight(1f))
-            if (text != null) Mono("REPLY.md · ${lines.size} 行")
+            if (text != null) Num("REPLY.md · ${lines.size} 行")
             if (text != null) AppButton("全屏", { reader = true }, kind = BtnKind.GHOST, small = true)
         }
         when {

@@ -85,7 +85,7 @@ internal fun QuotaPage(
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Column(Modifier.weight(1f)) {
                     Text(if (legacyOnly) "额度账户" else "实时额度", style = MaterialTheme.typography.headlineSmall, color = p.text)
-                    if (legacyOnly) Muted("当前 Hub 使用旧账本额度") else Mono("采集 ${stamp(dashboard?.collectedAt)} · 下拉刷新")
+                    if (legacyOnly) Muted("当前 Hub 使用旧账本额度") else Num("采集 ${stamp(dashboard?.collectedAt)} · 下拉刷新")
                 }
                 AppButton("刷新", refresh, kind = BtnKind.OUTLINE, small = true, loading = refreshing)
             }
@@ -272,7 +272,7 @@ private fun ExternalAssetCard(
     }
 
     Panel(
-        accent = if (isActionable) p.warn else if (isAliceBrowser) p.accent else null,
+        accent = if (isActionable) p.act else if (isAliceBrowser) p.info else null,
         onClick = if (isCardClickable) ({ onSelectExpiring(src) }) else null
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -291,9 +291,9 @@ private fun ExternalAssetCard(
             else if (isSoon) {
                 val hours = Duration.between(now, asset.expiresAt).toHours().coerceAtLeast(1)
                 val remainLabel = if (hours <= 48) "剩 ${hours}h" else "剩 ${(hours + 23) / 24}天"
-                StatusTag("7天内临期 · $remainLabel", if (hours <= 24) Tone.ERR else Tone.WARN, pulse = true)
+                StatusTag("7天内临期 · $remainLabel", if (hours <= 24) Tone.ERR else Tone.WARN)
             } else if (isAliceBrowser) {
-                StatusTag("生图/生视频", Tone.ACCENT)
+                StatusTag("生图/生视频", Tone.NEU)
                 StatusTag("仅限远端浏览器", Tone.INFO)
             } else if (asset.category == "expiring_pack") {
                 StatusTag("体验包", Tone.INFO)
@@ -315,41 +315,43 @@ private fun ExternalAssetCard(
                     else -> "按额度周期核定"
                 }
                 Text(ratioText, Modifier.weight(1f), color = p.muted, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Mono(if (asset.total != null) "${amount(pct)}%" else "可用", color = p.text, size = 11.5.sp)
+                Num(if (asset.total != null) "${amount(pct)}%" else "可用", color = p.text, size = 11.5.sp)
             }
             QuotaBar(pct)
         }
-        Mono(
+        Num(
             asset.expiresAt?.let { "有效期至 ${stamp(it)}" }
                 ?: (asset.note?.takeIf { it.isNotBlank() } ?: "长期有效 / 周期刷新"),
             lines = if (isAliceBrowser) 2 else 1
         )
         if (isCardClickable) {
-            val barColor = if (isActionable) p.warn else p.accent
+            // 安静版：卡内行动条 = 中性 surface 底 + 左侧语义竖条，文字正文色，不再整块着色描边。
+            val barColor = if (isActionable) p.act else p.info
             Row(
                 Modifier.fillMaxWidth()
                     .clip(tk.shapeSm)
-                    .background(barColor.copy(alpha = .13f))
-                    .border(1.dp, barColor.copy(alpha = .45f), tk.shapeSm)
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                    .background(p.surface2)
+                    .leftBar(barColor)
+                    .padding(start = 12.dp, end = 10.dp, top = 6.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                InlineIcon(if (!isActionable && isAliceBrowser) UiIcons.Language else UiIcons.Bolt, barColor, 14.dp)
                 Text(
                     when {
-                        !isActionable && isAliceBrowser -> "🌐 仅限远端浏览器间接跑 · 点击预建生图/视频"
-                        isQuarantined -> "⚡ 临期(曾受限) · 点击先验证解封再执行"
-                        else -> "⚡ 7天内临期 · 点击预建${if (src.isImageModel) "单通道生图" else "代码/创作/评审"}任务"
+                        !isActionable && isAliceBrowser -> "仅限远端浏览器间接跑 · 点击预建生图/视频"
+                        isQuarantined -> "临期(曾受限) · 点击先验证解封再执行"
+                        else -> "7天内临期 · 点击预建${if (src.isImageModel) "单通道生图" else "代码/创作/评审"}任务"
                     },
-                    color = barColor,
+                    color = p.text,
                     fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    fontWeight = FontWeight.Medium,
                     maxLines = 1,
                     softWrap = false,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
-                Mono(if (isActionable) "去执行 →" else "去派单 →", color = barColor)
+                Text(if (isActionable) "去执行 →" else "去派单 →", color = barColor, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
             }
         }
     }
@@ -387,7 +389,7 @@ private fun ProviderCard(
     }
 
     Panel(
-        accent = if (isExpiringActionable) p.warn else null,
+        accent = if (isExpiringActionable) p.act else null,
         onClick = if (isExpiringActionable) ({ onSelectExpiring(expSrc) }) else null
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -400,11 +402,11 @@ private fun ProviderCard(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
-            Text(row.account ?: row.provider, color = if (row.account != null) p.text else p.muted, fontSize = 12.sp,
-                fontFamily = FontFamily.Monospace, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 160.dp))
+            Text(row.account ?: row.provider, color = p.muted, fontSize = 12.sp,
+                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 160.dp))
         }
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            row.tierLabel?.let { StatusTag(it, if (row.tierGroup == "paid") Tone.ACCENT else Tone.INFO) }
+            row.tierLabel?.let { StatusTag(it, if (row.tierGroup == "paid") Tone.NEU else Tone.INFO) }
             quotaLevels.firstOrNull { it.first == row.level }?.second?.let { (label, tone) -> if (row.level != "unknown") StatusTag(label, tone) }
             for (tag in quotaTags(row, now)) StatusTag(tag)
             if (isQuarantined) StatusTag("今日限流已避让", Tone.WARN)
@@ -419,10 +421,10 @@ private fun ProviderCard(
             for (window in row.windows) Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row {
                     Text(window.name, Modifier.weight(1f), color = p.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Mono(window.remaining?.let { "${amount(it)}%" } ?: "余量未知", color = p.text)
+                    Num(window.remaining?.let { "${amount(it)}%" } ?: "余量未知", color = if (meterTone(window.remaining) == Tone.ACT) p.act else if (meterTone(window.remaining) == Tone.ERR) p.err else p.text)
                 }
                 QuotaBar(window.remaining)
-                window.resetsAt?.let { Mono("重置 ${stamp(it)}", lines = 1) }
+                window.resetsAt?.let { Num("重置 ${stamp(it)}", lines = 1) }
             }
         } else {
             val fallbackPct = when {
@@ -440,7 +442,7 @@ private fun ProviderCard(
                     color = if (soon) p.warn else p.text, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
-        Mono(
+        Num(
             row.expiryAt?.let { "有效期至 ${stamp(it)}" } ?: "采集时间 ${stamp(row.readAt)}",
             lines = 1
         )
@@ -454,24 +456,25 @@ private fun ProviderCard(
             Row(
                 Modifier.fillMaxWidth()
                     .clip(tk.shapeSm)
-                    .background(p.warn.copy(alpha = .13f))
-                    .border(1.dp, p.warn.copy(alpha = .45f), tk.shapeSm)
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                    .background(p.surface2)
+                    .leftBar(p.act)
+                    .padding(start = 12.dp, end = 10.dp, top = 6.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                InlineIcon(UiIcons.Bolt, p.act, 14.dp)
                 Text(
-                    if (isQuarantined) "⚡ 临期(曾受限) · 点击先验证解封再执行"
-                    else "⚡ 7天内临期 · 点击预建${if (expSrc.isImageModel) "单通道生图" else "代码/创作/评审"}任务",
-                    color = p.warn,
+                    if (isQuarantined) "临期(曾受限) · 点击先验证解封再执行"
+                    else "7天内临期 · 点击预建${if (expSrc.isImageModel) "单通道生图" else "代码/创作/评审"}任务",
+                    color = p.text,
                     fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    fontWeight = FontWeight.Medium,
                     maxLines = 1,
                     softWrap = false,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
-                Mono("去执行 →", color = p.warn)
+                Text("去执行 →", color = p.act, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
             }
         }
     }
@@ -481,12 +484,12 @@ private fun ProviderCard(
 private fun NodeUsageCard(cell: NodeAgentUsageCell) {
     Panel {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            StatusTag(executionNodeShort(cell.nodeId), if (cell.nodeId == "win") Tone.ACCENT else Tone.INFO)
+            StatusTag(executionNodeShort(cell.nodeId), if (cell.nodeId == "win") Tone.INFO else Tone.NEU)
             AgentAvatar(cell.agent, size = 22.dp)
             Text(agentLabel(cell.agent), Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, color = tk.p.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Mono("${cell.runs} 次 (${cell.completedRuns}✓/${cell.failedRuns}✕)")
+            Num("${cell.runs} 次 (${cell.completedRuns}✓/${cell.failedRuns}✕)")
         }
-        Mono("Tokens ${amount(cell.totalTokens)} · 实扣 USD ${amount(cell.totalCostUsd)} · 最近 ${stamp(cell.lastRunAt)}")
+        Num("Tokens ${amount(cell.totalTokens)} · 实扣 USD ${amount(cell.totalCostUsd)} · 最近 ${stamp(cell.lastRunAt)}")
     }
 }
 
@@ -494,13 +497,13 @@ private fun NodeUsageCard(cell: NodeAgentUsageCell) {
 private fun RunCard(run: QuotaRun, openTask: (String) -> Unit) {
     Panel(onClick = run.taskId?.let { id -> { openTask(id) } }) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            StatusTag(executionNodeShort(run.executionNode), if (run.executionNode == "win") Tone.ACCENT else Tone.NEU)
+            StatusTag(executionNodeShort(run.executionNode), if (run.executionNode == "win") Tone.INFO else Tone.NEU)
             AgentAvatar(run.agent ?: run.route.substringBefore('/'), size = 20.dp)
             Text(run.title, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, color = tk.p.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
             StatusTag(runSpec(run.state, run.outcome))
         }
         Mono("${run.route} · ${stamp(run.startedAt)}")
-        Mono(if (run.route.startsWith("grok/")) "免费直连 · 用量不入账"
+        Num(if (run.route.startsWith("grok/")) "免费直连 · 用量不入账"
             else "Tokens ${amount(run.tokens)} · 实扣 USD ${amount(run.usd)} · 归因 ${run.attribution}")
     }
 }

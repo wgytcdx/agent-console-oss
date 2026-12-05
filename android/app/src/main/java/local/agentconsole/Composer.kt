@@ -22,7 +22,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -235,7 +241,7 @@ private fun AgentMenu(
                 if (hideCodex && (id == "codex" || id == "dot")) continue
                 val display = if (aliceOnly && id == "alice") "远端协同 (仅限浏览器间接跑)" else label
                 DropdownMenuItem(
-                    text = { Text(display, color = if (id == value) p.accent else p.text) },
+                    text = { Text(display, color = p.text, fontWeight = if (id == value) FontWeight.SemiBold else FontWeight.Normal) },
                     leadingIcon = { AgentAvatar(id) },
                     onClick = { change(id); open = false }
                 )
@@ -251,13 +257,15 @@ private fun ToolChip(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     compact: Boolean = false,
-    leading: (@Composable () -> Unit)? = null
+    leading: (@Composable () -> Unit)? = null,
+    icon: ImageVector? = null
 ) {
     val t = tk
     val p = t.p
-    val fg by animateColorAsState(if (active) p.accent else p.muted, motion(), label = "toolFg")
-    val bg by animateColorAsState(if (active) p.accent.copy(alpha = .11f) else p.surface2.copy(alpha = .65f), motion(), label = "toolBg")
-    val bd by animateColorAsState(if (active) p.accent.copy(alpha = .5f) else p.border, motion(), label = "toolBd")
+    // 安静版：激活态 = 中性 surface3 底 + 正文色，无强调色描边。
+    val fg by animateColorAsState(if (active) p.text else p.muted, motion(), label = "toolFg")
+    val bg by animateColorAsState(if (active) t.selectedBg else p.surface2.copy(alpha = .65f), motion(), label = "toolBg")
+    val bd by animateColorAsState(if (active) Color.Transparent else p.border, motion(), label = "toolBd")
     val interaction = remember { MutableInteractionSource() }
     val hPad = if (compact) 9.dp else 11.dp
     Row(
@@ -274,11 +282,12 @@ private fun ToolChip(
         horizontalArrangement = Arrangement.spacedBy(5.dp)
     ) {
         leading?.invoke()
+        if (icon != null) InlineIcon(icon, fg, 14.dp)
         Text(
             label,
             color = fg,
             fontSize = if (compact) 12.sp else 12.5.sp,
-            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+            fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
             maxLines = 1,
             softWrap = false,
             overflow = TextOverflow.Ellipsis
@@ -381,19 +390,19 @@ private fun ModelPickerRow(title: String, subtitle: String?, active: Boolean, on
     Row(
         Modifier.fillMaxWidth()
             .clickable(role = Role.RadioButton, onClick = onClick)
-            .background(if (active) p.accent.copy(alpha = .10f) else androidx.compose.ui.graphics.Color.Transparent)
+            .background(if (active) tk.selectedBg else Color.Transparent)
             .heightIn(min = 44.dp)
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Column(Modifier.weight(1f)) {
-            Text(title, color = if (active) p.accent else p.text, fontSize = 14.sp,
+            Text(title, color = p.text, fontSize = 14.sp,
                 fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (subtitle != null) Text(subtitle, color = p.muted, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
-        if (active) Text("✓", color = p.accent, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+        if (active) Text("✓", color = p.text, fontSize = 15.sp, fontWeight = FontWeight.Bold)
     }
 }
 
@@ -445,7 +454,7 @@ internal fun NewTaskDialog(
                 .fillMaxWidth(0.95f)
                 .heightIn(max = 680.dp)
                 .clip(t.shape)
-                .border(1.5.dp, p.accent.copy(alpha = .45f), t.shape),
+                .border(1.dp, p.border, t.shape),
             color = p.bg,
             contentColor = p.text,
             shape = t.shape
@@ -578,7 +587,7 @@ internal fun NewTask(
     val canSend = enabled && description.isNotBlank() && !repoInvalid && !(isImageTask && assignee == "grok") && !(isAliceOnly && assignee != "alice")
     val focus = remember { MutableInteractionSource() }
     val focused by focus.collectIsFocusedAsState()
-    val border by animateColorAsState(if (focused) p.accent.copy(alpha = .7f) else p.border, motion(), label = "composerBorder")
+    val border by animateColorAsState(if (focused) p.text.copy(alpha = .4f) else p.border, motion(), label = "composerBorder")
 
     fun submitTaskNow(forceStart: Boolean? = null) {
         if (!canSend || sending) return
@@ -638,20 +647,20 @@ internal fun NewTask(
         }
     }
     if (initialDraft != null && draftPresets.isNotEmpty()) {
-        val bannerColor = if (initialDraft.isAliceBrowserOnly) p.accent else p.warn
+        val bannerColor = if (initialDraft.isAliceBrowserOnly) p.info else p.act
         Panel(accent = bannerColor) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                InlineIcon(if (initialDraft.isAliceBrowserOnly) UiIcons.Language else UiIcons.Bolt, bannerColor, 15.dp)
                 StatusTag(
                     when {
-                        initialDraft.isAliceBrowserOnly -> "🌐 远端专属浏览器生图/视频"
-                        initialDraft.isImageModel -> "⚡ 生图临期快消"
-                        else -> "⚡ 文本模型临期快消"
+                        initialDraft.isAliceBrowserOnly -> "远端专属浏览器生图/视频"
+                        initialDraft.isImageModel -> "生图临期快消"
+                        else -> "文本模型临期快消"
                     },
-                    if (initialDraft.isAliceBrowserOnly) Tone.ACCENT else Tone.WARN,
-                    pulse = true
+                    if (initialDraft.isAliceBrowserOnly) Tone.INFO else Tone.WARN
                 )
                 Text(initialDraft.name, color = p.text, fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                AppButton("✕ 退出预建", { onDraftChange(draft.copy(presetTaskType = "image", selectedPresetId = null)); onClearDraft() }, kind = BtnKind.GHOST, small = true)
+                AppButton("退出预建", { onDraftChange(draft.copy(presetTaskType = "image", selectedPresetId = null)); onClearDraft() }, kind = BtnKind.GHOST, small = true)
             }
             var variantIdx by rememberSaveable(initialDraft.id, selectedPresetId) { mutableStateOf(0) }
             val activeTpl = draftPresets.firstOrNull { it.id == selectedPresetId } ?: draftPresets.first()
@@ -661,7 +670,7 @@ internal fun NewTask(
                     FilterPill(tpl.chipLabel, selectedPresetId == tpl.id, { variantIdx = 0; applyPreset(tpl) })
                 }
                 if (activeTpl.variants.size > 1) {
-                    FilterPill("🔄 换个提示词", false, {
+                    FilterPill("换个提示词", false, icon = Icons.Default.Refresh, onClick = {
                         val pool = activeTpl.variants
                         val step = 1 + kotlin.random.Random.nextInt(pool.size - 1)
                         val nextIdx = (variantIdx + step) % pool.size
@@ -678,7 +687,8 @@ internal fun NewTask(
                 }
             }
             AppButton(
-                text = "▶ 立即创建并执行此任务",
+                text = "立即创建并执行此任务",
+                icon = Icons.Default.PlayArrow,
                 onClick = { submitTaskNow(forceStart = true) },
                 modifier = Modifier.fillMaxWidth(),
                 enabled = canSend,
@@ -692,7 +702,7 @@ internal fun NewTask(
         Box(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp)) {
             if (description.isEmpty()) Text("描述你要完成的任务…\n例如：选中 agent-console 项目，检查并优化巡检面板展示", color = p.muted, fontSize = 15.sp, lineHeight = 22.sp)
             BasicTextField(description, { onDraftChange(draft.copy(description = it)) }, Modifier.fillMaxWidth().heightIn(min = 120.dp, max = 320.dp),
-                textStyle = TextStyle(color = p.text, fontSize = 15.sp, lineHeight = 22.sp), cursorBrush = SolidColor(p.accent),
+                textStyle = TextStyle(color = p.text, fontSize = 15.sp, lineHeight = 22.sp), cursorBrush = SolidColor(p.text),
                 minLines = 5, maxLines = 16, interactionSource = focus)
         }
         if (isImageTask) {
@@ -728,8 +738,8 @@ internal fun NewTask(
                         FilterPill("${cnt}张", imageCount == cnt, { onDraftChange(draft.copy(imageCount = cnt)) })
                     }
                     FilterPill("＋", false, { onDraftChange(draft.copy(imageCount = (imageCount + 1).coerceIn(1, 20))) }, enabled = imageCount < 20)
-                    if (isArena) StatusTag("对比 ${fanoutChannels.size} 通道", Tone.ACCENT)
-                    else if (isAliceOnly) StatusTag("仅限远端浏览器间接跑", Tone.ACCENT)
+                    if (isArena) StatusTag("对比 ${fanoutChannels.size} 通道", Tone.INFO)
+                    else if (isAliceOnly) StatusTag("仅限远端浏览器间接跑", Tone.INFO)
                     else StatusTag("单模型调用", Tone.INFO)
                 }
             }
@@ -752,7 +762,7 @@ internal fun NewTask(
                 if (repoQuery.trim().startsWith("/")) {
                     AppButton("使用路径 ${repoQuery.trim()}", { onDraftChange(draft.copy(repository = repoQuery.trim())); repoOpen = false }, kind = BtnKind.OUTLINE, small = true)
                 }
-                if (repository.isNotBlank()) Mono("已选目录：$repository", color = p.accent, lines = 2)
+                if (repository.isNotBlank()) Mono("已选目录：$repository", color = p.text, lines = 2)
                 if (repoInvalid) Text(if (assignee == "grok") "Grok 仅接受文本调研，请选「不绑定项目」" else "需要 Mac 绝对路径", color = p.err, fontSize = 12.sp)
             }
         }
@@ -798,7 +808,7 @@ internal fun NewTask(
                         }
                     }
                     ToolChip(
-                        "🧠 $shortManual ▾",
+                        "$shortManual ▾",
                         manualModel.isNotBlank(),
                         { modelMenuOpen = true },
                         modifier = Modifier.widthIn(max = 168.dp),
@@ -817,17 +827,19 @@ internal fun NewTask(
                 }
                 if (winAllowed) {
                     ToolChip(
-                        if (executionNode == "win") "🖥 Win" else "🖥 Mac",
+                        if (executionNode == "win") "Win" else "Mac",
                         executionNode == "win",
-                        { onDraftChange(draft.copy(executionNode = if (executionNode == "win") "mac" else "win")) }
+                        { onDraftChange(draft.copy(executionNode = if (executionNode == "win") "mac" else "win")) },
+                        icon = UiIcons.Computer
                     )
                 }
                 if (!isImageTask) {
                     ToolChip(
-                        if (repository.isBlank()) "📁 选择项目 ▾" else "📁 " + repository.trim().substringAfterLast('/') + " ▾",
+                        if (repository.isBlank()) "选择项目 ▾" else repository.trim().substringAfterLast('/') + " ▾",
                         repository.isNotBlank(),
                         { repoOpen = !repoOpen },
-                        modifier = Modifier.widthIn(max = 180.dp)
+                        modifier = Modifier.widthIn(max = 180.dp),
+                        icon = UiIcons.Folder
                     )
                 }
                 ToolChip(
@@ -847,7 +859,7 @@ internal fun NewTask(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    ToolChip("🎨 生图", isImageTask, {
+                    ToolChip("生图", isImageTask, icon = UiIcons.Palette, compact = true, onClick = {
                         if (isImageTask && initialDraft == null) {
                             onDraftChange(
                                 draft.copy(
@@ -866,8 +878,8 @@ internal fun NewTask(
                                 )
                             )
                         }
-                    }, compact = true)
-                    ToolChip("⚙ 更多", more, { more = !more }, compact = true)
+                    })
+                    ToolChip("更多", more, { more = !more }, compact = true, icon = Icons.Default.Settings)
                 }
                 SubmitTaskPill(
                     if (willStartNow) "创建并开始" else "创建任务",
@@ -900,7 +912,7 @@ internal fun NewTask(
                         for (item in tasks.take(25)) {
                             val tid = item.optString("id")
                             DropdownMenuItem(
-                                text = { Text("#${tid.take(6)} · ${item.optString("title")}", color = if (tid == dependsOn) p.accent else p.text, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                text = { Text("#${tid.take(6)} · ${item.optString("title")}", color = p.text, fontWeight = if (tid == dependsOn) FontWeight.SemiBold else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                                 onClick = { onDraftChange(draft.copy(dependsOn = tid)); depMenu = false }
                             )
                         }
@@ -924,7 +936,7 @@ internal fun NewTask(
         val agentObj = winNodeObj?.optJSONObject("agents")?.optJSONObject(agentKey)
         val agentReady = agentObj?.optBoolean("ready") == true
         val allOk = tailOk && workerOk && agentReady
-        Panel(accent = if (allOk) p.ok else p.warn) {
+        Panel(accent = if (allOk) null else p.warn) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 StatusTag(if (allOk) "Win 节点三项门禁通过" else "Win 节点未就绪 · 将留 Hub 排队", if (allOk) Tone.OK else Tone.WARN)
                 Mono(winNodeObj?.nullableString("tailscale_ip") ?: "配置的 Tailscale 地址")

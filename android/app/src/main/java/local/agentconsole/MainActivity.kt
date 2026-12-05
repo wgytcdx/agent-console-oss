@@ -806,7 +806,7 @@ private fun PullBox(enabled: Boolean, refreshing: Boolean, onRefresh: () -> Unit
     val p = tk.p
     PullToRefreshBox(refreshing, onRefresh, Modifier.fillMaxSize(), state = state, indicator = {
         PullToRefreshDefaults.Indicator(state = state, isRefreshing = refreshing, modifier = Modifier.align(Alignment.TopCenter),
-            containerColor = p.surface2, color = p.accent)
+            containerColor = p.surface2, color = p.text)
     }) { content() }
 }
 

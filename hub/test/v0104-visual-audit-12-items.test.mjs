@@ -83,7 +83,7 @@ test('v0.10.4：安卓竖屏（vivo X300 Pro · Build 36）4 项视觉优化（A
 
   // A-03: Composer 2-row portrait control bar without off-screen horizontal clipping
   assert.match(composerKt, /private fun SubmitTaskPill\(/, 'A-03: 新建任务弹窗底部主提交胶囊按钮')
-  assert.match(composerKt, /"📁 选择项目 ▾"/, 'A-03: 首行全宽可见项目选择入口')
+  assert.match(composerKt, /"选择项目 ▾"/, 'A-03: 首行全宽可见项目选择入口')
 
   // A-04: Farm compact heartbeat + 2-column agent grid + fullWidth concentric Segmented + tk.shapeSm banners
   assert.match(pagesKt, /fun compactHeartbeatTime\(/, 'A-04: 农场节点心跳紧凑显示 HH:mm:ss 防折行截断')

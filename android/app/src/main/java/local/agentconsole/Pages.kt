@@ -21,6 +21,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -122,7 +128,6 @@ private fun DetailMetricCell(label: String, value: String, modifier: Modifier = 
         modifier = modifier
             .clip(tk.shapeSm)
             .background(p.surface2)
-            .border(1.dp, p.border.copy(alpha = .75f), tk.shapeSm)
             .padding(horizontal = 10.dp, vertical = 7.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp)
     ) {
@@ -132,8 +137,8 @@ private fun DetailMetricCell(label: String, value: String, modifier: Modifier = 
             color = p.text,
             fontSize = 12.5.sp,
             lineHeight = 16.5.sp,
-            fontWeight = FontWeight.SemiBold,
-            style = MonoStyle,
+            fontWeight = FontWeight.Medium,
+            style = NumStyle,
             maxLines = 1,
             softWrap = false,
             overflow = TextOverflow.Ellipsis
@@ -179,7 +184,7 @@ private fun AgentChoice(
                     if (id == "grok" && !hasGrok) continue
                     if (hideCodex && (id == "codex" || id == "dot")) continue
                     if (hideCloudbaseImage && id == "cloudbase-image") continue
-                    DropdownMenuItem(text = { Text(label, color = if (id == value) p.accent else p.text) },
+                    DropdownMenuItem(text = { Text(label, color = p.text, fontWeight = if (id == value) FontWeight.SemiBold else FontWeight.Normal) },
                         leadingIcon = { AgentAvatar(id) }, onClick = { change(id); open = false })
                 }
             }
@@ -306,33 +311,33 @@ fun TaskList(
                             ) {
                                 StatusTag(t.waitingBadge())
                                 when {
-                                    t.optString("execution_node") == "win" -> StatusTag("Win", Tone.ACCENT)
-                                    t.optJSONObject("collab_pipeline")?.optBoolean("blind") == true -> StatusTag("双盲", Tone.ACCENT)
+                                    t.optString("execution_node") == "win" -> StatusTag("Win", Tone.INFO)
+                                    t.optJSONObject("collab_pipeline")?.optBoolean("blind") == true -> StatusTag("双盲", Tone.INFO)
                                     !t.isNull("parent_id") -> StatusTag("子任务", Tone.NEU)
                                     else -> StatusTag("Mac", Tone.NEU)
                                 }
                             }
                             if (hasKids) {
                                 val doneKids = kids.count { it.optString("status") in setOf("已通过", "待验收") }
-                                Mono(t.durationLabel(), size = 11.sp)
+                                Num(t.durationLabel(), size = 11.sp)
                                 Box(
                                     Modifier.clip(tk.tagShape)
-                                        .background(p.accent.copy(alpha = .14f))
-                                        .border(1.dp, p.accent.copy(alpha = .42f), tk.tagShape)
+                                        .background(tk.selectedBg)
                                         .clickable(onClick = toggleExpand)
                                         .padding(horizontal = 9.dp, vertical = 3.dp)
                                 ) {
                                     Text(
                                         childToggleBadgeText(kids.size, doneKids, isExpanded),
-                                        color = p.accent,
+                                        color = p.text,
                                         fontSize = 11.5.sp,
-                                        fontWeight = FontWeight.SemiBold,
+                                        fontWeight = FontWeight.Medium,
+                                        style = NumStyle,
                                         maxLines = 1,
                                         softWrap = false
                                     )
                                 }
                             } else {
-                                Mono("${t.durationLabel()} · ${compactCardTime(t.getString("updated_at"))}", size = 11.5.sp)
+                                Num("${t.durationLabel()} · ${compactCardTime(t.getString("updated_at"))}", size = 11.5.sp)
                             }
                         }
                         Heading(t.getString("title"))
@@ -350,11 +355,10 @@ fun TaskList(
                                 Box(
                                     Modifier.clip(tk.tagShape)
                                         .background(p.surface2)
-                                        .border(1.dp, p.border, tk.tagShape)
                                         .clickable { select(tid) }
                                         .padding(horizontal = 9.dp, vertical = 3.dp)
                                 ) {
-                                    Text("详情 ›", color = p.accent, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                                    Text("详情 ›", color = p.text, fontSize = 11.5.sp, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false)
                                 }
                             }
                         }
@@ -367,12 +371,12 @@ fun TaskList(
                             val barColor = when {
                                 isErrBlocker -> p.err
                                 isWarnBlocker -> p.warn
-                                else -> p.accent
+                                else -> p.neu
                             }
                             Box(
                                 Modifier.fillMaxWidth()
                                     .clip(RoundedCornerShape(8.dp))
-                                    .background(barColor.copy(alpha = .09f))
+                                    .background(p.surface2)
                                     .drawBehind { drawRect(barColor, size = Size(3.dp.toPx(), size.height)) }
                                     .padding(start = 10.dp, end = 8.dp, top = 6.dp, bottom = 6.dp)
                             ) {
@@ -396,7 +400,7 @@ fun TaskList(
                             for (child in kids.asReversed()) {
                                 val cid = child.getString("id")
                                 key(cid) {
-                                    Panel(accent = p.accent.copy(alpha = .55f), onClick = { select(cid) }) {
+                                    Panel(accent = p.border, onClick = { select(cid) }) {
                                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                             StatusTag(child.waitingBadge())
                                             if (child.nullableString("attribution_mode") == "approx") StatusTag("近似归因", Tone.NEU)
@@ -519,7 +523,7 @@ fun Detail(t: JSONObject, all: List<JSONObject>, events: List<JSONObject>, outpu
                 }
             }
             val nodeId = t.nullableString("execution_node") ?: "mac"
-            StatusTag(executionNodeShort(nodeId), if (nodeId == "win") Tone.ACCENT else Tone.NEU)
+            StatusTag(executionNodeShort(nodeId), if (nodeId == "win") Tone.INFO else Tone.NEU)
             if (t.optJSONObject("spec")?.optJSONObject("gate_approval")?.optBoolean("approved") == true) {
                 StatusTag("外网已放行", Tone.OK)
             }
@@ -589,12 +593,12 @@ fun Detail(t: JSONObject, all: List<JSONObject>, events: List<JSONObject>, outpu
             val calloutColor = when (wLabel) {
                 "执行中断", "阻塞待裁决" -> p.err
                 "待门禁确认", "待节点就绪", "待审查", "待对账", "待人工确认", "已暂停" -> p.warn
-                else -> p.accent
+                else -> p.neu
             }
             Box(
                 Modifier.fillMaxWidth()
                     .clip(RoundedCornerShape(9.dp))
-                    .background(calloutColor.copy(alpha = .09f))
+                    .background(p.surface2)
                     .drawBehind { drawRect(calloutColor, size = Size(3.dp.toPx(), size.height)) }
                     .padding(start = 11.dp, end = 9.dp, top = 7.dp, bottom = 7.dp)
             ) {
@@ -695,7 +699,7 @@ fun Detail(t: JSONObject, all: List<JSONObject>, events: List<JSONObject>, outpu
                 previewRefBmp = previewRef?.let { nm -> runCatching { hub.loadTaskBitmap(id, nm, maxDimPx = 1400) }.getOrNull() }
             }
             Column(
-                Modifier.fillMaxWidth().clip(tk.shapeSm).background(p.surface2).border(1.dp, p.border, tk.shapeSm).padding(10.dp),
+                Modifier.fillMaxWidth().clip(tk.shapeSm).background(p.surface2).padding(10.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -730,8 +734,8 @@ fun Detail(t: JSONObject, all: List<JSONObject>, events: List<JSONObject>, outpu
         val wtRaw = t.nullableString("worktree_path")
         if (repoRaw != null || wtRaw != null) {
             val shortSegments = buildList {
-                repoRaw?.let { add("📁 ${abbreviateDisplayPath(it, false)}") }
-                wtRaw?.let { add("🌿 ${abbreviateDisplayPath(it, true)}") }
+                repoRaw?.let { add(abbreviateDisplayPath(it, false)) }
+                wtRaw?.let { add(abbreviateDisplayPath(it, true)) }
             }.joinToString(" · ")
             val fullCopyText = buildList {
                 repoRaw?.let { add("项目目录: $it") }
@@ -742,7 +746,6 @@ fun Detail(t: JSONObject, all: List<JSONObject>, events: List<JSONObject>, outpu
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(8.dp))
                     .background(p.surface2)
-                    .border(1.dp, p.border.copy(alpha = .8f), RoundedCornerShape(8.dp))
                     .clickable {
                         clipboard.setText(AnnotatedString(fullCopyText))
                         Toast.makeText(ctx, "已复制仓库与隔离分支路径", Toast.LENGTH_SHORT).show()
@@ -751,8 +754,9 @@ fun Detail(t: JSONObject, all: List<JSONObject>, events: List<JSONObject>, outpu
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                InlineIcon(UiIcons.Folder, p.muted, 14.dp)
                 Mono(shortSegments, Modifier.weight(1f), color = p.text, size = 11.5.sp, lines = 1)
-                Text("复制", color = p.accent, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                Text("复制", color = p.muted, fontSize = 11.5.sp, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false)
             }
         }
         t.optJSONObject("diff_summary")?.let { ds ->
@@ -770,7 +774,7 @@ fun Detail(t: JSONObject, all: List<JSONObject>, events: List<JSONObject>, outpu
             verticalAlignment = Alignment.CenterVertically
         ) {
             Heading("子任务 (${children.size})", Modifier.weight(1f))
-            Text(if (showChildList) "▾ 收起" else "▸ 点击展开", color = p.accent, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+            Text(if (showChildList) "▾ 收起" else "▸ 点击展开", color = p.muted, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
         }
         if (showChildList) {
             for (child in children) Panel(onClick = { select(child.getString("id")) }) {
@@ -784,12 +788,12 @@ fun Detail(t: JSONObject, all: List<JSONObject>, events: List<JSONObject>, outpu
     val pendingQuestion = t.optJSONObject("spec")?.optJSONObject("pending_question")
         ?.takeIf { it.optString("status") == "pending" }
     if (pendingQuestion != null && status == "已分派") {
-        Panel(accent = p.warn) {
+        Panel(accent = p.act) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                StatusTag("沙箱门禁确认", Tone.WARN, pulse = true)
+                StatusTag("沙箱门禁确认", Tone.ACT)
                 AgentAvatar(pendingQuestion.optString("asked_by", assigned), size = 20.dp)
                 Spacer(Modifier.weight(1f))
-                pendingQuestion.nullableString("asked_at")?.let { Mono(shortTime(it)) }
+                pendingQuestion.nullableString("asked_at")?.let { Num(shortTime(it)) }
             }
             Heading(pendingQuestion.optString("question", "执行者申请放开沙箱外网与检索门禁，是否通过？"))
             Text(
@@ -804,7 +808,8 @@ fun Detail(t: JSONObject, all: List<JSONObject>, events: List<JSONObject>, outpu
             }
             Field(gateNote, { gateNote = it }, "补充批注或限定说明（可选）")
             AppButton(
-                text = "✓ 通过：放开门禁并继续执行",
+                text = "通过：放开门禁并继续执行",
+                icon = Icons.Default.Check,
                 onClick = {
                     run("answer-question", json("decision" to "approve", "note" to gateNote.trim(), "auto_dispatch" to true))
                 },
@@ -815,7 +820,7 @@ fun Detail(t: JSONObject, all: List<JSONObject>, events: List<JSONObject>, outpu
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 AppButton(
-                    text = "✕ 不通过（保持沙箱）",
+                    text = "不通过（保持沙箱）",
                     onClick = {
                         run("answer-question", json("decision" to "deny", "close_task" to false, "note" to gateNote.trim(), "auto_dispatch" to true))
                     },
@@ -826,7 +831,7 @@ fun Detail(t: JSONObject, all: List<JSONObject>, events: List<JSONObject>, outpu
                     small = true
                 )
                 AppButton(
-                    text = "✕ 不通过并打回",
+                    text = "不通过并打回",
                     onClick = {
                         run("answer-question", json(
                             "decision" to "deny",
@@ -879,13 +884,13 @@ fun Detail(t: JSONObject, all: List<JSONObject>, events: List<JSONObject>, outpu
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (!managed) AppButton("保存分派", { run("assign", json("assignee" to assignee)) }, Modifier.weight(1f), BtnKind.OUTLINE,
                 enabled = enabled && dirtyAssign, loading = loading("assign"))
-            if (waitingOn == "死信待重投") AppButton("↻ 死信重投", { run("requeue", JSONObject()) }, Modifier.weight(1f), BtnKind.PRIMARY,
-                enabled = enabled, loading = loading("requeue"))
+            if (waitingOn == "死信待重投") AppButton("死信重投", { run("requeue", JSONObject()) }, Modifier.weight(1f), BtnKind.PRIMARY,
+                enabled = enabled, loading = loading("requeue"), icon = Icons.Default.Refresh)
             if ((status == "已分派" && waitingOn !in listOf("待门禁确认", "死信待重投")) || dirtyAssign) AppButton(
                 text = when {
                     dirtyAssign && t.has("interrupted") -> "保存并重试"
                     dirtyAssign -> "保存并开始"
-                    waitingOn == "已暂停" -> "▶ 继续执行"
+                    waitingOn == "已暂停" -> "继续执行"
                     waitingOn == "待节点就绪" -> "重测节点并启动"
                     t.has("interrupted") -> "重试"
                     assignee == "alice" -> "投递给远端协同"
@@ -903,24 +908,24 @@ fun Detail(t: JSONObject, all: List<JSONObject>, events: List<JSONObject>, outpu
         if (waitingOn in listOf("排队中", "已暂停")) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (waitingOn == "排队中") {
-                    AppButton("⏸ 暂停排队", { run("pause", JSONObject()) }, Modifier.weight(1f), BtnKind.OUTLINE,
-                        enabled = enabled, loading = loading("pause"), small = true)
+                    AppButton("暂停排队", { run("pause", JSONObject()) }, Modifier.weight(1f), BtnKind.OUTLINE,
+                        enabled = enabled, loading = loading("pause"), small = true, icon = UiIcons.Pause)
                 }
-                AppButton("⏹ 终止任务", { confirmCancelOpen = true }, Modifier.weight(1f), BtnKind.DANGER,
-                    enabled = enabled, loading = loading("cancel"), small = true)
+                AppButton("终止任务", { confirmCancelOpen = true }, Modifier.weight(1f), BtnKind.DANGER,
+                    enabled = enabled, loading = loading("cancel"), small = true, icon = UiIcons.Stop)
             }
         }
     }
     t.optJSONObject("interrupted")?.let { info ->
         Panel(accent = p.err) {
-            Row(verticalAlignment = Alignment.CenterVertically) { StatusTag("执行中断", Tone.ERR); Spacer(Modifier.weight(1f)); Mono(formatEast8Millis(info.optString("ts"))) }
+            Row(verticalAlignment = Alignment.CenterVertically) { StatusTag("执行中断", Tone.ERR); Spacer(Modifier.weight(1f)); Num(formatEast8Millis(info.optString("ts"))) }
             Text(info.optString("detail"), color = p.text, fontSize = 13.sp)
             Muted("排除原因后点击「重试」重新派单，或换一个执行者。")
         }
     }
-    if (status == "执行中" && !reconciling) Panel(accent = if (waitingOn == "已暂停") p.warn else p.accent) {
+    if (status == "执行中" && !reconciling) Panel(accent = if (waitingOn == "已暂停") p.warn else p.run) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Lamp(if (waitingOn == "已暂停") p.warn else p.accent, pulse = waitingOn != "已暂停", size = 9.dp)
+            Lamp(if (waitingOn == "已暂停") p.warn else p.run, pulse = waitingOn != "已暂停", size = 9.dp)
             Column(Modifier.weight(1f)) {
                 Text(if (waitingOn == "已暂停") "任务已暂停" else "正在执行", color = p.text)
                 Muted(if (waitingOn == "已暂停") "可点击「继续执行」恢复运行，或直接终止结案" else "支持随时暂停挂起或立即终止进程")
@@ -928,22 +933,22 @@ fun Detail(t: JSONObject, all: List<JSONObject>, events: List<JSONObject>, outpu
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (waitingOn == "已暂停") {
-                AppButton("▶ 继续执行", { run("dispatch", json("resume" to true)) }, Modifier.weight(1f), BtnKind.PRIMARY,
-                    enabled = enabled, loading = loading("dispatch"), small = true)
+                AppButton("继续执行", { run("dispatch", json("resume" to true)) }, Modifier.weight(1f), BtnKind.PRIMARY,
+                    enabled = enabled, loading = loading("dispatch"), small = true, icon = Icons.Default.PlayArrow)
             } else {
-                AppButton("⏸ 暂停执行", { run("pause", JSONObject()) }, Modifier.weight(1f), BtnKind.OUTLINE,
-                    enabled = enabled, loading = loading("pause"), small = true)
+                AppButton("暂停执行", { run("pause", JSONObject()) }, Modifier.weight(1f), BtnKind.OUTLINE,
+                    enabled = enabled, loading = loading("pause"), small = true, icon = UiIcons.Pause)
             }
-            AppButton("⏹ 终止任务", { confirmCancelOpen = true }, Modifier.weight(1f), BtnKind.DANGER,
-                enabled = enabled, loading = loading("cancel"), small = true)
+            AppButton("终止任务", { confirmCancelOpen = true }, Modifier.weight(1f), BtnKind.DANGER,
+                enabled = enabled, loading = loading("cancel"), small = true, icon = UiIcons.Stop)
         }
     }
     if (collaboration != null && !collaboration.optBoolean("managed_job") && status in listOf("待拆解", "已分派", "待验收")) {
         CollaborationPanel(id, status, collaboration, enabled, select) { run("collaboration", it) }
     }
-    if (reconciling) Panel(accent = p.warn) {
+    if (reconciling) Panel(accent = p.act) {
         var reason by rememberSaveable(id, t.nullableString("run_id")) { mutableStateOf("") }
-        StatusTag("待对账人工处理", Tone.WARN, pulse = true)
+        StatusTag("待对账人工处理", Tone.ACT)
         Text("本次运行可能已触发远端请求且尚未自动结平，已暂停重派。核对 Magpie 用量后请选择处理方式。", color = p.text, fontSize = 13.sp)
         Field(reason, { reason = it }, "核对说明（必填）", 2)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1001,11 +1006,13 @@ fun Detail(t: JSONObject, all: List<JSONObject>, events: List<JSONObject>, outpu
     )
     if (releaseObj != null || canLandNow) {
         val rState = releaseObj?.optString("state").orEmpty()
+        // 安静版：成功不再整条绿边，仅异常 / 部分 / 待你点击合入时保留左侧竖条。
         val rAccent = when (rState) {
-            "succeeded" -> p.ok
+            "succeeded" -> null
             "failed" -> p.err
             "partial" -> p.warn
-            else -> p.info
+            "running" -> p.run
+            else -> if (canLandNow) p.act else null
         }
         Panel(accent = rAccent) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1045,20 +1052,22 @@ fun Detail(t: JSONObject, all: List<JSONObject>, events: List<JSONObject>, outpu
             }
             if (canLandNow) {
                 AppButton(
-                    if (rState == "running") "⏳ 后台静默合入发布中…" else "🚀 合入主分支并自动编译发布",
+                    if (rState == "running") "后台静默合入发布中…" else "合入主分支并自动编译发布",
                     { run("land", JSONObject()) },
                     Modifier.fillMaxWidth(),
                     enabled = enabled && rState != "running",
-                    loading = loading("land")
+                    loading = loading("land"),
+                    icon = if (rState == "running") null else Icons.Default.Build
                 )
             } else if (canRerunRelease && rState != "running") {
                 AppButton(
-                    "🔄 重新编译打包并同步远端",
+                    "重新编译打包并同步远端",
                     { run("release", json("force_build" to true)) },
                     Modifier.fillMaxWidth(),
                     BtnKind.OUTLINE,
                     enabled = enabled,
-                    loading = loading("release")
+                    loading = loading("release"),
+                    icon = Icons.Default.Refresh
                 )
             }
         }
@@ -1067,14 +1076,14 @@ fun Detail(t: JSONObject, all: List<JSONObject>, events: List<JSONObject>, outpu
     val hasReply = (0 until (artifacts?.length() ?: 0)).any { artifacts?.optString(it) == "REPLY.md" }
     if (hasReply && status in listOf("待验收", "已通过", "已打回")) ReplyPanel(id, t.opt("status_version") ?: t.optString("updated_at"), status == "待验收", preview)
     val hasInlineGalleryReview = hub != null && photoGroups.isNotEmpty()
-    if (status == "待验收" && !hasInlineGalleryReview) Panel(accent = p.warn) {
+    if (status == "待验收" && !hasInlineGalleryReview) Panel(accent = p.act) {
         Heading("验收确认")
         PresetSelectField("验收快捷选项（支持下拉预设或自定义）", reviewNotePresets, note, { note = it }, "填写自定义验收或打回原因…", enabled = enabled)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            AppButton("✓ 验收通过", { approve(note.trim()) }, Modifier.weight(1f),
-                enabled = enabled, loading = loading("review"))
-            AppButton("✗ 打回重做", { run("review", json("decision" to "reject", "note" to note.trim())) }, Modifier.weight(1f), BtnKind.DANGER,
-                enabled = enabled && note.isNotBlank())
+            AppButton("验收通过", { approve(note.trim()) }, Modifier.weight(1f),
+                enabled = enabled, loading = loading("review"), icon = Icons.Default.Check)
+            AppButton("打回重做", { run("review", json("decision" to "reject", "note" to note.trim())) }, Modifier.weight(1f), BtnKind.DANGER,
+                enabled = enabled && note.isNotBlank(), icon = Icons.Default.Close)
         }
     }
     val filesArr = t.optJSONArray("artifacts")
@@ -1210,7 +1219,7 @@ fun Detail(t: JSONObject, all: List<JSONObject>, events: List<JSONObject>, outpu
                         Lamp(tk.tone(eventTone(event)), pulse = i == 0 && event == "执行中" && status == "执行中")
                     }
                     Text("$event · ${agentLabel(e.getString("actor"))}", color = p.text, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                    Mono(localTime(e.getString("ts")), size = 11.sp)
+                    Num(localTime(e.getString("ts")), size = 11.sp)
                 }
                 if (compact.isNotEmpty()) Text(compact, color = p.muted, fontSize = 12.sp, lineHeight = 18.sp, maxLines = 4, overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(start = 19.dp))
@@ -1238,21 +1247,20 @@ fun Detail(t: JSONObject, all: List<JSONObject>, events: List<JSONObject>, outpu
             Column(
                 Modifier.fillMaxWidth()
                     .background(p.surface2, tk.shapeSm)
-                    .border(1.dp, p.accent.copy(alpha = .35f), tk.shapeSm)
                     .padding(10.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     StatusTag(
                         if (running) "Codex 多轮执行中" else "Codex 会话已结束",
-                        if (running) Tone.ACCENT else Tone.OK,
+                        if (running) Tone.RUN else Tone.OK,
                         pulse = running
                     )
                     StatusTag("第 ${codexLive.round}/${codexLive.limit} 轮", Tone.INFO)
                     Spacer(Modifier.weight(1f))
                     codexLive.sessionId?.let { Mono("#$it", size = 11.sp) }
                 }
-                QuotaBar(pct)
+                QuotaBar(pct, progress = true)
                 Text(codexLive.latestAction, color = p.text, fontSize = 12.sp, lineHeight = 17.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
         }
@@ -1282,9 +1290,9 @@ fun Farm(data: JSONObject, tasks: List<JSONObject> = emptyList(), nodes: List<JS
         for (t in activeOrBlocked.take(12)) Panel(onClick = { openTask(t.getString("id")) }) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 StatusTag(t.waitingBadge())
-                if (t.optString("execution_node") == "win") StatusTag("Win", Tone.ACCENT)
+                if (t.optString("execution_node") == "win") StatusTag("Win", Tone.INFO)
                 Text(t.getString("title"), Modifier.weight(1f), color = tk.p.text, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Mono(t.durationLabel())
+                Num(t.durationLabel())
             }
             t.nullableString("blocker_detail")?.let { raw ->
                 val shortBlk = remember(raw, t.nullableString("waiting_on")) { summarizeCardBlocker(raw, t.nullableString("waiting_on")) }
@@ -1301,7 +1309,7 @@ fun Farm(data: JSONObject, tasks: List<JSONObject> = emptyList(), nodes: List<JS
             val tailOk = node.optBoolean("tailscale_online")
             val workerOk = node.optBoolean("worker_online") && node.optBoolean("heartbeat_fresh")
             val magpieOk = node.optBoolean("magpie_ok")
-            Panel(accent = if (nodeOnline) tk.p.ok else if (nid == "win") tk.p.warn else null) {
+            Panel(accent = if (nodeOnline) null else if (nid == "win") tk.p.warn else null) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         "${if (nid == "win") "Win 执行节点" else "Mac 主节点"} · ${node.optString("name", nid)}",
@@ -1334,7 +1342,7 @@ fun Farm(data: JSONObject, tasks: List<JSONObject> = emptyList(), nodes: List<JS
                                     Modifier.weight(1f)
                                         .clip(tk.shapeSm)
                                         .background(tk.p.surface2)
-                                        .border(1.dp, if (ready) tk.p.border else tk.p.err.copy(alpha = .45f), tk.shapeSm)
+                                        .border(1.dp, if (ready) Color.Transparent else tk.p.err.copy(alpha = .3f), tk.shapeSm)
                                         .padding(horizontal = 9.dp, vertical = 7.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(7.dp)
@@ -1398,7 +1406,7 @@ fun Farm(data: JSONObject, tasks: List<JSONObject> = emptyList(), nodes: List<JS
         val codexLim = pc?.optInt("codex", 3) ?: 3
         val dshLim = pc?.optInt("dsh", 3) ?: 3
         val grokLim = pc?.optInt("grok", 3) ?: 3
-        Mono("Antigravity = $agyLim · 本机 Codex = $dotLim · Codex = $codexLim · DSH = $dshLim · Grok = $grokLim", color = tk.p.text)
+        Num("Antigravity = $agyLim · 本机 Codex = $dotLim · Codex = $codexLim · DSH = $dshLim · Grok = $grokLim", color = tk.p.text)
         Muted("支持任务关键节点应用级通知推送与验收自动编译发布")
     }
     AppButton("唤醒并探活", { waking = true; wake() }, Modifier.fillMaxWidth(), BtnKind.OUTLINE, enabled = enabled, loading = waking && !enabled)
@@ -1433,5 +1441,5 @@ internal fun LegacyQuota(a: JSONObject) {
 
 @Composable
 private fun LegacyLine(name: String, value: String) {
-    Row(Modifier.fillMaxWidth()) { Muted(name, Modifier.weight(1f)); Mono(value, color = tk.p.text) }
+    Row(Modifier.fillMaxWidth()) { Muted(name, Modifier.weight(1f)); Num(value, color = tk.p.text) }
 }

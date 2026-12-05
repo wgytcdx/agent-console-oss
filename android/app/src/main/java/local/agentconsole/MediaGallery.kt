@@ -32,6 +32,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -494,11 +498,11 @@ internal fun MediaGalleryPanel(
                 maxLines = 1,
                 softWrap = false
             )
-            Mono(
+            Num(
                 if (selectedKeys.isNotEmpty()) "已选 ${selectedKeys.size}/$allSelectableCount"
                 else if (groups.size > 1) "${groups.size} 通道 · $allSelectableCount $mediaUnit"
                 else "共 $allSelectableCount $mediaUnit",
-                color = if (selectedKeys.isNotEmpty()) p.accent else p.muted,
+                color = if (selectedKeys.isNotEmpty()) p.text else p.muted,
                 size = 12.sp,
                 modifier = Modifier.weight(1f)
             )
@@ -510,7 +514,7 @@ internal fun MediaGalleryPanel(
                     if (allPhotos.isNotEmpty()) {
                         Text(
                             "≥80分",
-                            color = p.accent,
+                            color = p.text,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium,
                             modifier = Modifier
@@ -525,7 +529,7 @@ internal fun MediaGalleryPanel(
                     }
                     Text(
                         "全选",
-                        color = p.accent,
+                        color = p.text,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
                         modifier = Modifier
@@ -640,7 +644,7 @@ internal fun MediaGalleryPanel(
                     )
                     Text(
                         if (showArchiveDetails) "收起" else "明细",
-                        color = p.accent,
+                        color = p.muted,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
                         modifier = Modifier
@@ -681,7 +685,8 @@ internal fun MediaGalleryPanel(
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 AppButton(
-                    text = if (selectedKeys.isNotEmpty()) "✓ 定稿并通过 (${selectedKeys.size})" else "✓ 验收通过",
+                    text = if (selectedKeys.isNotEmpty()) "定稿并通过 (${selectedKeys.size})" else "验收通过",
+                    icon = Icons.Default.Check,
                     onClick = {
                         if (selectedKeys.isNotEmpty()) {
                             archiving = true
@@ -711,7 +716,8 @@ internal fun MediaGalleryPanel(
                     small = true
                 )
                 AppButton(
-                    text = "✗ 打回重做",
+                    text = "打回重做",
+                    icon = Icons.Default.Close,
                     onClick = { onReviewDecision("reject", reviewNote.trim()) },
                     modifier = Modifier.weight(1f),
                     kind = BtnKind.DANGER,
@@ -752,7 +758,7 @@ internal fun MediaGalleryPanel(
                     if (group.childId != null) {
                         Text(
                             "子任务 ›",
-                            color = p.accent,
+                            color = p.muted,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium,
                             modifier = Modifier
@@ -896,7 +902,6 @@ private fun LightboxEvalOverlayCard(eval: PhotoEvalInfo?) {
         Modifier.fillMaxWidth()
             .clip(RoundedCornerShape(8.dp))
             .background(Color(0xA60B101E))
-            .border(1.dp, scoreColor.copy(alpha = .38f), RoundedCornerShape(8.dp))
             .padding(horizontal = 12.dp, vertical = 8.dp)
     ) {
         Text(
@@ -947,7 +952,8 @@ private fun PhotoThumbCard(
     }
 
     val cardShape = RoundedCornerShape(10.dp)
-    val borderCol = if (selected) p.accent else p.border
+    // 安静版：选中图卡用中性加深描边（不再用强调色）。
+    val borderCol = if (selected) p.text.copy(alpha = .7f) else p.border
     Column(
         modifier
             .clip(cardShape)
@@ -988,7 +994,7 @@ private fun PhotoThumbCard(
             Row(
                 Modifier.fillMaxWidth()
                     .clip(RoundedCornerShape(6.dp))
-                    .background(if (selected) p.accent.copy(alpha = .16f) else p.surface)
+                    .background(if (selected) tk.selectedBg else p.surface)
                     .clickable(onClick = onToggleSelect)
                     .padding(horizontal = 8.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -997,7 +1003,7 @@ private fun PhotoThumbCard(
                 Mono(indexLabel, color = p.muted, size = 11.sp)
                 Text(
                     if (selected) "☑ 已选" else "☐ 选片",
-                    color = if (selected) p.accent else p.text,
+                    color = p.text,
                     fontSize = 12.sp,
                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                     maxLines = 1,
@@ -1189,7 +1195,7 @@ private fun LightboxPagerDialog(
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Text("原图加载超时，点击重试", color = Color(0xFF94A3B8), fontSize = 13.sp)
-                                AppButton("↻ 重新加载", { retryCount++ }, kind = BtnKind.OUTLINE, small = true)
+                                AppButton("重新加载", { retryCount++ }, kind = BtnKind.OUTLINE, small = true, icon = Icons.Default.Refresh)
                             }
                             else -> CircularProgressIndicator(color = p.accent)
                         }
@@ -1242,7 +1248,7 @@ private fun LightboxPagerDialog(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            StatusTag("${pagerState.currentPage + 1} / ${photos.size}", Tone.ACCENT)
+                            StatusTag("${pagerState.currentPage + 1} / ${photos.size}", Tone.NEU)
                             Text(
                                 "${currentPhoto.channelTitle} · #%02d".format(pagerState.currentPage + 1),
                                 color = Color(0xFFE2E8F0),
@@ -1253,10 +1259,10 @@ private fun LightboxPagerDialog(
                             )
                             Box(
                                 Modifier.clip(RoundedCornerShape(8.dp))
-                                    .background(if (isSelected) p.accent else Color(0x990F172A))
+                                    .background(if (isSelected) Color(0xFFF1F1F3) else Color(0x990F172A))
                                     .border(
                                         1.dp,
-                                        if (isSelected) p.accent else Color(0x40FFFFFF),
+                                        if (isSelected) Color.Transparent else Color(0x40FFFFFF),
                                         RoundedCornerShape(8.dp)
                                     )
                                     .clickable { onToggleSelect(currentPhoto.selectionKey) }
@@ -1265,7 +1271,7 @@ private fun LightboxPagerDialog(
                             ) {
                                 Text(
                                     if (isSelected) "☑ 已选定稿" else "☐ 选片定稿",
-                                    color = if (isSelected) p.onPrimary else Color(0xFFF8FAFC),
+                                    color = if (isSelected) Color(0xFF0B0B0C) else Color(0xFFF8FAFC),
                                     fontSize = 12.5.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,

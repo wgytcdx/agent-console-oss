@@ -23,15 +23,15 @@
       </div>
     </div>
     <div class="appearance topbar-actions" aria-label="快捷操作与个人设置">
-      <button id="open-onboarding-btn" type="button" class="btn outline sm" hidden title="环境必要条件自检、一键复制智能体接入提示词与个人智能体注册">🧭 接入与插件</button>
+      <button id="open-onboarding-btn" type="button" class="btn outline sm" hidden title="环境必要条件自检、一键复制智能体接入提示词与个人智能体注册"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg><span class="lbl-m">接入与插件</span></button>
       <button id="quick-create" type="button" class="btn primary sm" hidden>＋ 新建任务</button>
       <div class="notif-wrap" id="notif-wrap" hidden>
         <button id="notif-btn" type="button" class="btn outline sm notif-btn" aria-expanded="false" aria-controls="notif-panel" title="任务关键节点消息提醒">
-          🔔 消息 <span id="notif-badge" class="badge-count notif-badge" hidden>0</span>
+          <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg><span class="lbl-m">消息</span> <span id="notif-badge" class="badge-count notif-badge" hidden>0</span>
         </button>
         <div id="notif-panel" class="notif-panel card" role="region" aria-label="任务关键节点通知中心" hidden>
           <div class="notif-panel-head">
-            <strong>🔔 任务关键节点提醒</strong>
+            <strong>任务关键节点提醒</strong>
             <div class="actions">
               <button id="notif-sys-perm" type="button" class="btn ghost sm" hidden>开启系统通知</button>
               <button id="notif-clear" type="button" disabled class="btn ghost sm">全部已读</button>
@@ -145,7 +145,7 @@
                 <option value="">全部项目</option>
               </select>
               <button id="btn-collapse-all" type="button" class="btn ghost sm icon-tool-btn" title="全部折叠子任务树" aria-label="全部折叠">⊟</button>
-              <button id="btn-normalize-titles" type="button" class="btn outline sm icon-tool-btn" title="批量整理当前列表标题" aria-label="整理标题" hidden>✨</button>
+              <button id="btn-normalize-titles" type="button" class="btn outline sm icon-tool-btn" title="批量整理当前列表标题" aria-label="整理标题" hidden><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2z"/></svg></button>
               <button id="btn-mobile-filters" type="button" class="btn outline sm wb-mobile-filter-btn" aria-expanded="false" aria-controls="wb-filter-more">筛选<span class="n" hidden>0</span></button>
             </div>
             <div id="wb-filter-more" class="wb-filter-more">
@@ -319,7 +319,7 @@
           </div>
           <div class="actions">
             <span id="build-drain-badge"></span>
-            <button id="hub-reload-btn" type="button" class="btn outline sm" hidden>⟳ 平滑热重载 Hub</button>
+            <button id="hub-reload-btn" type="button" class="btn outline sm" hidden><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></svg> 平滑热重载 Hub</button>
           </div>
         </div>
       </section>
@@ -400,8 +400,8 @@
       </div>
       <div class="composer-row-drawers">
         <div class="actions">
-          <button id="c-image-toggle" type="button" class="btn outline sm">🎨 生图/视频与参考图 ▾</button>
-          <button id="c-more-toggle" type="button" class="btn outline sm">⚙ 高级与流水线 ▾</button>
+          <button id="c-image-toggle" type="button" class="btn outline sm"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21"/></svg> 生图/视频与参考图 ▾</button>
+          <button id="c-more-toggle" type="button" class="btn outline sm"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></svg> 高级与流水线 ▾</button>
         </div>
         <span class="meta mono composer-shortcut-hint">⌘ + Enter 快捷派发</span>
       </div>
@@ -501,7 +501,7 @@
 <dialog id="onboarding-dialog" class="composer-dialog onboarding-dialog" aria-label="接入向导与可插拔组件中心">
   <div class="composer-card onboarding-card">
     <div class="composer-head">
-      <h3>🧭 开箱接入向导与可插拔组件中心</h3>
+      <h3>开箱接入向导与可插拔组件中心</h3>
       <span class="meta">面向人类用户与智能体双向友好 · 支持零网关 MCP 协作接入</span>
       <button id="onboarding-refresh" type="button" class="btn ghost sm">↻ 重新自检</button>
       <button id="onboarding-close" type="button" class="btn outline sm">关闭 ✕</button>

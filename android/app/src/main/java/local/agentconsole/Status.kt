@@ -150,7 +150,7 @@ fun taskSpec(status: String, runState: String?, assignee: String?, hasRun: Boole
     status == "已分派" && interrupted -> StatusSpec("执行中断", Tone.ERR)
     status == "待验收" && collaboration == "阻塞待裁决" -> StatusSpec("阻塞待裁决", Tone.ERR, solid = true)
     status == "执行中" && runState == "reconciling" -> StatusSpec("待对账", Tone.WARN, pulse = true)
-    status == "执行中" -> StatusSpec(taskStateLabel(status, runState, assignee, hasRun), Tone.ACCENT, pulse = hasRun)
+    status == "执行中" -> StatusSpec(taskStateLabel(status, runState, assignee, hasRun), Tone.RUN, pulse = hasRun)
     status == "待拆解" -> StatusSpec(status, Tone.NEU)
     status == "已分派" -> StatusSpec(status, Tone.INFO)
     status == "待验收" -> StatusSpec(status, Tone.WARN)
@@ -161,7 +161,7 @@ fun taskSpec(status: String, runState: String?, assignee: String?, hasRun: Boole
 
 fun runSpec(state: String?, outcome: String?): StatusSpec = when (state) {
     "reserved" -> StatusSpec("已预留", Tone.INFO)
-    "launched" -> StatusSpec("执行中", Tone.ACCENT, pulse = true)
+    "launched" -> StatusSpec("执行中", Tone.RUN, pulse = true)
     "reconciling" -> StatusSpec("待对账", Tone.WARN, pulse = true)
     "settled" -> if (outcome == "failed") StatusSpec("失败", Tone.ERR) else StatusSpec("已结算", Tone.OK)
     else -> StatusSpec("未知", Tone.NEU)
@@ -169,7 +169,7 @@ fun runSpec(state: String?, outcome: String?): StatusSpec = when (state) {
 
 fun agentSpec(id: String, online: Boolean, busy: Boolean, codex: String?, agy: String?, grok: String?, dot: String? = null): StatusSpec = when {
     !online -> StatusSpec("离线", Tone.NEU)
-    busy -> StatusSpec("忙", Tone.ACCENT, pulse = true)
+    busy -> StatusSpec("忙", Tone.RUN, pulse = true)
     id == "gemini" || id == "claude" -> when (agy) {
         "disabled" -> StatusSpec("派单未开启", Tone.NEU)
         "checking" -> StatusSpec("核验登录中", Tone.INFO)
@@ -223,10 +223,18 @@ fun windowTone(remaining: Double?): Tone = when {
     else -> Tone.ERR
 }
 
+/** 安静版额度条着色：健康（≥30% 或未知）为中性 NEU，<30% 为 ACT，<10% 为 ERR。 */
+fun meterTone(remaining: Double?): Tone = when {
+    remaining == null -> Tone.NEU
+    remaining < 10 -> Tone.ERR
+    remaining < 30 -> Tone.ACT
+    else -> Tone.NEU
+}
+
 fun eventTone(event: String): Tone = when (event) {
     "创建", "协作选项", "等待依赖" -> Tone.NEU
     "已分派", "人工裁决", "第三方辅助判定", "已投递", "排队等待", "会话验证", "自动发布更新", "远端派单", "切换节点" -> Tone.INFO
-    "执行中", "推荐路线" -> Tone.ACCENT
+    "执行中", "推荐路线" -> Tone.RUN
     "待验收", "待对账", "已暂停", "等待节点", "门禁提问", "自动发布部分完成", "落仓待处理" -> Tone.WARN
     "已通过", "已落仓", "自动发布完成", "已归档选片", "探活解封", "门禁裁决" -> Tone.OK
     "已打回", "已终止", "执行中断", "拒绝派单", "投递失败", "自动编译失败" -> Tone.ERR
@@ -234,7 +242,7 @@ fun eventTone(event: String): Tone = when (event) {
 }
 
 fun waitingSpec(waitingOn: String?): StatusSpec = when (waitingOn) {
-    "执行中" -> StatusSpec("执行中", Tone.ACCENT, pulse = true)
+    "执行中" -> StatusSpec("执行中", Tone.RUN, pulse = true)
     "排队中" -> StatusSpec("排队中", Tone.INFO, pulse = true)
     "待节点就绪" -> StatusSpec("待节点就绪", Tone.WARN, pulse = true)
     "待门禁确认" -> StatusSpec("待门禁确认", Tone.WARN, pulse = true)

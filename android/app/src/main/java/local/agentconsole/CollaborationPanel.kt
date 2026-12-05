@@ -2,6 +2,11 @@ package local.agentconsole
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -45,7 +50,7 @@ private fun jobName(job: JSONObject) = when (job.optString("kind")) {
     "plan-gemini" -> "Gemini 独立方案"
     "plan-claude" -> "Claude 独立方案"
     "merge" -> "方案汇总"
-    "arbiter" -> "⚖ 第三方辅助判定"
+    "arbiter" -> "第三方辅助判定"
     else -> "审查第 ${job.optInt("round")} 轮"
 }
 
@@ -92,7 +97,7 @@ internal fun CollaborationPanel(id: String, status: String, data: JSONObject, en
         Row(verticalAlignment = Alignment.CenterVertically) {
             Heading("协作流水线与轻提醒", Modifier.weight(1f))
             if (data.optString("state") == "阻塞待裁决") StatusTag("阻塞待裁决", Tone.ERR, solid = true)
-            else if (savedBlind || savedReview) StatusTag("挂载流水线", Tone.ACCENT)
+            else if (savedBlind || savedReview) StatusTag("挂载流水线", Tone.NEU)
             Spacer(Modifier.width(6.dp))
             AppButton(if (expanded) "收起" else "展开", { expanded = !expanded }, kind = BtnKind.GHOST, small = true)
         }
@@ -102,9 +107,10 @@ internal fun CollaborationPanel(id: String, status: String, data: JSONObject, en
             val actionKey = guide.nullableString("action_key")
             Column(
                 Modifier.fillMaxWidth()
-                    .background(gColor.copy(alpha = .10f), t.shapeSm)
-                    .border(1.dp, gColor.copy(alpha = .35f), t.shapeSm)
-                    .padding(10.dp),
+                    .clip(t.shapeSm)
+                    .background(p.surface2)
+                    .leftBar(if (guide.optBoolean("needs_human")) p.act else gColor)
+                    .padding(start = 13.dp, top = 10.dp, end = 10.dp, bottom = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -114,8 +120,9 @@ internal fun CollaborationPanel(id: String, status: String, data: JSONObject, en
                 Text(guide.optString("hint"), color = p.text, fontSize = 13.sp, lineHeight = 19.sp)
                 when (actionKey) {
                     "plan", "retry_plan" -> AppButton(
-                        if (actionKey == "retry_plan") "▶ 恢复启动未运行方案分支" else "一键启动双盲方案",
-                        { act(json("action" to "plan")) }, Modifier.fillMaxWidth(), small = true, enabled = enabled
+                        if (actionKey == "retry_plan") "恢复启动未运行方案分支" else "一键启动双盲方案",
+                        { act(json("action" to "plan")) }, Modifier.fillMaxWidth(), small = true, enabled = enabled,
+                        icon = if (actionKey == "retry_plan") Icons.Default.PlayArrow else null
                     )
                     "rework_plan" -> {
                         val targetId = guide.nullableString("target_job_id")
@@ -124,23 +131,25 @@ internal fun CollaborationPanel(id: String, status: String, data: JSONObject, en
                         }
                     }
                     "merge", "retry_merge" -> AppButton(
-                        if (actionKey == "retry_merge") "↻ 恢复启动方案汇总" else "一键汇总两份方案",
-                        { act(json("action" to "merge")) }, Modifier.fillMaxWidth(), small = true, enabled = enabled
+                        if (actionKey == "retry_merge") "恢复启动方案汇总" else "一键汇总两份方案",
+                        { act(json("action" to "merge")) }, Modifier.fillMaxWidth(), small = true, enabled = enabled,
+                        icon = if (actionKey == "retry_merge") Icons.Default.Refresh else null
                     )
                     "review", "retry_review" -> AppButton(
-                        if (actionKey == "retry_review") "↻ 恢复启动只读审查" else "一键发起只读审查", {
+                        if (actionKey == "retry_review") "恢复启动只读审查" else "一键发起只读审查", {
                         act(json("action" to "review", "checks" to checks.ifBlank { checkPresets.first().second }))
-                    }, Modifier.fillMaxWidth(), small = true, enabled = enabled)
+                    }, Modifier.fillMaxWidth(), small = true, enabled = enabled,
+                        icon = if (actionKey == "retry_review") Icons.Default.Refresh else null)
                     "arbiter", "retry_arbiter", "arbiter_or_resolve" -> if (!arbRunning) {
-                        AppButton("🤖 第三方 AI 判定并自动结案（免人工研判）", {
+                        AppButton("第三方 AI 判定并自动结案（免人工研判）", {
                             act(json("action" to "arbiter", "auto_apply" to true))
-                        }, Modifier.fillMaxWidth(), small = true, enabled = enabled)
+                        }, Modifier.fillMaxWidth(), small = true, enabled = enabled, icon = UiIcons.AutoAwesome)
                     }
                     "apply_arbiter" -> {
                         val dec = if (lastArbVerdict?.optString("decision") == "reject") "打回返修" else "放行通过"
-                        AppButton("✓ 一键采纳第三方结论（$dec）", {
+                        AppButton("一键采纳第三方结论（$dec）", {
                             act(json("action" to "apply_arbiter"))
-                        }, Modifier.fillMaxWidth(), small = true, enabled = enabled)
+                        }, Modifier.fillMaxWidth(), small = true, enabled = enabled, icon = Icons.Default.Check)
                     }
                 }
             }
@@ -180,44 +189,49 @@ internal fun CollaborationPanel(id: String, status: String, data: JSONObject, en
                     if (needsAdjudication || (lastArbVerdict != null && !hasResolution)) {
                         Column(
                             Modifier.fillMaxWidth()
-                                .background(p.surface2, t.shapeSm)
-                                .border(1.dp, p.accent.copy(alpha = .45f), t.shapeSm)
-                                .padding(12.dp),
+                                .clip(t.shapeSm)
+                                .background(p.surface2)
+                                .leftBar(p.act)
+                                .padding(start = 15.dp, top = 12.dp, end = 12.dp, bottom = 12.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text("⚖ 第三方独立 AI 辅助判定", color = p.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                                StatusTag("免人工研判", Tone.ACCENT)
+                                InlineIcon(UiIcons.Gavel, p.muted, 16.dp)
+                                Text("第三方独立 AI 辅助判定", color = p.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                                StatusTag("免人工研判", Tone.NEU)
                             }
                             Muted("小屏无需逐条核对审查细节：可交由独立第三方模型综合研判主方案与审查阻断项，直接自动放行或打回。")
                             if (arbRunning) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Lamp(p.accent, pulse = true, size = 8.dp)
-                                    Text("第三方裁判正在独立评估中，完成后将自动同步结论…", color = p.accent, fontSize = 13.sp)
+                                    Lamp(p.run, pulse = true, size = 8.dp)
+                                    Text("第三方裁判正在独立评估中，完成后将自动同步结论…", color = p.text, fontSize = 13.sp)
                                 }
                             }
                             if (lastArbVerdict != null) {
                                 val dec = lastArbVerdict.optString("decision")
                                 val isReject = dec == "reject"
                                 Column(
-                                    Modifier.fillMaxWidth().background(p.surface, t.shapeSm).border(1.dp, p.border, t.shapeSm).padding(10.dp),
+                                    Modifier.fillMaxWidth().background(p.surface, t.shapeSm).padding(10.dp),
                                     verticalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                         StatusTag(if (isReject) "建议打回返修" else "建议直接放行", if (isReject) Tone.ERR else Tone.OK)
-                                        Mono("置信度 ${lastArbVerdict.optString("confidence", "medium")}")
+                                        Num("置信度 ${lastArbVerdict.optString("confidence", "medium")}")
                                     }
                                     val hl = lastArbVerdict.optString("headline")
                                     if (hl.isNotEmpty()) Text(hl, color = p.text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                                     Text(lastArbVerdict.optString("reason"), color = p.muted, fontSize = 12.sp, lineHeight = 18.sp)
-                                    AppButton("✓ 一键采纳结论（${if (isReject) "打回返修" else "放行通过"}）",
-                                        { act(json("action" to "apply_arbiter")) }, Modifier.fillMaxWidth(), small = true, enabled = enabled)
+                                    AppButton("一键采纳结论（${if (isReject) "打回返修" else "放行通过"}）",
+                                        { act(json("action" to "apply_arbiter")) }, Modifier.fillMaxWidth(), small = true, enabled = enabled,
+                                        icon = Icons.Default.Check)
                                 }
                             }
                             if (!arbRunning) {
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    AppButton("🤖 AI 判定并自动结案", { act(json("action" to "arbiter", "auto_apply" to true)) },
-                                        Modifier.weight(1f), enabled = enabled, small = true)
+                                    // 同一区域只保留一个主按钮：已有裁判结论时「采纳结论」为主，重新判定降为描边。
+                                    AppButton("AI 判定并自动结案", { act(json("action" to "arbiter", "auto_apply" to true)) },
+                                        Modifier.weight(1f), if (lastArbVerdict != null) BtnKind.OUTLINE else BtnKind.PRIMARY,
+                                        enabled = enabled, small = true, icon = UiIcons.AutoAwesome)
                                     AppButton("仅生成建议", { act(json("action" to "arbiter", "auto_apply" to false)) },
                                         Modifier.weight(1f), BtnKind.OUTLINE, enabled = enabled, small = true)
                                 }
@@ -226,12 +240,13 @@ internal fun CollaborationPanel(id: String, status: String, data: JSONObject, en
                             Text("或人工快捷裁决（一步放行）", color = p.text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                             PresetSelectField("人工裁决依据", resolvePresets, reason, { reason = it }, "填写自定义裁决依据…", enabled = enabled)
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                AppButton("✓ 裁决并直接通过", {
+                                AppButton("裁决并直接通过", {
                                     act(json("action" to "resolve", "note" to reason.trim(), "checks" to checks.trim(), "approve_now" to true))
-                                }, Modifier.weight(1f), enabled = enabled && reason.isNotBlank() && checks.isNotBlank(), small = true)
+                                }, Modifier.weight(1f), BtnKind.OUTLINE, enabled = enabled && reason.isNotBlank() && checks.isNotBlank(), small = true,
+                                    icon = Icons.Default.Check)
                                 AppButton("仅记录裁决", {
                                     act(json("action" to "resolve", "note" to reason.trim(), "checks" to checks.trim(), "approve_now" to false))
-                                }, Modifier.weight(1f), BtnKind.OUTLINE, enabled = enabled && reason.isNotBlank() && checks.isNotBlank(), small = true)
+                                }, Modifier.weight(1f), BtnKind.GHOST, enabled = enabled && reason.isNotBlank() && checks.isNotBlank(), small = true)
                             }
                         }
                     }

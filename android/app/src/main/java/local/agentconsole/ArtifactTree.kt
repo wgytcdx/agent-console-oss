@@ -318,10 +318,10 @@ internal fun TaskPackagesPanel(
     var feedbackErr by remember(taskId) { mutableStateOf(false) }
     var pendingInstallFile by remember(taskId) { mutableStateOf<File?>(null) }
 
-    Panel(accent = p.accent) {
+    Panel {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            StatusTag("📦 安装包与资源包", Tone.ACCENT)
-            Text("共 ${packages.size} 项独立交付包", color = p.text, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, modifier = Modifier.weight(1f))
+            InlineIcon(UiIcons.Archive, p.muted, 16.dp)
+            Text("安装包与资源包 · 共 ${packages.size} 项", color = p.text, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, modifier = Modifier.weight(1f))
         }
         Muted("支持手机端直接下载安装 APK，或下载资源包后保存/分享到其他设备")
 
@@ -329,22 +329,21 @@ internal fun TaskPackagesPanel(
             val isBusy = activePkg == pkg.name
             val tone = when (pkg.kind) {
                 "apk" -> Tone.OK
-                "mac" -> Tone.ACCENT
+                "mac" -> Tone.INFO
                 "desktop" -> Tone.INFO
-                else -> Tone.WARN
+                else -> Tone.NEU
             }
             val sizeStr = formatArtifactBytes(pkg.sizeBytes)
             Column(
                 Modifier.fillMaxWidth()
                     .clip(tk.shapeSm)
                     .background(p.surface2)
-                    .border(1.dp, p.border, tk.shapeSm)
                     .padding(10.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     StatusTag(pkg.badge, tone)
-                    if (sizeStr.isNotEmpty()) Mono(sizeStr, size = 11.5.sp)
+                    if (sizeStr.isNotEmpty()) Num(sizeStr, size = 11.5.sp)
                 }
                 Mono(pkg.fileName, color = p.text, lines = 2)
                 if (pkg.name != pkg.fileName) Muted(pkg.name, maxLines = 1)
@@ -353,17 +352,18 @@ internal fun TaskPackagesPanel(
                     val (dl, tot) = progressPair
                     val effTot = if (tot > 0L) tot else (pkg.sizeBytes ?: 0L)
                     val pct = if (effTot > 0L) ((dl.toDouble() / effTot.toDouble()) * 100.0).coerceIn(0.0, 100.0) else null
-                    QuotaBar(pct)
-                    Mono("正在下载：${formatArtifactBytes(dl)}${if (effTot > 0L) " / ${formatArtifactBytes(effTot)}" else ""}", size = 11.5.sp)
+                    QuotaBar(pct, progress = true)
+                    Num("正在下载：${formatArtifactBytes(dl)}${if (effTot > 0L) " / ${formatArtifactBytes(effTot)}" else ""}", size = 11.5.sp)
                 }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     AppButton(
                         text = when {
                             isBusy -> "下载中…"
-                            pkg.installableAndroid -> "⬇ 下载并安装 APK"
-                            else -> "⬇ 下载并保存/分享"
+                            pkg.installableAndroid -> "下载并安装 APK"
+                            else -> "下载并保存/分享"
                         },
+                        icon = if (isBusy) null else UiIcons.Download,
                         onClick = {
                             activePkg = pkg.name
                             progressPair = 0L to (pkg.sizeBytes ?: 0L)
@@ -478,7 +478,6 @@ internal fun GitArtifactTreeSection(
             Modifier.fillMaxWidth()
                 .clip(tk.shapeSm)
                 .background(p.surface2)
-                .border(1.dp, p.border, tk.shapeSm)
                 .padding(10.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
@@ -489,7 +488,7 @@ internal fun GitArtifactTreeSection(
             ) {
                 StatusTag("图片资源 (${imageEntries.size})", Tone.INFO)
                 Muted("研发产物直接罗列预览，不进行生图打分", Modifier.weight(1f), maxLines = 1)
-                Text(if (showImageList) "▾ 收起" else "▸ 展开", color = p.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                Text(if (showImageList) "▾ 收起" else "▸ 展开", color = p.muted, fontSize = 12.sp, fontWeight = FontWeight.Medium)
             }
             if (showImageList) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -498,14 +497,14 @@ internal fun GitArtifactTreeSection(
                         Row(
                             Modifier.fillMaxWidth()
                                 .clip(RoundedCornerShape(6.dp))
-                                .background(if (active) p.accent.copy(alpha = .12f) else p.surface)
-                                .border(1.dp, if (active) p.accent else p.border, RoundedCornerShape(6.dp))
+                                .background(if (active) tk.selectedBg else p.surface)
                                 .clickable { onSelectArtifact(img.artifact) }
                                 .padding(horizontal = 8.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Mono("🖼 ${img.path}", color = if (active) p.accent else p.text, size = 12.sp, modifier = Modifier.weight(1f))
+                            InlineIcon(UiIcons.Image, p.muted, 14.dp)
+                            Mono(img.path, color = p.text, size = 12.sp, modifier = Modifier.weight(1f))
                             Muted(if (active) "收起预览" else "预览", maxLines = 1)
                         }
                     }
@@ -519,7 +518,6 @@ internal fun GitArtifactTreeSection(
         Modifier.fillMaxWidth()
             .clip(tk.shapeSm)
             .background(p.surface2)
-            .border(1.dp, p.border, tk.shapeSm)
             .padding(10.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
@@ -528,8 +526,9 @@ internal fun GitArtifactTreeSection(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
+            InlineIcon(UiIcons.AccountTree, p.muted, 15.dp)
             Text(
-                "🌿 产物变更树 (${entries.size})",
+                "产物变更树 (${entries.size})",
                 color = p.text,
                 fontSize = 13.5.sp,
                 fontWeight = FontWeight.SemiBold,
@@ -538,7 +537,7 @@ internal fun GitArtifactTreeSection(
             if (allDirPaths.isNotEmpty()) {
                 Text(
                     "展开全部",
-                    color = p.accent,
+                    color = p.text,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
                     modifier = Modifier.clip(RoundedCornerShape(5.dp))
@@ -573,33 +572,33 @@ internal fun GitArtifactTreeSection(
             val isDel = entry.status == "deleted"
             val active = !isDel && selectedArtifact == entry.artifact
             val (badgeText, badgeTone, nameColor) = when (entry.status) {
-                "modified" -> Triple("M 修改", Tone.INFO, p.info)
-                "updated" -> Triple("U 更新", Tone.WARN, p.warn)
-                "added" -> Triple("A 新增", Tone.OK, p.ok)
-                "deleted" -> Triple("D 删除", Tone.ERR, p.err)
+                // 安静版：状态语义只由标签小圆点表达，文件名统一正文色（删除项弱化 + 删除线）。
+                "modified" -> Triple("M 修改", Tone.INFO, p.text)
+                "updated" -> Triple("U 更新", Tone.WARN, p.text)
+                "added" -> Triple("A 新增", Tone.OK, p.text)
+                "deleted" -> Triple("D 删除", Tone.ERR, p.muted)
                 else -> Triple("· 基线", Tone.NEU, p.muted)
             }
             val icon = when {
-                entry.isPackage -> "📦"
-                entry.isImage -> "🖼"
-                entry.isVideo -> "🎬"
-                entry.path.endsWith(".md") -> "📝"
-                else -> "📄"
+                entry.isPackage -> UiIcons.Archive
+                entry.isImage -> UiIcons.Image
+                entry.isVideo -> UiIcons.Movie
+                else -> UiIcons.Description
             }
             Row(
                 Modifier.fillMaxWidth()
                     .padding(start = (depth * 12).dp)
                     .clip(RoundedCornerShape(6.dp))
-                    .background(if (active) p.accent.copy(alpha = .13f) else p.surface)
-                    .border(1.dp, if (active) p.accent else p.border.copy(alpha = .55f), RoundedCornerShape(6.dp))
+                    .background(if (active) tk.selectedBg else p.surface)
                     .then(if (!isDel) Modifier.clickable { onSelectArtifact(entry.artifact) } else Modifier)
                     .padding(horizontal = 8.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 StatusTag(badgeText, badgeTone)
+                InlineIcon(icon, p.muted, 13.dp)
                 Text(
-                    "$icon $leafName",
+                    leafName,
                     color = nameColor,
                     fontSize = 12.sp,
                     style = MonoStyle.copy(textDecoration = if (isDel) TextDecoration.LineThrough else TextDecoration.None),
@@ -608,10 +607,10 @@ internal fun GitArtifactTreeSection(
                     modifier = Modifier.weight(1f)
                 )
                 if (entry.additions > 0 || entry.deletions > 0) {
-                    Mono("+${entry.additions}/-${entry.deletions}", size = 10.5.sp, color = p.muted)
+                    Num("+${entry.additions}/-${entry.deletions}", size = 10.5.sp, color = p.muted)
                 } else {
                     val sz = formatArtifactBytes(entry.sizeBytes)
-                    if (sz.isNotEmpty()) Mono(sz, size = 10.5.sp, color = p.muted)
+                    if (sz.isNotEmpty()) Num(sz, size = 10.5.sp, color = p.muted)
                 }
             }
         }
@@ -631,13 +630,14 @@ internal fun GitArtifactTreeSection(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Text(if (isOpen) "▾" else "▸", color = p.accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                Mono("📁 ${dir.displayName}", color = p.text, size = 12.sp, modifier = Modifier.weight(1f))
+                Text(if (isOpen) "▾" else "▸", color = p.muted, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                InlineIcon(UiIcons.Folder, p.muted, 13.dp)
+                Mono(dir.displayName, color = p.text, size = 12.sp, modifier = Modifier.weight(1f))
                 if (dir.counts.modified > 0) StatusTag("M ${dir.counts.modified}", Tone.INFO)
                 if (dir.counts.updated > 0) StatusTag("U ${dir.counts.updated}", Tone.WARN)
                 if (dir.counts.added > 0) StatusTag("A ${dir.counts.added}", Tone.OK)
                 if (dir.counts.deleted > 0) StatusTag("D ${dir.counts.deleted}", Tone.ERR)
-                Mono("${dir.counts.total}项", size = 11.sp, color = p.muted)
+                Num("${dir.counts.total}项", size = 11.sp, color = p.muted)
             }
             if (isOpen) {
                 for (sub in dir.dirs) RenderDirNode(sub, depth + 1)

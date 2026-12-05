@@ -24,7 +24,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -45,7 +47,7 @@ enum class BtnKind { PRIMARY, OUTLINE, GHOST, DANGER }
 
 @Composable
 fun AppButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, kind: BtnKind = BtnKind.PRIMARY,
-              enabled: Boolean = true, loading: Boolean = false, small: Boolean = false) {
+              enabled: Boolean = true, loading: Boolean = false, small: Boolean = false, icon: ImageVector? = null) {
     val t = tk
     val p = t.p
     val interaction = remember { MutableInteractionSource() }
@@ -59,14 +61,14 @@ fun AppButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, 
     val shape = t.shapeSm
     CompositionLocalProvider(LocalContentColor provides fg) {
         Box(modifier
-            .then(if (kind == BtnKind.PRIMARY && t.gradient && enabled) Modifier.shadow(10.dp, shape, ambientColor = p.accent, spotColor = p.accent) else Modifier)
             .pressScale(interaction)
             .alpha(alpha)
             .clip(shape)
             .then(when (kind) {
                 BtnKind.PRIMARY -> Modifier.background(t.primaryBrush)
                 BtnKind.OUTLINE -> Modifier.border(1.dp, p.border, shape)
-                BtnKind.DANGER -> Modifier.border(1.dp, p.err.copy(alpha = .4f), shape)
+                // 安静版：危险按钮透明底 + 中性描边，仅文字用 err 色，避免整屏多处红框。
+                BtnKind.DANGER -> Modifier.border(1.dp, p.border, shape)
                 BtnKind.GHOST -> Modifier
             })
             .clickable(interaction, LocalIndication.current, enabled = enabled && !loading, role = Role.Button, onClick = onClick)
@@ -74,21 +76,25 @@ fun AppButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, 
             .defaultMinSize(minHeight = if (small) 32.dp else 40.dp)
             .padding(horizontal = if (small) 10.dp else 14.dp),
             contentAlignment = Alignment.Center) {
-            Text(text, color = fg, fontWeight = FontWeight.SemiBold, fontSize = if (small) 12.5.sp else 13.5.sp,
-                maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.alpha(if (loading) 0f else 1f))
+            Row(Modifier.alpha(if (loading) 0f else 1f), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (icon != null) InlineIcon(icon, fg, if (small) 14.dp else 16.dp)
+                Text(text, color = fg, fontWeight = if (kind == BtnKind.PRIMARY) FontWeight.SemiBold else FontWeight.Medium,
+                    fontSize = if (small) 12.5.sp else 13.5.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+            }
             if (loading) CircularProgressIndicator(Modifier.size(16.dp), color = fg, strokeWidth = 2.dp)
         }
     }
 }
 
 @Composable
-fun FilterPill(label: String, selected: Boolean, onClick: () -> Unit, enabled: Boolean = true) {
+fun FilterPill(label: String, selected: Boolean, onClick: () -> Unit, enabled: Boolean = true, icon: ImageVector? = null) {
     val t = tk
     val p = t.p
-    val fg by animateColorAsState(if (selected) p.accent else p.muted, motion(), label = "pillFg")
-    val bd by animateColorAsState(if (selected) p.accent.copy(alpha = .55f) else p.border, motion(), label = "pillBd")
-    val bg by animateColorAsState(if (selected) p.accent.copy(alpha = .12f) else Color.Transparent, motion(), label = "pillBg")
+    // 安静版：选中态 = 中性 surface3 底 + 正文色，无描边；未选中 = 弱化文字。
+    val fg by animateColorAsState(if (selected) p.text else p.muted, motion(), label = "pillFg")
+    val bd by animateColorAsState(if (selected) Color.Transparent else p.border.copy(alpha = .6f), motion(), label = "pillBd")
+    val bg by animateColorAsState(if (selected) t.selectedBg else Color.Transparent, motion(), label = "pillBg")
     val shape = if (t.style == AppStyle.CODEX) RoundedCornerShape(6.dp) else t.tagShape
     val interaction = remember { MutableInteractionSource() }
     CompositionLocalProvider(LocalContentColor provides fg) {
@@ -100,7 +106,9 @@ fun FilterPill(label: String, selected: Boolean, onClick: () -> Unit, enabled: B
                 exit = if (t.reduceMotion) fadeOut(motion<Float>()) else shrinkHorizontally() + fadeOut()) {
                 Text("✓ ", color = fg, fontSize = 12.sp)
             }
-            Text(label, color = fg, fontSize = 13.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+            if (icon != null) { InlineIcon(icon, fg, 14.dp); Spacer(Modifier.width(5.dp)) }
+            Text(label, color = fg, fontSize = 13.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis,
+                fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal)
         }
     }
 }
@@ -146,22 +154,14 @@ fun <T> Segmented(
     ) {
         for ((value, label) in options) {
             val on = value == selected
-            val bg by animateColorAsState(if (on) p.surface else Color.Transparent, motion(), label = "segBg")
+            val bg by animateColorAsState(if (on) t.selectedBg else Color.Transparent, motion(), label = "segBg")
             val fg by animateColorAsState(if (on) p.text else p.muted, motion(), label = "segFg")
             val interaction = remember { MutableInteractionSource() }
             val segMod = (if (fullWidth) Modifier.weight(1f) else Modifier)
                 .fillMaxHeight()
                 .pressScale(interaction, .96f)
                 .clip(inner)
-                .then(
-                    if (on && t.gradient) {
-                        Modifier
-                            .background(Brush.linearGradient(listOf(p.accent.copy(alpha = .24f), p.accent2.copy(alpha = .18f))))
-                            .border(1.dp, p.accent.copy(alpha = .48f), inner)
-                    } else {
-                        Modifier.background(bg)
-                    }
-                )
+                .background(bg)
                 .clickable(interaction, LocalIndication.current, role = Role.RadioButton) { onSelect(value) }
                 .pressOverlay(interaction)
                 .padding(horizontal = 10.dp)
@@ -314,15 +314,8 @@ fun BottomNav(
             val width = maxWidth / tabs.size
             val offset by animateDpAsState(width * index, motion(280), label = "navIndicator")
             Box(Modifier.offset(x = offset).width(width).height(32.dp), contentAlignment = Alignment.Center) {
-                val indMod = Modifier.size(68.dp, 32.dp).clip(pillShape).then(
-                    if (t.gradient) {
-                        Modifier
-                            .background(Brush.linearGradient(listOf(p.accent.copy(alpha = .26f), p.accent2.copy(alpha = .20f))))
-                            .border(1.dp, p.accent.copy(alpha = .46f), pillShape)
-                    } else {
-                        Modifier.background(p.accent.copy(alpha = .18f))
-                    }
-                )
+                // 安静版：底栏选中指示统一中性 surface3，不再用强调色 / 渐变描边。
+                val indMod = Modifier.size(68.dp, 32.dp).clip(pillShape).background(t.selectedBg)
                 Box(indMod)
             }
             Row(Modifier.fillMaxWidth()) {
@@ -347,13 +340,14 @@ fun BottomNav(
                                         .offset(x = (-6).dp, y = 2.dp)
                                         .defaultMinSize(minWidth = 16.dp, minHeight = 15.dp)
                                         .clip(CircleShape)
-                                        .background(p.accent)
+                                        .background(p.surface3)
                                         .padding(horizontal = 4.dp, vertical = 1.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Text(
                                         if (badgeCount > 99) "99+" else badgeCount.toString(),
-                                        color = p.onPrimary,
+                                        color = p.text,
+                                        style = NumStyle,
                                         fontSize = 9.5.sp,
                                         lineHeight = 11.sp,
                                         fontWeight = FontWeight.Bold,
@@ -374,7 +368,7 @@ fun BottomNav(
 @Composable
 fun AppSnackbar(data: SnackbarData) {
     val t = tk
-    Snackbar(data, shape = t.shapeSm, containerColor = t.p.text, contentColor = t.p.bg, actionColor = t.p.accent)
+    Snackbar(data, shape = t.shapeSm, containerColor = t.p.text, contentColor = t.p.bg, actionColor = t.p.bg)
 }
 
 @Composable
@@ -402,7 +396,7 @@ internal fun PresetSelectField(
     val matchedPreset = presets.firstOrNull { it.second == value }
     var customMode by rememberSaveable(label) { mutableStateOf(value.isNotEmpty() && matchedPreset == null) }
     val displayTitle = when {
-        customMode -> "✏️ 自定义填写"
+        customMode -> "自定义填写"
         matchedPreset != null -> matchedPreset.first
         value.isBlank() -> presets.firstOrNull()?.first ?: "点击选择预设或自定义"
         else -> value
@@ -420,7 +414,7 @@ internal fun PresetSelectField(
                 Modifier.fillMaxWidth()
                     .clip(t.shapeSm)
                     .background(p.surface2)
-                    .border(1.dp, if (menuOpen) p.accent else p.border, t.shapeSm)
+                    .border(1.dp, if (menuOpen) p.text.copy(alpha = .45f) else p.border, t.shapeSm)
                     .alpha(if (enabled) 1f else .5f)
                     .clickable(enabled = enabled) { menuOpen = true }
                     .padding(horizontal = 11.dp, vertical = if (compact) 8.dp else 10.dp),
@@ -431,7 +425,7 @@ internal fun PresetSelectField(
                     if (!compact) Text(label, color = p.muted, fontSize = 11.sp)
                     Text(displayTitle, color = p.text, fontSize = 12.5.sp, maxLines = if (compact) 1 else 2, overflow = TextOverflow.Ellipsis)
                 }
-                Text("▾", color = p.accent, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                Text("▾", color = p.muted, fontSize = 13.sp, fontWeight = FontWeight.Bold)
             }
             DropdownMenu(
                 expanded = menuOpen,
@@ -445,7 +439,7 @@ internal fun PresetSelectField(
                         text = {
                             Text(
                                 itemLabel,
-                                color = if (selected) p.accent else p.text,
+                                color = p.text,
                                 fontSize = 13.sp,
                                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
                             )
@@ -461,12 +455,13 @@ internal fun PresetSelectField(
                 DropdownMenuItem(
                     text = {
                         Text(
-                            "✏️ 自定义填写说明…",
-                            color = if (customMode) p.accent else p.text,
+                            "自定义填写说明…",
+                            color = p.text,
                             fontSize = 13.sp,
                             fontWeight = if (customMode) FontWeight.SemiBold else FontWeight.Normal
                         )
                     },
+                    leadingIcon = { InlineIcon(Icons.Default.Edit, p.muted, 16.dp) },
                     onClick = {
                         customMode = true
                         if (matchedPreset != null) onValueChange("")

@@ -103,7 +103,7 @@ test('看板信息密度 Batch A/C/D：HTML/CSS/JS 结构契约与缺陷修复�
   assert.match(css, /\.md-clamp-box\.is-clamped::after\{[^}]*linear-gradient/)
 
   // A-⑥: Compact quarantine badge + readonly detail modal + compact #route
-  assert.match(js, /qPill\.textContent=`⚠ 避让 \$\{qCnt\}`/)
+  assert.match(js, /setIconText\(qPill,`⚠ 避让 \$\{qCnt\}`\)/, 'v0.13.0: 避让计数的告警 emoji 渲染为线性图标')
   assert.match(js, /hideOk:true/)
   assert.match(css, /\.nav-tools #route\{[^}]*max-width:155px/)
 

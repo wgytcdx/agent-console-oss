@@ -19,7 +19,8 @@ test('v0.10.3：Mac 全屏首页 8 项视觉走查优化（M-01 ~ M-08）完整�
 
   // M-02: Main tabs single-row nowrap on desktop + Antigravity luminous gradient active pill + compact quarantine pill
   assert.match(css, /\.main-tabs\{[^}]*flex-wrap:nowrap/, 'M-02: 桌面全屏主导航默认单行不折行')
-  assert.match(css, /\[data-style=antigravity\] \.nav-tab\[aria-selected=true\]\{[^}]*linear-gradient/, 'M-02: Antigravity 选中 Tab 采用渐变微光胶囊')
+  assert.match(css, /\.nav-tab\[aria-selected=true\]\{background:var\(--sf3\);color:var\(--tx\);border-color:transparent;box-shadow:none\}/, 'M-02（v0.13.0 安静版）: 选中 Tab 统一为中性底色，无描边与发光')
+  assert.doesNotMatch(css, /\[data-style=antigravity\] \.nav-tab\[aria-selected=true\]\{[^}]*linear-gradient/, 'M-02（v0.13.0 安静版）: 移除 Antigravity 选中 Tab 渐变微光')
   assert.match(css, /\.quarantine-pill\{[^}]*max-width:110px;overflow:hidden;text-overflow:ellipsis/, 'M-02: 今日避让极简计数徽标单行省略防撑断导航')
 
   // M-03: Left sidebar sticky compact filter box with top scroll mask

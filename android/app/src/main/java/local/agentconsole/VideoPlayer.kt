@@ -35,7 +35,11 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material3.Icon
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -154,7 +158,7 @@ internal fun LightweightVideoCard(
         }
     }
 
-    val borderCol = if (selected == true) p.accent else p.border
+    val borderCol = if (selected == true) p.text.copy(alpha = .7f) else p.border
     val borderWidth = if (selected == true) 1.5.dp else 1.dp
 
     Column(
@@ -225,7 +229,7 @@ internal fun LightweightVideoCard(
                                 .border(1.5.dp, Color.White.copy(alpha = 0.35f), CircleShape),
                             contentAlignment = Alignment.Center
                         ) {
-                            Text("▶", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                            Icon(Icons.Default.PlayArrow, contentDescription = "播放", tint = Color.White, modifier = Modifier.size(26.dp))
                         }
                         Text(
                             errorMsg ?: "点击加载并播放视频（按需流式缓存）",
@@ -253,15 +257,15 @@ internal fun LightweightVideoCard(
                         Modifier
                             .size(16.dp)
                             .clip(RoundedCornerShape(4.dp))
-                            .background(if (selected) p.accent else Color.Transparent)
-                            .border(1.2.dp, if (selected) p.accent else p.muted, RoundedCornerShape(4.dp)),
+                            .background(if (selected) p.text else Color.Transparent)
+                            .border(1.2.dp, if (selected) p.text else p.muted, RoundedCornerShape(4.dp)),
                         contentAlignment = Alignment.Center
                     ) {
-                        if (selected) Text("✓", color = Color.White, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+                        if (selected) Text("✓", color = p.bg, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
                     }
                     Text(
                         if (selected) "已选入定稿" else "选入定稿",
-                        color = if (selected) p.accent else p.text,
+                        color = p.text,
                         fontSize = 12.sp,
                         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
                     )
@@ -568,7 +572,7 @@ private fun HardwareTextureVideoStage(
                         .clickable { togglePlay() },
                     contentAlignment = Alignment.Center
                 ) {
-                    Text("▶", color = Color.White, fontSize = 21.sp, fontWeight = FontWeight.Bold)
+                    Icon(Icons.Default.PlayArrow, contentDescription = "播放", tint = Color.White, modifier = Modifier.size(27.dp))
                 }
             }
 
@@ -681,12 +685,12 @@ private fun HardwareTextureVideoStage(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            VideoCtrlChip(if (isPlaying) "⏸" else "▶", active = isPlaying, darkOverlay = true, onClick = ::togglePlay)
+                            VideoCtrlChip("", active = isPlaying, darkOverlay = true, icon = if (isPlaying) UiIcons.Pause else Icons.Default.PlayArrow, onClick = ::togglePlay)
                             Text(
                                 "${formatVideoMillis(positionMs)} / ${formatVideoMillis(durationMs)}",
                                 color = Color(0xFFE2E8F0),
                                 fontSize = 11.5.sp,
-                                fontFamily = FontFamily.Monospace
+                                style = NumStyle
                             )
                             Spacer(Modifier.weight(1f))
                             VideoCtrlChip(
@@ -695,11 +699,11 @@ private fun HardwareTextureVideoStage(
                                 darkOverlay = true,
                                 onClick = ::cycleSpeed
                             )
-                            VideoCtrlChip("🔁", active = isLooping, darkOverlay = true) {
+                            VideoCtrlChip("", active = isLooping, darkOverlay = true, icon = UiIcons.Repeat) {
                                 isLooping = !isLooping
                                 playerRef?.let { mp -> runCatching { mp.isLooping = isLooping } }
                             }
-                            VideoCtrlChip(if (isMuted) "🔇" else "🔊", active = isMuted, darkOverlay = true) {
+                            VideoCtrlChip("", active = isMuted, darkOverlay = true, icon = if (isMuted) UiIcons.VolumeOff else UiIcons.VolumeUp) {
                                 isMuted = !isMuted
                                 val vol = if (isMuted) 0f else 1f
                                 playerRef?.let { mp -> runCatching { mp.setVolume(vol, vol) } }
@@ -761,7 +765,7 @@ private fun HardwareTextureVideoStage(
                         .clickable { togglePlay() },
                     contentAlignment = Alignment.Center
                 ) {
-                    Text("▶", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                    Icon(Icons.Default.PlayArrow, contentDescription = "播放", tint = Color.White, modifier = Modifier.size(25.dp))
                 }
             }
         }
@@ -796,12 +800,12 @@ private fun HardwareTextureVideoStage(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                VideoCtrlChip(if (isPlaying) "⏸" else "▶", active = isPlaying, darkOverlay = false, onClick = ::togglePlay)
+                VideoCtrlChip("", active = isPlaying, darkOverlay = false, icon = if (isPlaying) UiIcons.Pause else Icons.Default.PlayArrow, onClick = ::togglePlay)
                 Text(
                     "${formatVideoMillis(positionMs)} / ${formatVideoMillis(durationMs)}",
                     color = p.muted,
                     fontSize = 11.sp,
-                    fontFamily = FontFamily.Monospace
+                    style = NumStyle
                 )
                 Spacer(Modifier.weight(1f))
                 VideoCtrlChip(
@@ -810,17 +814,17 @@ private fun HardwareTextureVideoStage(
                     darkOverlay = false,
                     onClick = ::cycleSpeed
                 )
-                VideoCtrlChip("🔁", active = isLooping, darkOverlay = false) {
+                VideoCtrlChip("", active = isLooping, darkOverlay = false, icon = UiIcons.Repeat) {
                     isLooping = !isLooping
                     playerRef?.let { mp -> runCatching { mp.isLooping = isLooping } }
                 }
-                VideoCtrlChip(if (isMuted) "🔇" else "🔊", active = isMuted, darkOverlay = false) {
+                VideoCtrlChip("", active = isMuted, darkOverlay = false, icon = if (isMuted) UiIcons.VolumeOff else UiIcons.VolumeUp) {
                     isMuted = !isMuted
                     val vol = if (isMuted) 0f else 1f
                     playerRef?.let { mp -> runCatching { mp.setVolume(vol, vol) } }
                 }
                 if (onOpenFullscreen != null) {
-                    VideoCtrlChip("⛶", active = false, darkOverlay = false, onClick = onOpenFullscreen)
+                    VideoCtrlChip("", active = false, darkOverlay = false, icon = UiIcons.Fullscreen, onClick = onOpenFullscreen)
                 }
             }
         }
@@ -972,16 +976,18 @@ private fun VideoCtrlChip(
     label: String,
     active: Boolean,
     darkOverlay: Boolean,
+    icon: ImageVector? = null,
     onClick: () -> Unit
 ) {
     val p = tk.p
+    // 安静版：激活态用中性底（浮层上为半透明白，页面内为 surface3），图标替代 emoji 符号。
     val bg = when {
-        active -> p.accent.copy(alpha = if (darkOverlay) 0.28f else 0.16f)
+        active -> if (darkOverlay) Color.White.copy(alpha = 0.22f) else tk.selectedBg
         darkOverlay -> Color(0x88101826)
         else -> Color.Transparent
     }
     val fg = when {
-        active -> if (darkOverlay) Color.White else p.accent
+        active -> if (darkOverlay) Color.White else p.text
         darkOverlay -> Color(0xFFF1F5F9)
         else -> p.text
     }
@@ -995,6 +1001,7 @@ private fun VideoCtrlChip(
             .padding(horizontal = 6.dp),
         contentAlignment = Alignment.Center
     ) {
-        Text(label, color = fg, fontSize = 12.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Medium)
+        if (icon != null) InlineIcon(icon, fg, 16.dp)
+        else Text(label, color = fg, fontSize = 12.sp, style = NumStyle, fontWeight = FontWeight.Medium)
     }
 }

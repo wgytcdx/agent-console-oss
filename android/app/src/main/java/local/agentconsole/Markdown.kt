@@ -257,11 +257,11 @@ fun MarkdownView(blocks: List<MdBlock>, modifier: Modifier = Modifier) {
                 fontSize = when (b.level) { 1 -> 20.sp; 2 -> 17.sp; 3 -> 15.sp; else -> 14.sp }, modifier = Modifier.padding(top = 4.dp))
             is MdBlock.Paragraph -> Text(inl(b.text), color = p.text, fontSize = 14.sp, lineHeight = 22.sp)
             is MdBlock.ListItem -> Row(Modifier.padding(start = (b.depth * 14).dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(b.marker, color = p.accent, fontSize = 14.sp, lineHeight = 22.sp, fontFamily = if (b.marker == "•") null else FontFamily.Monospace)
+                Text(b.marker, color = p.muted, fontSize = 14.sp, lineHeight = 22.sp, fontFamily = if (b.marker == "•") null else FontFamily.Monospace)
                 Text(inl(b.text), color = p.text, fontSize = 14.sp, lineHeight = 22.sp, modifier = Modifier.weight(1f))
             }
             is MdBlock.Quote -> Row(Modifier.height(IntrinsicSize.Min)) {
-                Box(Modifier.width(3.dp).fillMaxHeight().background(p.accent.copy(alpha = .6f)))
+                Box(Modifier.width(3.dp).fillMaxHeight().background(p.border))
                 Text(inl(b.text), color = p.muted, fontSize = 14.sp, lineHeight = 22.sp, modifier = Modifier.padding(start = 10.dp))
             }
             is MdBlock.Code -> Box(Modifier.fillMaxWidth().background(p.surface2, t.shapeSm).border(1.dp, p.border, t.shapeSm)

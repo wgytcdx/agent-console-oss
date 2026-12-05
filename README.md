@@ -1,6 +1,6 @@
 # Agent Console · 智能体指挥台
 
-[![Version](https://img.shields.io/badge/version-v0.12.7-10b981)](./android/app/build.gradle.kts)
+[![Version](https://img.shields.io/badge/version-v0.13.0-10b981)](./android/app/build.gradle.kts)
 [![License](https://img.shields.io/badge/license-MIT-blue)](./LICENSE)
 [![Runtime](https://img.shields.io/badge/Hub-Node.js%2022%20%2B%20SQLite%20WAL-2563eb)](./hub)
 [![Android](https://img.shields.io/badge/Android-Jetpack%20Compose%20(minSdk%2026)-3ddc84)](./android)
@@ -246,6 +246,10 @@ agent-console/
 
 > 后续每次版本变更均在此处简要记录核心更新。
 
+- **v0.13.0 安静版视觉改版：降噪状态色、去嵌套边框、统一线性图标（Web & Android Build 54）**（2026-12-05）
+  - **正常不说话，异常才说话**：Codex 主题强调色改为中性灰白，与「成功绿」彻底分离；就绪/充足/通过/在线等常态改为圆点 + 灰字，只有「需要你处理」（橙）与「错误」（红）保留无描边的柔和色块；额度进度条健康时为中性灰，低余量才着色。
+  - **层级靠留白而非描边**：验收区、裁决区、协作流水线、交付包等去掉彩色外框与渐变底，改为左侧色条与分隔线；去除全部发光阴影；同一决策区只保留一个实心主按钮。
+  - **字体与图标**：等宽字体仅用于哈希、路径与模型 ID，时间与用量改为等宽数字；界面中的 emoji 统一替换为 16px 线性 SVG 图标，窄屏顶栏次要按钮仅显示图标；Android 端同步调色板与状态标签规则。
 - **v0.12.7 PC / 手机双端视觉走查修复：额度卡片叠压、详情操作栏窄屏溢出与新建任务细节（Web & Android Build 53）**（2026-12-05）
   - **修复额度卡片内容叠压（PC + 移动 Web）**：`v0.12.4` 给 `.card` 加的 `contain:layout` 使 `aligned-card` 的 `subgrid` 失效，配额窗口、重置时间与标签互相覆盖；现对齐卡片豁免布局隔离并补回归测试。
   - **窄屏溢出与细节**：任务详情「执行者 / 节点 / 模型」改为成组换行、≤640px 单列铺满，消除横向滚动及由此导致的新建弹窗偏移；新建任务输入框恢复内边距；巡检 RSI 长标签可换行；Android 新建任务「即跑」移入自动换行首行，底部按钮在 360dp 真机宽度下不再裁切。

@@ -53,9 +53,9 @@ internal fun SettingsPage(
         Panel {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Heading("应用版本与在线更新", Modifier.weight(1f))
-                StatusTag(if (hasNew) "新版本 v${remoteUpdate!!.versionName}" else "已是最新", if (hasNew) Tone.ACCENT else Tone.OK, pulse = hasNew)
+                StatusTag(if (hasNew) "新版本 v${remoteUpdate!!.versionName}" else "已是最新", if (hasNew) Tone.ACT else Tone.OK)
             }
-            Mono("当前已安装：v$localVersionName (Build $localVersionCode)")
+            Num("当前已安装：v$localVersionName (Build $localVersionCode)")
             Muted("开启 Tailscale 打开应用时会自动检测 Mac 端最新构建包并弹窗提醒升级。")
             AppButton(if (hasNew) "立即升级至 v${remoteUpdate!!.versionName}" else "检查在线更新", onCheckUpdate,
                 Modifier.fillMaxWidth(), if (hasNew) BtnKind.PRIMARY else BtnKind.OUTLINE, enabled = !busy && current != null)
@@ -67,10 +67,11 @@ internal fun SettingsPage(
 private fun StyleCard(style: AppStyle, selected: Boolean, modifier: Modifier, onClick: () -> Unit) {
     val t = tk
     val preview = palette(style, t.dark)
-    val border by animateColorAsState(if (selected) t.p.accent else t.p.border, motion(), label = "styleBorder")
+    // 安静版：选中风格卡 = 中性 surface3 底 + 中性加深描边，不用强调色。
+    val border by animateColorAsState(if (selected) t.p.text.copy(alpha = .45f) else t.p.border, motion(), label = "styleBorder")
     val interaction = remember { MutableInteractionSource() }
-    Column(modifier.pressScale(interaction, .96f).clip(t.shapeSm).background(t.p.surface2)
-        .border(if (selected) 2.dp else 1.dp, border, t.shapeSm)
+    Column(modifier.pressScale(interaction, .96f).clip(t.shapeSm).background(if (selected) t.selectedBg else t.p.surface2)
+        .border(1.dp, border, t.shapeSm)
         .clickable(interaction, LocalIndication.current, role = Role.RadioButton, onClick = onClick)
         .pressOverlay(interaction).padding(horizontal = 8.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(Modifier.fillMaxWidth().height(26.dp).clip(RoundedCornerShape(6.dp))) {

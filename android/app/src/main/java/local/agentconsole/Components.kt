@@ -20,8 +20,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
@@ -62,6 +64,7 @@ fun Modifier.pressOverlay(interaction: MutableInteractionSource, color: Color = 
 
 @Composable
 fun Lamp(color: Color, pulse: Boolean = false, size: Dp = 7.dp) {
+    // 安静版：状态点不再带光晕 / 扩散环，运行态仅保留透明度呼吸。
     val animate = pulse && !tk.reduceMotion
     val progress = if (animate) {
         rememberInfiniteTransition(label = "lamp").animateFloat(0f, 1f,
@@ -69,8 +72,6 @@ fun Lamp(color: Color, pulse: Boolean = false, size: Dp = 7.dp) {
     } else 0f
     Canvas(Modifier.size(size)) {
         val r = this.size.minDimension / 2
-        if (animate) drawCircle(color.copy(alpha = .55f * (1 - progress)), r + 6.dp.toPx() * progress)
-        drawCircle(color.copy(alpha = .22f), r * 1.7f)
         drawCircle(color.copy(alpha = if (animate) 1f - .45f * sin(progress * PI).toFloat() else 1f), r)
     }
 }
@@ -78,20 +79,35 @@ fun Lamp(color: Color, pulse: Boolean = false, size: Dp = 7.dp) {
 @Composable
 fun StatusTag(spec: StatusSpec, modifier: Modifier = Modifier) = StatusTag(spec.label, spec.tone, spec.pulse, spec.solid, modifier)
 
+/** 只有「需你处理」(ACT) 与「异常」(ERR) 保留柔和底色胶囊；其余状态静默。 */
+internal fun isLoudTone(tone: Tone) = tone == Tone.ACT || tone == Tone.ERR
+
 @Composable
 fun StatusTag(label: String, tone: Tone, pulse: Boolean = false, solid: Boolean = false, modifier: Modifier = Modifier) {
     val t = tk
     val c by animateColorAsState(t.tone(tone), motion(), label = "tagColor")
     val shape = t.tagShape
-    Row(modifier.background(if (solid) c else c.copy(alpha = .11f), shape)
-        .border(1.dp, if (solid) c else c.copy(alpha = .22f), shape)
-        .padding(horizontal = 7.dp, vertical = 2.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-        Lamp(if (solid) t.p.bg else c, pulse, size = 5.5.dp)
-        Text(label, color = if (solid) t.p.bg else c, fontSize = 11.5.sp, lineHeight = 15.sp, maxLines = 1, softWrap = false,
-            overflow = TextOverflow.Ellipsis, fontWeight = if (solid) FontWeight.SemiBold else FontWeight.Medium)
+    if (isLoudTone(tone)) {
+        // ACT / ERR：约 13% 淡底、无描边、无状态点；solid 仅略加深底色，不再实心填充。
+        Row(modifier.background(c.copy(alpha = if (solid) .16f else .13f), shape)
+            .padding(horizontal = 7.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Text(label, color = c, fontSize = 11.5.sp, lineHeight = 15.sp, maxLines = 1, softWrap = false,
+                overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
+        }
+    } else {
+        // 常规状态：小彩点 + 弱化文字，无底色无描边；WARN 仅文字着色。
+        Row(modifier.padding(vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            Lamp(c, pulse, size = 6.dp)
+            Text(label, color = if (tone == Tone.WARN) c else t.p.muted, fontSize = 11.5.sp, lineHeight = 15.sp, maxLines = 1,
+                softWrap = false, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Normal)
+        }
     }
 }
+
+/** 安静版内嵌决策 / 提示块：左侧 3dp 语义竖条，替代整圈彩色描边（需在 clip 之后使用）。 */
+internal fun Modifier.leftBar(color: Color): Modifier = drawBehind { drawRect(color, size = Size(3.dp.toPx(), size.height)) }
 
 @Composable
 internal fun Panel(modifier: Modifier = Modifier, onClick: (() -> Unit)? = null, accent: Color? = null,
@@ -100,14 +116,17 @@ internal fun Panel(modifier: Modifier = Modifier, onClick: (() -> Unit)? = null,
     val p = t.p
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
-    val base = accent?.let { lerp(p.border, it, .32f) } ?: p.border
-    val border by animateColorAsState(if (pressed) lerp(p.border, p.accent, .5f) else base, motion(150), label = "panelBorder")
+    // 安静版：卡片始终中性描边，强调色改用左侧 3dp 竖条表达，不再整圈着色。
+    val border by animateColorAsState(if (pressed) lerp(p.border, p.text, .28f) else p.border, motion(150), label = "panelBorder")
     CompositionLocalProvider(LocalContentColor provides p.text) {
         Column(modifier.fillMaxWidth()
             .then(if (onClick != null) Modifier.pressScale(interaction, .985f) else Modifier)
-            .clip(t.shape).background(p.surface).border(1.dp, border, t.shape)
+            .clip(t.shape).background(p.surface)
+            .then(if (accent != null) Modifier.drawBehind { drawRect(accent, size = Size(3.dp.toPx(), size.height)) } else Modifier)
+            .border(1.dp, border, t.shape)
             .then(if (onClick != null) Modifier.clickable(interaction, LocalIndication.current, onClick = onClick).pressOverlay(interaction) else Modifier)
-            .padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
+            .padding(start = if (accent != null) 15.dp else 12.dp, top = 12.dp, end = 12.dp, bottom = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
     }
 }
 
@@ -125,6 +144,13 @@ internal fun Mono(text: String, modifier: Modifier = Modifier, color: Color = tk
         maxLines = lines, softWrap = lines > 1, overflow = TextOverflow.Ellipsis)
 }
 
+/** 时间戳 / 计数 / token 等数值：常规字体 + 等宽数字（tnum），不用等宽字体。 */
+@Composable
+internal fun Num(text: String, modifier: Modifier = Modifier, color: Color = tk.p.muted, size: TextUnit = 12.sp, lines: Int = 1) {
+    Text(text, modifier, color = color, fontSize = size, lineHeight = (size.value * 1.42f).sp, style = NumStyle,
+        maxLines = lines, softWrap = lines > 1, overflow = TextOverflow.Ellipsis)
+}
+
 @Composable
 internal fun Field(value: String, update: (String) -> Unit, name: String, lines: Int = 1, isError: Boolean = false,
                    password: Boolean = false, keyboard: KeyboardOptions = KeyboardOptions.Default, placeholder: String? = null) {
@@ -134,9 +160,9 @@ internal fun Field(value: String, update: (String) -> Unit, name: String, lines:
         placeholder = placeholder?.let { { Text(it) } }, keyboardOptions = keyboard,
         visualTransformation = if (password) PasswordVisualTransformation() else VisualTransformation.None,
         shape = t.shapeSm, modifier = Modifier.fillMaxWidth(),
-        colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = p.accent, unfocusedBorderColor = p.border,
+        colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = p.text.copy(alpha = .55f), unfocusedBorderColor = p.border,
             focusedContainerColor = p.surface2, unfocusedContainerColor = p.surface2, disabledContainerColor = p.surface2,
-            cursorColor = p.accent, focusedLabelColor = p.accent, unfocusedLabelColor = p.muted,
+            cursorColor = p.text, focusedLabelColor = p.text, unfocusedLabelColor = p.muted,
             errorBorderColor = p.err, errorLabelColor = p.err, focusedTextColor = p.text, unfocusedTextColor = p.text,
             focusedPlaceholderColor = p.muted, unfocusedPlaceholderColor = p.muted))
 }
@@ -180,23 +206,28 @@ internal fun AgentAvatar(id: String, size: Dp = 24.dp, showAntiBadge: Boolean = 
                     .align(Alignment.BottomEnd)
                     .offset(x = 3.dp, y = 2.dp)
                     .clip(RoundedCornerShape(3.dp))
-                    .background(t.p.accent)
+                    .background(t.p.surface3)
                     .padding(horizontal = 2.5.dp, vertical = 0.5.dp)
             ) {
-                Text("Anti", color = t.p.onPrimary, fontSize = 7.sp, lineHeight = 8.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                Text("Anti", color = t.p.text, fontSize = 7.sp, lineHeight = 8.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
             }
         }
     }
 }
 
+/**
+ * 额度 / 进度条：健康时中性灰，<30% 转 act 橙，<10% 转 err 红。
+ * [progress] = true 时表示下载 / 完成进度（数值越小不代表告警），始终中性灰。
+ */
 @Composable
-internal fun QuotaBar(remaining: Double?) {
+internal fun QuotaBar(remaining: Double?, progress: Boolean = false) {
     val t = tk
     val target = ((remaining ?: 0.0) / 100).toFloat().coerceIn(0f, 1f)
     var shown by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { shown = true }
     val width by animateFloatAsState(if (shown) target else 0f, motion(600), label = "bar")
-    Box(Modifier.fillMaxWidth().height(6.dp).clip(CircleShape).background(t.p.surface3)) {
-        if (width > 0f) Box(Modifier.fillMaxHeight().fillMaxWidth(width).clip(CircleShape).background(t.tone(windowTone(remaining))))
+    val fill = if (progress) t.meter else when (meterTone(remaining)) { Tone.ERR -> t.p.err; Tone.ACT -> t.p.act; else -> t.meter }
+    Box(Modifier.fillMaxWidth().height(4.dp).clip(CircleShape).background(t.p.surface3)) {
+        if (width > 0f) Box(Modifier.fillMaxHeight().fillMaxWidth(width).clip(CircleShape).background(fill))
     }
 }

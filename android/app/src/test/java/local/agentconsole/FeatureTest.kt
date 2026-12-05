@@ -431,7 +431,7 @@ class FeatureTest {
 
         val pipeNodes = buildTaskPipelineNodesFromMaps(gateTask, listOf(gateTask), emptyList())
         assertEquals(PipeNodeState.WARN, pipeNodes[1].state)
-        assertEquals("🔒 待门禁确认", pipeNodes[1].subtitle)
+        assertEquals("待门禁确认", pipeNodes[1].subtitle)
     }
 
     @Test fun v0103VisualAuditAndroidPortraitOptimizations() {

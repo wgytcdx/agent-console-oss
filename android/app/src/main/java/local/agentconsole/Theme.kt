@@ -57,6 +57,10 @@ data class Tokens(
         Tone.WAIT -> lerp(p.info, p.neu, .45f)
         Tone.DONE -> lerp(p.ok, p.neu, .38f)
     }
+    /** 选中态（Tab / 筛选 / 胶囊）统一用中性 surface3 底 + 正文色，不再用强调色描边或着色。 */
+    val selectedBg: Color get() = p.surface3
+    /** 健康进度/额度条用中性灰，仅低位才转 act / err。 */
+    val meter: Color get() = p.neu
     val shape get() = RoundedCornerShape(radius)
     val shapeSm get() = RoundedCornerShape(radiusSm)
     val tagShape get() = RoundedCornerShape(tagRadius)
@@ -65,12 +69,13 @@ data class Tokens(
 private fun c(hex: Long) = Color(hex or 0xFF000000)
 
 fun palette(style: AppStyle, dark: Boolean): Palette = when (style) {
+    // 安静版：Codex 品牌强调色改为中性（不再是绿色），绿色只表示「成功」。与 Web 端 Codex 令牌逐值对齐。
     AppStyle.CODEX -> if (dark) Palette(c(0x0a0a0b), c(0x131315), c(0x1b1b1e), c(0x25252a), c(0x2a2a2f), c(0xededef), c(0x94949c),
-        c(0x3ddc97), c(0x3ddc97), c(0xededef), c(0x0a0a0b), c(0x3ddc97), c(0xf2c14e), c(0xff6b6b), c(0x7ab4ff), c(0x7d7d86),
-        c(0xff9f43), c(0x3ccfe6))
+        c(0xe6e6e9), c(0xe6e6e9), c(0xededef), c(0x0a0a0b), c(0x5bb48b), c(0xd6a24a), c(0xef6464), c(0x7f9cc7), c(0x7d7d86),
+        c(0xf0a050), c(0x6fb3c4))
     else Palette(c(0xf7f7f8), c(0xffffff), c(0xf0f0f2), c(0xe6e6ea), c(0xdcdce2), c(0x0d0d0f), c(0x5e5e66),
-        c(0x0f9d6e), c(0x0f9d6e), c(0x0d0d0f), c(0xffffff), c(0x0f9d6e), c(0xb7791f), c(0xd64545), c(0x2f6fd6), c(0x7b7b84),
-        c(0xb45309), c(0x0a7281))
+        c(0x18181b), c(0x18181b), c(0x0d0d0f), c(0xffffff), c(0x2f8a5f), c(0x9a6a12), c(0xc43030), c(0x3f63a0), c(0x696970),
+        c(0xb8560b), c(0x2a7f91))
     AppStyle.ANTIGRAVITY -> if (dark) Palette(c(0x090e1c), c(0x10172e), c(0x162042), c(0x1e2b57), c(0x25335f), c(0xe7ebf8), c(0x95a0c4),
         c(0x5b8cff), c(0xa06bff), c(0x5b8cff), c(0xffffff), c(0x34d399), c(0xfbbf24), c(0xf87171), c(0x60a5fa), c(0x7883a8),
         c(0xffa94d), c(0xb48cff))
@@ -130,3 +135,5 @@ fun AgentTheme(appearance: Appearance, content: @Composable () -> Unit) {
 }
 
 val MonoStyle = TextStyle(fontFamily = FontFamily.Monospace, fontFeatureSettings = "tnum")
+/** 时间戳 / token 数等数值用常规字体 + 等宽数字，等宽字体只留给哈希、路径、模型 id 与代码。 */
+val NumStyle = TextStyle(fontFeatureSettings = "tnum")

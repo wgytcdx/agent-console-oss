@@ -1,6 +1,6 @@
 # Agent Console
 
-[![Version](https://img.shields.io/badge/version-v0.12.7-10b981)](./android/app/build.gradle.kts)
+[![Version](https://img.shields.io/badge/version-v0.13.0-10b981)](./android/app/build.gradle.kts)
 [![License](https://img.shields.io/badge/license-MIT-blue)](./LICENSE)
 [![Runtime](https://img.shields.io/badge/Hub-Node.js%2022%20%2B%20SQLite%20WAL-2563eb)](./hub)
 [![Android](https://img.shields.io/badge/Android-Jetpack%20Compose%20(minSdk%2026)-3ddc84)](./android)
@@ -244,6 +244,10 @@ agent-console/
 
 > Key recent releases are summarized below. See [`README.md#changelog`](./README.md#changelog) for the complete historical changelog.
 
+- **v0.13.0 — Quiet UI Redesign (Web & Android Build 54)** *(2026-12-05)*
+  - Routine states (ready / healthy / passed / online) now speak through a small dot and muted text; only "needs you" (orange) and errors (red) keep a soft, borderless chip. The Codex accent is neutral and no longer doubles as the success green; healthy quota meters are grey.
+  - Removed nested coloured frames, tinted gradients and glows in favour of left accent bars and dividers, with a single filled primary action per decision area.
+  - Monospace is reserved for hashes, paths and model IDs (timestamps use tabular figures), and decorative emoji are replaced by 16px line SVG icons; the Android palette and status chips follow the same rules.
 - **v0.12.7 — Desktop & Mobile Visual Polish (Web & Android Build 53)** *(2026-12-05)*
   - Fixed CSS `subgrid` quota card overlap caused by `.card` `contain: layout` isolation, responsive wrapping on narrow task detail action bars (`<=640px`), composer textarea padding, RSI long-tag wrapping, and 360dp Android bottom toolbar clipping.
 - **v0.12.6 — Android Mobile UX Refinements (Android Build 52)** *(2026-12-05)*
