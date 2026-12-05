@@ -12,7 +12,27 @@ import {isIgnoredArtifactPath} from './ledger.mjs'
 
 const execFileAsync=promisify(execFile)
 const dashboardDir=fileURLToPath(new URL('./dashboard/',import.meta.url))
-const node22Bin=path.join(os.homedir(),'.nvm/versions/node/v22.22.2/bin/node')
+function resolveNode22Executable() {
+  const curMajor=Number(String(process.versions?.node || '').split('.')[0]) || 0
+  if(curMajor>=22 && fs.existsSync(process.execPath)) return process.execPath
+  const nvmDir=path.join(os.homedir(),'.nvm','versions','node')
+  try {
+    if(fs.existsSync(nvmDir)) {
+      const vers=fs.readdirSync(nvmDir)
+        .filter(n=>/^v2[2-9]\./.test(n))
+        .sort((a,b)=>b.localeCompare(a,undefined,{numeric:true}))
+      for(const v of vers) {
+        const cand=path.join(nvmDir,v,'bin','node')
+        if(fs.existsSync(cand)) return cand
+      }
+    }
+  } catch {}
+  for(const cand of ['/opt/homebrew/opt/node@22/bin/node','/opt/homebrew/bin/node','/usr/local/bin/node']) {
+    if(fs.existsSync(cand)) return cand
+  }
+  return process.execPath
+}
+const node22Bin=resolveNode22Executable()
 
 let assetCache={sig:'',hash:'',checkedAt:0,dir:''}
 

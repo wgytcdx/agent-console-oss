@@ -24,5 +24,6 @@ Hub 与 Win Worker 运行时均为零 npm 依赖。Android 单测仅使用构建
 | `android/app/src/main/res/drawable-nodpi/ic_agent_*.png` | 与 Web 端图标逐字节一致的自生几何图标。 | MIT（本项目原创生成） |
 | `hub/src/dashboard/favicon.svg` | 项目内原创 SVG。 | MIT |
 | `android/app/src/main/res/drawable/console_mark.xml` | 项目内原创 Android Vector Drawable。 | MIT |
+| `docs/images/showcase/*.webp` | 基于虚拟中性夹具数据在本地无头渲染导出的实机界面演示图集（零 EXIF/XMP 元数据与第三方受版权保护素材）。 | MIT |
 
 > 商标声明：文档与界面中提及的 OpenAI、Codex、Anthropic、Claude、Google、Gemini、xAI、Grok、腾讯混元、阿里云百炼、飞书与 Tailscale 等名称仅用于描述兼容通道或协议对接能力，相关商标归各自权利人所有。

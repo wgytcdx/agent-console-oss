@@ -3,7 +3,18 @@ import os from 'node:os'
 import path from 'node:path'
 import {execFileSync} from 'node:child_process'
 
-const DEFAULT_NVM_NODE_PREFIX=path.join(os.homedir(),'.nvm/versions/node/v22.22.2')
+function discoverNvmNodePrefixes() {
+  const nvmDir=path.join(os.homedir(),'.nvm','versions','node')
+  try {
+    if(!fs.existsSync(nvmDir)) return []
+    return fs.readdirSync(nvmDir)
+      .filter(name=>/^v2[2-9]\./.test(name))
+      .sort((a,b)=>b.localeCompare(a,undefined,{numeric:true}))
+      .map(name=>path.join(nvmDir,name))
+  } catch {
+    return []
+  }
+}
 
 const BROWSER_APP_CANDIDATES=[
   '/Applications/Google Chrome.app',
@@ -25,9 +36,10 @@ function realIfExists(p) {
 
 export function resolveNodeToolchainPaths() {
   const execPrefix=path.resolve(process.execPath,'../..')
+  const nvmPrefixes=discoverNvmNodePrefixes()
   const candidates=[
     execPrefix,
-    DEFAULT_NVM_NODE_PREFIX,
+    ...nvmPrefixes.slice(0,2),
     '/opt/homebrew',
     '/usr/local/bin',
     '/usr/local/lib/node_modules',
@@ -40,12 +52,12 @@ export function resolveNodeToolchainPaths() {
 
 export function resolveNodeBinDirs() {
   const execBin=path.dirname(process.execPath)
-  const nvmBin=path.join(DEFAULT_NVM_NODE_PREFIX,'bin')
+  const nvmBins=discoverNvmNodePrefixes().slice(0,2).map(p=>path.join(p,'bin')).filter(p=>fs.existsSync(p))
   const cltBin='/Library/Developer/CommandLineTools/usr/bin'
   return [...new Set([
     fs.existsSync(cltBin) ? cltBin : null,
     fs.existsSync(execBin) ? execBin : null,
-    fs.existsSync(nvmBin) ? nvmBin : null,
+    ...nvmBins,
     '/opt/homebrew/bin',
     '/usr/local/bin',
     '/usr/bin',

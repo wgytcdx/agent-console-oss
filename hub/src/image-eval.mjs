@@ -277,10 +277,11 @@ async function defaultVisionCaller({task, candidateDataUrl, referenceDataUrl, ma
   }
 
   // 2) Try Magpie Gateway multimodal vision models (zhipu-2/glm-4.6v-flash, antigravity-plugin/gemini-3-flash)
-  if (gateway && typeof gateway.issue === 'function') {
+  const gwConfigPath = magpieDir ? path.join(magpieDir, 'gateway.json') : ''
+  if (gateway && typeof gateway.issue === 'function' && gwConfigPath && fs.existsSync(gwConfigPath)) {
     let addr = '127.0.0.1:3425'
     try {
-      const gwCfg = JSON.parse(fs.readFileSync(path.join(magpieDir, 'gateway.json'), 'utf8'))
+      const gwCfg = JSON.parse(fs.readFileSync(gwConfigPath, 'utf8'))
       if (typeof gwCfg?.addr === 'string' && /^127\.0\.0\.1:\d+$/.test(gwCfg.addr)) addr = gwCfg.addr
     } catch {}
     const visionRoutes = [

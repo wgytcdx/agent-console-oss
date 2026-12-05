@@ -302,7 +302,7 @@ export class NodeManager {
       last_heartbeat_at:ts,
       magpie_ok:magpieOk,
       magpie_url:'http://127.0.0.1:3425',
-      version:'0.12.4',
+      version:'0.12.5',
       supported_project_kinds:['agent_console','macos_app_script','android_gradle','node_package','swift_package','cargo_rust','go_module','git_static','plain'],
       agents:{
         alice:{ready:true,process_ok:true,auth_valid:true,magpie_ok:true,channel:'feishu_mailbox',detail:'远端异步回执通道'},

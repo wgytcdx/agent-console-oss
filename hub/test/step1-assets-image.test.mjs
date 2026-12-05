@@ -530,6 +530,7 @@ test('cloudbase-image 执行器支持参考图 base64、多格式统一转码 PN
     root,
     source: {usage: () => [], snapshot: () => ({providers: [], rows: []}), publicSnapshot: () => ({providers: [], rows: []})},
     gateway: {issue: async () => { gatewayCalls++; throw new Error('must not call gateway') }, revoke: async () => {}},
+    visionCaller: async () => null,
     imageExecutor: args => cloudbaseImageRun({
       ...args,
       fetchImpl: mockFetch,

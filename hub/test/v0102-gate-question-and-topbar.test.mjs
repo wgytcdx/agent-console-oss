@@ -8,7 +8,7 @@ import {Ledger} from '../src/ledger.mjs'
 import {Dispatcher} from '../src/dispatch.mjs'
 import {Sweep} from '../src/sweep.mjs'
 import {seatbelt as codexSeatbelt} from '../src/adapters/codex-run.mjs'
-import {profile as dshProfile,seatbelt as dshSeatbelt} from '../src/adapters/dsh-run.mjs'
+import {profile as dshProfile,resolveDshToolchain,seatbelt as dshSeatbelt} from '../src/adapters/dsh-run.mjs'
 import {isNetworkGateApproved} from '../src/gate-question.mjs'
 
 function makeTempHub(t) {
@@ -87,8 +87,8 @@ test('v0.10.2：默认沙箱禁外网，管理员审批通过后精准放开 Cod
     fs.rmSync(tmpHome1,{recursive:true,force:true})
     fs.rmSync(tmpHome2,{recursive:true,force:true})
   })
-  const dshEntry=path.join(os.homedir(),'.nvm/versions/node/v22.22.2/bin/dsh')
-  if(fs.existsSync(dshEntry)) {
+  const dshEntry=resolveDshToolchain()?.dshEntry
+  if(dshEntry && fs.existsSync(dshEntry)) {
     dshProfile(tmpHome1,43124,'workbuddy/deepseek-v4.1-flash',{allowNetwork:false})
     const ymlOff=fs.readFileSync(path.join(tmpHome1,'profiles','headless','cordis.patch.yml'),'utf8')
     assert.match(ymlOff,/- id: tool-web\n  disabled: true/)

@@ -9,7 +9,7 @@ import {randomBytes} from 'node:crypto'
 import {createInterface} from 'node:readline'
 import {Readable,Transform} from 'node:stream'
 import {pipeline} from 'node:stream/promises'
-import {dshBudget} from '../config.mjs'
+import {dshBudget,findExecutableInPath} from '../config.mjs'
 import {isNetworkGateApproved} from '../gate-question.mjs'
 import {
   buildSeatbeltSandboxExtensions,
@@ -19,10 +19,45 @@ import {
   writeSandboxAudit
 } from '../sandbox-policy.mjs'
 
-const dshBin=path.join(os.homedir(),'.nvm/versions/node/v22.22.2/bin')
 const sandbox='/usr/bin/sandbox-exec'
+export function resolveDshToolchain() {
+  const nvmRoot=path.join(os.homedir(),'.nvm','versions','node')
+  let nvmDirs=[]
+  try {
+    if(fs.existsSync(nvmRoot)) {
+      nvmDirs=fs.readdirSync(nvmRoot)
+        .filter(n=>/^v2[2-9]\./.test(n))
+        .sort((a,b)=>b.localeCompare(a,undefined,{numeric:true}))
+        .map(n=>path.join(nvmRoot,n,'bin'))
+    }
+  } catch {}
+  const candidates=[
+    process.env.DSH_BIN || '',
+    findExecutableInPath(['dsh']),
+    path.join(path.dirname(process.execPath),'dsh'),
+    ...nvmDirs.map(d=>path.join(d,'dsh')),
+    path.join(os.homedir(),'.local','bin','dsh'),
+    path.join(os.homedir(),'.volta','bin','dsh'),
+    '/opt/homebrew/bin/dsh',
+    '/usr/local/bin/dsh'
+  ].filter(Boolean)
+  for(const dshEntry of candidates) {
+    try {
+      if(!fs.existsSync(dshEntry)) continue
+      const binDir=path.dirname(dshEntry)
+      const siblingNode=path.join(binDir,'node')
+      const nodeBin=fs.existsSync(siblingNode) ? siblingNode : process.execPath
+      const realDsh=fs.realpathSync(dshEntry)
+      const installRoot=path.resolve(binDir,'..')
+      return {dshEntry,realDsh,binDir,nodeBin,installRoot}
+    } catch {}
+  }
+  return null
+}
 export function dshAvailable() {
-  return process.platform==='darwin' && [sandbox,path.join(dshBin,'node'),path.join(dshBin,'dsh')].every(p=>fs.existsSync(p))
+  if(process.platform!=='darwin' || !fs.existsSync(sandbox)) return false
+  const tc=resolveDshToolchain()
+  return Boolean(tc && fs.existsSync(tc.nodeBin) && fs.existsSync(tc.dshEntry))
 }
 const asConfig=JSON.stringify
 
@@ -290,7 +325,9 @@ const networkUnlockedEnabled=new Set(['tool-bash','tool-web','web','web-fetch-ht
 export function profile(home,port,model,{allowNetwork=false,allowLocalBash=false}={}) {
   const dir=path.join(home,'profiles','headless')
   fs.mkdirSync(dir,{recursive:true,mode:0o700})
-  const installed=path.resolve(path.dirname(fs.realpathSync(path.join(dshBin,'dsh'))),'../node_modules')
+  const tc=resolveDshToolchain()
+  if(!tc) throw new Error('未找到 DSH 可执行文件')
+  const installed=path.resolve(path.dirname(tc.realDsh),'../node_modules')
   fs.symlinkSync(installed,path.join(dir,'node_modules'),'dir')
   const patch=path.join(dir,'cordis.patch.yml')
   const unlocked=new Set([
@@ -352,7 +389,8 @@ function resolveWorktreeGitPaths(cwd,repoPath=null) {
   return {readPaths:[...new Set(readPaths)],writePaths:[...new Set(writePaths)]}
 }
 export function seatbelt(home,cwd,workspace,port,repoPath=null,{allowNetwork=false,task=null,sandboxPolicy=null}={}) {
-  const dshInstall=path.resolve(dshBin,'..')
+  const tc=resolveDshToolchain()
+  const dshInstall=tc?.installRoot || path.resolve(process.execPath,'../..')
   const gitPaths=resolveWorktreeGitPaths(cwd,repoPath)
   const policy=sandboxPolicy || resolveSandboxPolicy(task,{cwd,workspace,repoPath,allowNetwork})
   const ext=buildSeatbeltSandboxExtensions(policy)
@@ -485,12 +523,14 @@ export async function dshRun({task,cwd,workspace,privateDir,brief,route,key,sign
     sessionPollTimer=setInterval(flushSessionLines,450)
     sessionPollTimer.unref?.()
 
+    const tc=resolveDshToolchain()
+    if(!tc) throw new Error('DSH 受控执行环境不可用')
     const nmBinDirs=sbPolicy.repoNodeModulesPaths.map(nm=>path.join(nm,'.bin')).filter(p=>fs.existsSync(p))
-    const dshPath=[...new Set([dshBin,...resolveNodeBinDirs(),...nmBinDirs])].join(':')
+    const dshPath=[...new Set([tc.binDir,path.dirname(tc.nodeBin),...resolveNodeBinDirs(),...nmBinDirs])].join(':')
     const env={HOME:home,DSH_HOME:home,TMPDIR:home,PATH:dshPath,LANG:'en_US.UTF-8',
       DSH_PERMISSION_MODE:'workspace-write',HUB_DSH_RELAY_KEY:gateway.localKey,
       ...(sbPolicy.repoNodeModulesPaths.length ? {NODE_PATH:sbPolicy.repoNodeModulesPaths.join(':')} : {})}
-    const child=spawn(sandbox,['-p',seatbelt(home,cwd,wsReal,gateway.port,task?.repository,{allowNetwork,task,sandboxPolicy:sbPolicy}),path.join(dshBin,'node'),path.join(dshBin,'dsh'),
+    const child=spawn(sandbox,['-p',seatbelt(home,cwd,wsReal,gateway.port,task?.repository,{allowNetwork,task,sandboxPolicy:sbPolicy}),tc.nodeBin,tc.dshEntry,
       '--profile','headless','--json','--session-id',sessionId,'-'],{cwd,env,stdio:['pipe','pipe','pipe']})
     const exited=new Promise((resolve,reject)=>{child.once('error',reject);child.once('close',(code,signal)=>resolve(code ?? signal))})
     const stop=()=>child.kill('SIGKILL')

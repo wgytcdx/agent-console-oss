@@ -1,6 +1,6 @@
 # Agent Console · 智能体指挥台
 
-[![Version](https://img.shields.io/badge/version-v0.12.4-10b981)](./android/app/build.gradle.kts)
+[![Version](https://img.shields.io/badge/version-v0.12.5-10b981)](./android/app/build.gradle.kts)
 [![Runtime](https://img.shields.io/badge/Hub-Node.js%2022%20%2B%20SQLite%20WAL-2563eb)](./hub)
 [![Android](https://img.shields.io/badge/Android-Jetpack%20Compose%20(minSdk%2026)-3ddc84)](./android)
 [![Zero Deps](https://img.shields.io/badge/dependencies-0%20npm%20packages-f59e0b)](./hub/src)
@@ -230,6 +230,10 @@ agent-console/
 ## Changelog
 
 > 后续每次版本变更均在此处简要记录核心更新。
+
+- **v0.12.5 开源环境零耦合加固：跨版本 Node/CLI 动态探测、纯净空 HOME 单测隔离与 CI 审计门禁补齐（Web & Android Build 51）**（2026-12-05）
+  - **解除本机 Node 补丁版本与安装路径硬编码**：`dsh-run.mjs`、`agy.mjs`、`self-iterate.mjs` 与 `sandbox-policy.mjs` 全面切换为跨版本动态探测（兼容 `PATH`、任意 `nvm v22+`、`Homebrew`、`volta`、`~/.local/bin` 与 `AGY_BIN` / `DSH_BIN` 覆盖），消除对特定 `.nvm/versions/node/v22.22.2` 目录的隐式假设。
+  - **补齐纯净无配置 `HOME` 环境单测确定性与 GitHub Actions 门禁**：`image-eval.mjs` 在未检测到本地 Magpie `gateway.json` 时跳过网关临时 Key 申请；`.github/workflows/ci.yml` 补充 Ubuntu `ffmpeg` 保障、`win-worker` 单测与 `release:check` 版本/公开隐私审计门禁，并修复 `oss-sync.mjs` 顶层空目录清理。
 
 - **v0.12.4 全栈六维深度性能优化：毫秒级任务视图、首屏关键路径直出与有界内存治理（Web & Android Build 50）**（2026-12-05）
   - **服务端资源与接口耗时数量级压缩**：修复 `Dispatcher.view` 在命中终态缓存前调用 `taskChecks` 与重复派生 Git 子进程的瓶颈，支持完结态双盲/二审任务进入 `settledViewCache`；新增基于 SQLite `total_changes + data_version` 的全表变更指纹、`views()` 批量预载与 JSON 序列化缓存、纯 JS `.git/HEAD` / Worktree 元数据快速核验及 `Brotli (br)` 静态预压缩与动态异步压缩，实测 165 任务压测集 `GET /tasks` 稳态 P50 由 `2021 ms` 降至 `1.50 ms`（`GET /tasks/:id` P50 由 `167.18 ms` 降至 `0.68 ms`）。

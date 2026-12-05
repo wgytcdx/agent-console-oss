@@ -4,9 +4,28 @@ import path from 'node:path'
 import {createInterface} from 'node:readline'
 import {execFile,spawn} from 'node:child_process'
 import {taskBudget} from '../task-budget.mjs'
-import {systemProxyEnv} from '../config.mjs'
+import {findExecutableInPath,systemProxyEnv} from '../config.mjs'
 
-export const agyBinary='/Applications/Gemini.app/Contents/Helpers/agy'
+function resolveDefaultAgyBinary() {
+  const candidates=[
+    process.env.AGY_BIN || '',
+    '/Applications/Gemini.app/Contents/Helpers/agy',
+    '/Applications/Antigravity.app/Contents/Resources/app/bin/agy',
+    findExecutableInPath(['agy']),
+    path.join(os.homedir(),'.local','bin','agy'),
+    '/opt/homebrew/bin/agy',
+    '/usr/local/bin/agy'
+  ].filter(Boolean)
+  for(const cand of candidates) {
+    try {
+      fs.accessSync(cand,fs.constants.X_OK)
+      return cand
+    } catch {}
+  }
+  return '/Applications/Gemini.app/Contents/Helpers/agy'
+}
+
+export const agyBinary=resolveDefaultAgyBinary()
 export const agyModels={
   gemini:[
     'gemini-4-neon-high',
@@ -865,7 +884,7 @@ export async function agyRun({task,cwd,workspace,brief,route,signal,log=()=>{},c
         ].join('\n\n')
       : brief+imageSuffix
 
-    const node22Dir=path.join(os.homedir(),'.nvm/versions/node/v22.22.2/bin')
+    const node22Dir=path.dirname(process.execPath)
     const pathRoots=[realTarget,realWorkspace].filter(Boolean)
     let resumeConvId=readSavedAgySession(realWorkspace,task.assignee)
     let activeConvId=resumeConvId || null
