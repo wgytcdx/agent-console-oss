@@ -1,6 +1,6 @@
 # Agent Console · 智能体指挥台
 
-[![Version](https://img.shields.io/badge/version-v0.12.5-10b981)](./android/app/build.gradle.kts)
+[![Version](https://img.shields.io/badge/version-v0.12.6-10b981)](./android/app/build.gradle.kts)
 [![Runtime](https://img.shields.io/badge/Hub-Node.js%2022%20%2B%20SQLite%20WAL-2563eb)](./hub)
 [![Android](https://img.shields.io/badge/Android-Jetpack%20Compose%20(minSdk%2026)-3ddc84)](./android)
 [![Zero Deps](https://img.shields.io/badge/dependencies-0%20npm%20packages-f59e0b)](./hub/src)
@@ -234,6 +234,9 @@ agent-console/
 
 > 后续每次版本变更均在此处简要记录核心更新。
 
+- **v0.12.6 Android 移动端样式优化：新建任务工具栏防溢出、模型选择弹窗与待我处理紧凑化（Android Build 52）**（2026-12-05）
+  - **新建任务工具栏不再裁切**：执行者/模型/节点/项目一行改为自动换行布局并限制长模型名宽度，修复「选择项目」被挤成空胶囊；底部操作行左侧可横滑、「创建并开始」始终完整可点。
+  - **模型选择改为分组弹窗 + 「待我处理」紧凑化**：长模型列表改为按 provider 分组、可筛选、带选中勾的弹窗，默认项拆为主/副标题不再折行；首页行动条缩短标签并收紧胶囊尺寸，由 3 行降至约 2 行。
 - **v0.12.5 开源环境零耦合加固：跨版本 Node/CLI 动态探测、纯净空 HOME 单测隔离与 CI 审计门禁补齐（Web & Android Build 51）**（2026-12-05）
   - **解除本机 Node 补丁版本与安装路径硬编码**：`dsh-run.mjs`、`agy.mjs`、`self-iterate.mjs` 与 `sandbox-policy.mjs` 全面切换为跨版本动态探测（兼容 `PATH`、任意 `nvm v22+`、`Homebrew`、`volta`、`~/.local/bin` 与 `AGY_BIN` / `DSH_BIN` 覆盖），消除对特定 `.nvm/versions/node/v22.22.2` 目录的隐式假设。
   - **补齐纯净无配置 `HOME` 环境单测确定性与 GitHub Actions 门禁**：`image-eval.mjs` 在未检测到本地 Magpie `gateway.json` 时跳过网关临时 Key 申请；`.github/workflows/ci.yml` 补充 Ubuntu `ffmpeg` 保障、`win-worker` 单测与 `release:check` 版本/公开隐私审计门禁，并修复 `oss-sync.mjs` 顶层空目录清理。

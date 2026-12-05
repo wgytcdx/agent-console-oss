@@ -129,19 +129,19 @@ internal fun ActionBar(counts: ActionCounts, onClick: (ActionTarget) -> Unit) {
     val p = tk.p
     Panel(accent = if (counts.total > 0) p.act else null) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("待我处理", style = MaterialTheme.typography.headlineSmall, color = p.text, modifier = Modifier.weight(1f))
+            Text("待我处理", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = p.text, modifier = Modifier.weight(1f))
             if (counts.total > 0) StatusTag("${counts.total} 项", Tone.ACT, solid = true)
         }
         if (counts.total == 0) {
             Text("✓ 当前没有需要你处理的事项", color = tk.tone(Tone.DONE), fontSize = 13.5.sp)
         } else {
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 val chips = listOf(
-                    Triple("门禁待确认", counts.gate, ActionTarget.GATE) to Tone.ACT,
+                    Triple("门禁", counts.gate, ActionTarget.GATE) to Tone.ACT,
                     Triple("待验收", counts.review, ActionTarget.REVIEW) to Tone.ACT,
                     Triple("异常", counts.err, ActionTarget.ERR) to Tone.ERR,
-                    Triple("巡检待确认", counts.sweepPending, ActionTarget.SWEEP) to Tone.ACCENT,
-                    Triple("48h 临期额度", counts.expiring, ActionTarget.EXPIRING) to Tone.WARN,
+                    Triple("巡检", counts.sweepPending, ActionTarget.SWEEP) to Tone.ACCENT,
+                    Triple("48h 临期", counts.expiring, ActionTarget.EXPIRING) to Tone.WARN,
                     Triple("节点离线", counts.nodesOffline, ActionTarget.NODES) to Tone.ERR
                 )
                 for ((spec, tone) in chips) {
@@ -162,15 +162,15 @@ private fun ActionChip(label: String, count: Int, color: Color, solid: Boolean, 
             .background(if (solid) color else color.copy(alpha = .12f))
             .border(1.dp, if (solid) color else color.copy(alpha = .45f), shape)
             .clickable(onClick = onClick)
-            .heightIn(min = 34.dp)
-            .padding(horizontal = 11.dp, vertical = 6.dp),
+            .heightIn(min = 32.dp)
+            .padding(horizontal = 10.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
     ) {
         val fg = if (solid) t.p.bg else color
-        Text(label, color = fg, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false)
-        Text(count.toString(), color = fg, fontSize = 14.sp, fontWeight = FontWeight.Bold, style = MonoStyle, maxLines = 1, softWrap = false)
-        Text("›", color = fg.copy(alpha = .8f), fontSize = 13.sp)
+        Text(label, color = fg, fontSize = 12.5.sp, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false)
+        Text(count.toString(), color = fg, fontSize = 13.5.sp, fontWeight = FontWeight.Bold, style = MonoStyle, maxLines = 1, softWrap = false)
+        Text("›", color = fg.copy(alpha = .7f), fontSize = 12.5.sp)
     }
 }
 

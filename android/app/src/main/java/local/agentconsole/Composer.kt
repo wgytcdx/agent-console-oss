@@ -286,6 +286,117 @@ private fun ToolChip(
     }
 }
 
+/** 把「默认自动优选（当前首推 x/y）」拆成主标题与副标题，避免长文案在列表里折两行。 */
+internal fun splitModelDefaultLabel(label: String): Pair<String, String?> {
+    val m = Regex("^(.*?)\\s*[（(](.+)[）)]\\s*$").find(label.trim()) ?: return label.trim() to null
+    val head = m.groupValues[1].trim()
+    return if (head.isEmpty()) label.trim() to null else head to m.groupValues[2].trim()
+}
+
+/** 按 `provider/model` 前缀分组，组内保持目录原顺序；无前缀的归入空组。 */
+internal fun groupModelOptions(options: List<Pair<String, String>>): List<Pair<String, List<Pair<String, String>>>> {
+    val groups = linkedMapOf<String, MutableList<Pair<String, String>>>()
+    for (opt in options) {
+        val provider = opt.first.substringBefore('/', "")
+        groups.getOrPut(provider) { mutableListOf() } += opt
+    }
+    return groups.map { (k, v) -> k to v.toList() }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ModelPickerDialog(
+    executorLabel: String,
+    defaultLabel: String,
+    options: List<Pair<String, String>>,
+    selected: String,
+    onPick: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val t = tk
+    val p = t.p
+    var query by remember { mutableStateOf("") }
+    val q = query.trim().lowercase()
+    val filtered = remember(options, q) {
+        if (q.isEmpty()) options else options.filter { (v, l) -> v.lowercase().contains(q) || l.lowercase().contains(q) }
+    }
+    val groups = remember(filtered) { groupModelOptions(filtered) }
+    val (defHead, defSub) = remember(defaultLabel) { splitModelDefaultLabel(defaultLabel) }
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(
+            modifier = Modifier.fillMaxWidth(0.92f).heightIn(max = 560.dp)
+                .border(1.dp, p.border, t.shape),
+            color = p.surface2,
+            contentColor = p.text,
+            shape = t.shape
+        ) {
+            Column(Modifier.padding(vertical = 14.dp)) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("选择模型", color = p.text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                        Text("$executorLabel · 共 ${options.size} 个可选", color = p.muted, fontSize = 12.sp)
+                    }
+                    AppButton("关闭", onDismiss, kind = BtnKind.GHOST, small = true)
+                }
+                if (options.size > 6) {
+                    Box(Modifier.padding(horizontal = 16.dp).padding(top = 10.dp)) {
+                        Field(query, { query = it }, "筛选模型", placeholder = "输入 glm / kimi / deepseek …")
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+                    if (q.isEmpty()) {
+                        ModelPickerRow(defHead, defSub, selected.isBlank()) { onPick("") }
+                        HorizontalDivider(color = p.border, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+                    }
+                    for ((provider, items) in groups) {
+                        if (provider.isNotEmpty() && groups.size > 1) {
+                            Text(
+                                provider,
+                                color = p.muted,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 2.dp)
+                            )
+                        }
+                        for ((v, l) in items) {
+                            val prefix = "$provider/"
+                            val head = if (provider.isNotEmpty() && l.startsWith(prefix)) l.removePrefix(prefix) else l
+                            ModelPickerRow(head, null, selected == v) { onPick(v) }
+                        }
+                    }
+                    if (filtered.isEmpty()) {
+                        Text("没有匹配「${query.trim()}」的模型", color = p.muted, fontSize = 13.sp,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 18.dp))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ModelPickerRow(title: String, subtitle: String?, active: Boolean, onClick: () -> Unit) {
+    val p = tk.p
+    Row(
+        Modifier.fillMaxWidth()
+            .clickable(role = Role.RadioButton, onClick = onClick)
+            .background(if (active) p.accent.copy(alpha = .10f) else androidx.compose.ui.graphics.Color.Transparent)
+            .heightIn(min = 44.dp)
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, color = if (active) p.accent else p.text, fontSize = 14.sp,
+                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (subtitle != null) Text(subtitle, color = p.muted, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+        if (active) Text("✓", color = p.accent, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+    }
+}
+
 @Composable
 private fun SubmitTaskPill(label: String, enabled: Boolean, loading: Boolean, onClick: () -> Unit) {
     val t = tk
@@ -298,7 +409,7 @@ private fun SubmitTaskPill(label: String, enabled: Boolean, loading: Boolean, on
             .clip(CircleShape)
             .background(t.primaryBrush)
             .clickable(interaction, LocalIndication.current, enabled = enabled && !loading, role = Role.Button, onClick = onClick)
-            .padding(horizontal = 13.dp),
+            .padding(horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp)
     ) {
@@ -367,6 +478,7 @@ internal fun NewTaskDialog(
 }
 
 /** Agent-style modal composer with persistent draft state across collapse/reopen. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun NewTask(
     enabled: Boolean,
@@ -650,10 +762,10 @@ internal fun NewTask(
             Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(7.dp)
         ) {
-            Row(
+            FlowRow(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 AgentMenu(assignee, true, hasGrok && !isImageTask, { next ->
                     onDraftChange(
@@ -685,30 +797,22 @@ internal fun NewTask(
                             else m.substringAfter('/')
                         }
                     }
-                    Box {
-                        ToolChip(
-                            "🧠 $shortManual ▾",
-                            manualModel.isNotBlank(),
-                            { modelMenuOpen = true },
-                            compact = true
+                    ToolChip(
+                        "🧠 $shortManual ▾",
+                        manualModel.isNotBlank(),
+                        { modelMenuOpen = true },
+                        modifier = Modifier.widthIn(max = 168.dp),
+                        compact = true
+                    )
+                    if (modelMenuOpen) {
+                        ModelPickerDialog(
+                            executorLabel = agentLabel(assignee),
+                            defaultLabel = defaultModelLabel,
+                            options = modelOpts,
+                            selected = manualModel,
+                            onPick = { onDraftChange(draft.copy(manualModel = it)); modelMenuOpen = false },
+                            onDismiss = { modelMenuOpen = false }
                         )
-                        DropdownMenu(
-                            expanded = modelMenuOpen,
-                            onDismissRequest = { modelMenuOpen = false },
-                            containerColor = p.surface2,
-                            shape = tk.shapeSm
-                        ) {
-                            DropdownMenuItem(
-                                text = { Text(defaultModelLabel, color = if (manualModel.isBlank()) p.accent else p.text) },
-                                onClick = { onDraftChange(draft.copy(manualModel = "")); modelMenuOpen = false }
-                            )
-                            for ((mVal, mLbl) in modelOpts) {
-                                DropdownMenuItem(
-                                    text = { Text(mLbl, color = if (manualModel == mVal) p.accent else p.text, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                                    onClick = { onDraftChange(draft.copy(manualModel = mVal)); modelMenuOpen = false }
-                                )
-                            }
-                        }
                     }
                 }
                 if (winAllowed) {
@@ -723,18 +827,17 @@ internal fun NewTask(
                         if (repository.isBlank()) "📁 选择项目 ▾" else "📁 " + repository.trim().substringAfterLast('/') + " ▾",
                         repository.isNotBlank(),
                         { repoOpen = !repoOpen },
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.widthIn(max = 180.dp)
                     )
-                } else {
-                    Spacer(Modifier.weight(1f))
                 }
             }
             Row(
                 Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(
+                    Modifier.weight(1f).horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -767,7 +870,7 @@ internal fun NewTask(
                     )
                 }
                 SubmitTaskPill(
-                    if (willStartNow) "创建并开始 ↑" else "创建任务 ↑",
+                    if (willStartNow) "创建并开始" else "创建任务",
                     canSend,
                     sending && !enabled
                 ) { submitTaskNow() }
