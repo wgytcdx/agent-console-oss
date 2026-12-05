@@ -16,7 +16,8 @@ import {
   DrainReloader,
   landTaskWorktree,
   runTaskReleasePipeline,
-  runWorktreeTestGate
+  runWorktreeTestGate,
+  writeZipWithParentSync
 } from '../src/self-iterate.mjs'
 
 function makeRoot(t) {
@@ -318,8 +319,8 @@ test('全项目验收自动合入编译打包与推送：覆盖 Node dist.zip + 
     '<key>CFBundleVersion</key><string>1</string>',
     '</dict></plist>',
     'EOF',
-    'cp /usr/bin/true "$OUT_APP/Contents/MacOS/DemoMac"',
-    '/usr/bin/codesign --force --sign - "$OUT_APP"'
+    'if [ -x /usr/bin/true ]; then cp /usr/bin/true "$OUT_APP/Contents/MacOS/DemoMac"; else cp /bin/true "$OUT_APP/Contents/MacOS/DemoMac"; fi',
+    'if [ -x /usr/bin/codesign ]; then /usr/bin/codesign --force --sign - "$OUT_APP"; fi'
   ].join('\n'),{mode:0o755})
   execFileSync('/usr/bin/git',['-C',macRepo,'add','.'])
   execFileSync('/usr/bin/git',['-C',macRepo,'commit','-m','init mac app'])
@@ -350,6 +351,11 @@ test('全项目验收自动合入编译打包与推送：覆盖 Node dist.zip + 
   drainReloader.activeReleases.delete('rel-1')
   await sleep(600)
   assert.equal(drainShut,1,'编译推送释放锁后立即平滑重启')
+
+  const pureZip=path.join(root,'pure-node-test.zip')
+  writeZipWithParentSync(path.join(nodeRepo,'dist'),pureZip)
+  assert.ok(fs.statSync(pureZip).size>40,'纯 Node 跨平台 ZIP 兜底生成标准非空 PKZIP 归档')
+  assert.equal(fs.readFileSync(pureZip).subarray(0,4).toString('binary'),'PK\x03\x04')
 })
 
 test('Node Worktree 门禁增强：复用主仓 node_modules 执行构建集成单测、缺失 dist 自动前置构建并归位 repository/outputs 产物',async t=>{

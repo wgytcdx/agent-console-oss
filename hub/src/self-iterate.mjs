@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import {createHash} from 'node:crypto'
+import {deflateRawSync,crc32 as zlibCrc32} from 'node:zlib'
 import {execFile,execFileSync} from 'node:child_process'
 import {promisify} from 'node:util'
 import {fileURLToPath} from 'node:url'
@@ -1148,6 +1149,84 @@ export function patchTaskReleaseSpec(ledger,dispatcher,taskId,releasePatch) {
   return nextRelease
 }
 
+export function writeZipWithParentSync(sourceDir,destZip) {
+  const parentName=path.basename(sourceDir)
+  const files=[]
+  const walk=(dir,relParts)=>{
+    const entries=fs.readdirSync(dir,{withFileTypes:true}).sort((a,b)=>a.name.localeCompare(b.name))
+    for(const entry of entries) {
+      if(entry.name==='.git' || entry.name==='node_modules') continue
+      const full=path.join(dir,entry.name)
+      const nextRel=[...relParts,entry.name]
+      if(entry.isDirectory()) walk(full,nextRel)
+      else if(entry.isFile()) {
+        const st=fs.statSync(full)
+        files.push({full,relName:[parentName,...nextRel].join('/'),mode:st.mode || 0o100644})
+      }
+    }
+  }
+  walk(sourceDir,[])
+  const localChunks=[]
+  const centralChunks=[]
+  let offset=0
+  for(const item of files) {
+    const raw=fs.readFileSync(item.full)
+    const crc=(zlibCrc32(raw)>>>0)
+    const comp=deflateRawSync(raw)
+    const nameBuf=Buffer.from(item.relName,'utf8')
+    const lfh=Buffer.alloc(30)
+    lfh.writeUInt32LE(0x04034b50,0)
+    lfh.writeUInt16LE(20,4)
+    lfh.writeUInt16LE(0x0800,6)
+    lfh.writeUInt16LE(8,8)
+    lfh.writeUInt16LE(0,10)
+    lfh.writeUInt16LE(0x0021,12)
+    lfh.writeUInt32LE(crc,14)
+    lfh.writeUInt32LE(comp.length,18)
+    lfh.writeUInt32LE(raw.length,22)
+    lfh.writeUInt16LE(nameBuf.length,26)
+    lfh.writeUInt16LE(0,28)
+    localChunks.push(lfh,nameBuf,comp)
+
+    const cdh=Buffer.alloc(46)
+    cdh.writeUInt32LE(0x02014b50,0)
+    cdh.writeUInt16LE((3<<8)|20,4)
+    cdh.writeUInt16LE(20,6)
+    cdh.writeUInt16LE(0x0800,8)
+    cdh.writeUInt16LE(8,10)
+    cdh.writeUInt16LE(0,12)
+    cdh.writeUInt16LE(0x0021,14)
+    cdh.writeUInt32LE(crc,16)
+    cdh.writeUInt32LE(comp.length,20)
+    cdh.writeUInt32LE(raw.length,24)
+    cdh.writeUInt16LE(nameBuf.length,28)
+    cdh.writeUInt32LE(((item.mode & 0xffff)<<16)>>>0,38)
+    cdh.writeUInt32LE(offset,42)
+    centralChunks.push(cdh,nameBuf)
+    offset+=lfh.length+nameBuf.length+comp.length
+  }
+  const cdBuf=Buffer.concat(centralChunks)
+  const eocd=Buffer.alloc(22)
+  eocd.writeUInt32LE(0x06054b50,0)
+  eocd.writeUInt16LE(files.length,8)
+  eocd.writeUInt16LE(files.length,10)
+  eocd.writeUInt32LE(cdBuf.length,12)
+  eocd.writeUInt32LE(offset,16)
+  fs.writeFileSync(destZip,Buffer.concat([...localChunks,cdBuf,eocd]))
+}
+
+async function packageDirectoryZip(sourceDir,zipDest,{sequesterRsrc=false,cwd,env,execRunner=defaultExecRunner}={}) {
+  try {fs.rmSync(zipDest,{force:true})} catch {}
+  if(process.platform==='darwin' && fs.existsSync('/usr/bin/ditto')) {
+    const args=sequesterRsrc
+      ? ['-c','-k','--sequesterRsrc','--keepParent',sourceDir,zipDest]
+      : ['-c','-k','--keepParent',sourceDir,zipDest]
+    await execRunner('/usr/bin/ditto',args,{cwd:cwd || path.dirname(sourceDir),env,timeout:60000})
+    return
+  }
+  writeZipWithParentSync(sourceDir,zipDest)
+}
+
 export async function runProjectBuildAndPackage({
   targetDir,
   workspaceDir,
@@ -1219,15 +1298,14 @@ export async function runProjectBuildAndPackage({
     if(process.platform==='darwin' && fs.existsSync('/usr/bin/codesign') && fs.existsSync(builtApp)) {
       await execRunner('/usr/bin/codesign',['--verify','--strict',builtApp],{cwd:targetDir,env,timeout:20000})
     }
-    if(fs.existsSync(builtApp) && fs.existsSync('/usr/bin/ditto')) {
+    if(fs.existsSync(builtApp)) {
       const zipName=`${appName}.app.zip`
       const zipDest=path.join(outputsDir,zipName)
-      try {fs.rmSync(zipDest,{force:true})} catch {}
-      await execRunner('/usr/bin/ditto',['-c','-k','--sequesterRsrc','--keepParent',builtApp,zipDest],{cwd:targetDir,env,timeout:60000})
+      await packageDirectoryZip(builtApp,zipDest,{sequesterRsrc:true,cwd:targetDir,env,execRunner})
       if(fs.existsSync(zipDest)) packaged.push(`outputs/${zipName}`)
 
       const sysApp=`/Applications/${appName}.app`
-      if(allowSystemAppReplace && fs.existsSync(sysApp)) {
+      if(allowSystemAppReplace && fs.existsSync('/usr/bin/ditto') && fs.existsSync(sysApp)) {
         try {
           await execRunner('/usr/bin/osascript',['-e',`tell application "${appName}" to quit`],{cwd:targetDir,env,timeout:5000})
           await new Promise(r=>setTimeout(r,800))
@@ -1268,14 +1346,13 @@ export async function runProjectBuildAndPackage({
     }
     await execRunner(pm,['run',buildScript],{cwd:targetDir,env,timeout:240000})
     const distDir=fs.existsSync(path.join(targetDir,'dist')) ? path.join(targetDir,'dist') : null
-    if(distDir && fs.existsSync('/usr/bin/ditto')) {
+    if(distDir) {
       const distSize=directorySizeBytes(distDir)
       if(distSize>0 && distSize<=120*1024*1024) {
         const slug=path.basename(targetDir).replace(/[^A-Za-z0-9._-]+/g,'-')
         const zipName=`${slug}-dist.zip`
         const zipDest=path.join(outputsDir,zipName)
-        try {fs.rmSync(zipDest,{force:true})} catch {}
-        await execRunner('/usr/bin/ditto',['-c','-k','--keepParent',distDir,zipDest],{cwd:targetDir,env,timeout:60000})
+        await packageDirectoryZip(distDir,zipDest,{sequesterRsrc:false,cwd:targetDir,env,execRunner})
         if(fs.existsSync(zipDest)) packaged.push(`outputs/${zipName}`)
       }
     }
