@@ -1,5 +1,6 @@
 {
   "name": "agent-console-hub",
+  "description": "面向多智能体协同研发、实时额度统筹与多模态交付品控的零外部依赖中枢",
   "private": true,
   "license": "MIT",
   "type": "module",

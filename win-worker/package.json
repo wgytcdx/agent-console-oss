@@ -4,7 +4,7 @@
   "license": "MIT",
   "private": true,
   "type": "module",
-  "description": "Windows resident execution node worker for agent-console",
+  "description": "Agent Console 零外部依赖 Windows 常驻执行与构建节点",
   "scripts": {
     "start": "node src/index.mjs",
     "supervise": "node src/supervisor.mjs",

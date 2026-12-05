@@ -1,14 +1,18 @@
 # Agent Console · 智能体指挥台
 
 [![Version](https://img.shields.io/badge/version-v0.12.7-10b981)](./android/app/build.gradle.kts)
+[![License](https://img.shields.io/badge/license-MIT-blue)](./LICENSE)
 [![Runtime](https://img.shields.io/badge/Hub-Node.js%2022%20%2B%20SQLite%20WAL-2563eb)](./hub)
 [![Android](https://img.shields.io/badge/Android-Jetpack%20Compose%20(minSdk%2026)-3ddc84)](./android)
 [![Zero Deps](https://img.shields.io/badge/dependencies-0%20npm%20packages-f59e0b)](./hub/src)
 [![Tests](https://img.shields.io/badge/tests-Node%2022%20CI-10b981)](./.github/workflows/ci.yml)
+[![LINUX DO](https://img.shields.io/badge/Community-LINUX%20DO-ffb000)](https://linux.do)
+
+**简体中文** | [English](./README.en.md)
 
 面向多模型协同研发、实时额度统筹与多模态交付品控的**零外部依赖轻量中枢与双端（Web + Android）指挥工作台**。
 
-[实机演示图集](docs/product-showcase.md) · [完全体六件套](#-完全体推荐形态六位一体发挥十倍协同威力) · [核心特性](#-核心特性) · [典型使用场景](#-典型使用场景) · [系统架构](#-系统架构) · [快速开始](#-快速开始) · [目录与文档](#-目录结构与文档索引) · [Changelog](#changelog)
+[实机演示图集](docs/product-showcase.md) · [完全体六件套](#-完全体推荐形态六位一体发挥十倍协同威力) · [核心特性](#-核心特性) · [典型使用场景](#-典型使用场景) · [系统架构](#-系统架构) · [快速开始](#-开箱即用快速开始human--agent-friendly) · [目录与文档](#-目录结构与文档索引) · [社区与致谢](#-社区与致谢) · [Changelog](#changelog)
 
 ---
 
@@ -215,6 +219,7 @@ agent-console/
 
 | 专题文档 | 说明 |
 | :--- | :--- |
+| [English Documentation (`README.en.md`)](README.en.md) | Full English README covering architecture, quick start, MCP onboarding, and features |
 | [全功能实机演示与产品宣传手册](docs/product-showcase.md) | **直观速览**：10 幕 `@2x` 真实运行高清截图，完整覆盖双盲二审、Git Diff、视觉品控灯箱、多档额度、RSI 巡检、双端农场与插件中心 |
 | [开箱接入指南与智能体提示词库](docs/agent-onboarding.md) | **推荐首读**：必要环境 vs 选配组件清单、3 步快速接入及 **6 段即粘即用智能体接入提示词** |
 | [可插拔与组件化架构手册](docs/pluggable-architecture.md) | Agent、个人智能体、飞书/Webhook、额度网关、配额账号与外部资产全模块插拔配置参考 |
@@ -227,6 +232,13 @@ agent-console/
 | [开源发布核对](docs/open-source-release.md) | 公开历史审计、凭据轮换、第三方许可与发布前门禁 |
 | [Android 真机验收清单](docs/android-real-device-acceptance.md) | USB、Tailscale、HTTPS 配对、OTA 与断网恢复验收 |
 | [远端异构文件与回执协议](docs/alice-protocol.md) | 本地收发件箱、远程 GPU `exec_*` 协议与幂等版本控制 |
+
+---
+
+## 🤝 社区与致谢
+
+- **完整开源协议**：本项目基于 [MIT License](./LICENSE) 完整开源（包含 `hub` 核心中枢、Web 工作台、`win-worker` 节点与 `android` 原生客户端全部源码），无未开源模块。
+- **社区认可与致谢**：本项目认可并支持 [LINUX DO](https://linux.do) 社区的开源分享精神，感谢社区与各位佬友提供的技术交流与反馈平台。
 
 ---
 
