@@ -43,21 +43,21 @@ const ICON_PATHS={plug:'<path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"
   mute:'<path d="M11 5 6 9H2v6h4l5 4z"/><path d="m22 9-6 6M16 9l6 6"/>',
   clipboard:'<rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/>',
   party:'<path d="M20 6 9 17l-5-5"/>'}
-const EMOJI_ICON={'📦':'package','⚡':'zap','⬇':'download','🤖':'bot','⚠':'alert','🔒':'lock','🚀':'send','🎨':'image','✅':'check','⟳':'refresh','🖼':'image','🔁':'repeat','🔄':'refresh','✨':'spark','🔔':'bell','🔍':'search','📁':'folder','🎬':'film','🌿':'branch','🧭':'plug','🧩':'puzzle','📝':'filetext','📄':'file','⭐':'star','⚑':'flag','⏳':'clock','🌐':'globe','❌':'x','🍎':'monitor','🖥':'monitor','💻':'code','📱':'phone','🐧':'terminal','🌏':'globe','🌍':'globe','👤':'user','🏔':'mountain','🏮':'camera','🛍':'bag','✍':'pen','✏':'pen','✎':'pen','🎲':'shuffle','🎉':'check','⚖':'scale','🧾':'filetext','🔊':'volume','🔇':'mute','📋':'clipboard'}
-const LEADING_EMOJI=/^(📦|⚡|⬇|🤖|⚠|🔒|🚀|🎨|✅|⟳|🖼|🔁|🔄|✨|🔔|🔍|📁|🎬|🌿|🧭|🧩|📝|📄|⭐|⚑|⏳|🌐|❌|🍎|🖥|💻|📱|🐧|🌏|🌍|👤|🏔|🏮|🛍|✍|✏|✎|🎲|🎉|⚖|🧾|🔊|🔇|📋)\uFE0F?\s*/u
+const ICON_TOKEN=/^:([a-z]+):[ \t]*/
+const LEADING_EMOJI=ICON_TOKEN
 const icon=name=>{
   const svg=document.createElementNS('http://www.w3.org/2000/svg','svg')
   svg.setAttribute('viewBox','0 0 24 24'); svg.setAttribute('class','ic'); svg.setAttribute('aria-hidden','true')
   svg.innerHTML=ICON_PATHS[name] || ''
   return svg
 }
-const stripLeadingEmoji=text=>typeof text==='string' ? text.replace(LEADING_EMOJI,'') : text
+const stripLeadingEmoji=text=>typeof text==='string' ? text.replace(ICON_TOKEN,'').replace(/^[\p{Extended_Pictographic}\u2600-\u26FF\u2700-\u27BF]\uFE0F?[ \t]*/u,'') : text
 const setIconText=(el,text)=>{
-  const m=LEADING_EMOJI.exec(text)
-  if(!m) {el.textContent=text; return el}
+  const m=ICON_TOKEN.exec(text)
+  if(!m || !ICON_PATHS[m[1]]) {el.textContent=text; return el}
   if(el.tagName==='OPTION') {el.textContent=text.slice(m[0].length); return el}
   const rest=text.slice(m[0].length)
-  el.replaceChildren(icon(EMOJI_ICON[m[1]]),...(rest ? [document.createTextNode(' '+rest)] : []))
+  el.replaceChildren(icon(m[1]),...(rest ? [document.createTextNode(' '+rest)] : []))
   return el
 }
 const make=(tagName,value,cls)=>{
@@ -344,10 +344,10 @@ function renderReleaseErrorBox(rawError) {
 
   const head=make('div',null,'release-err-head')
   const titleTxt=isTestGate
-    ? '❌ 落仓前单测门禁未通过（已阻断合入主分支）'
+    ? ':x: 落仓前单测门禁未通过（已阻断合入主分支）'
     : isConflict
-      ? '❌ 合入主分支存在代码冲突（已自动回滚工作区）'
-      : '❌ 自动合入或编译打包失败'
+      ? ':x: 合入主分支存在代码冲突（已自动回滚工作区）'
+      : ':x: 自动合入或编译打包失败'
   head.append(make('span',titleTxt))
   if(totalN || failN) {
     head.append(tag(`共 ${totalN || '?'} 项 · 通过 ${passN || '0'} · 失败 ${failN || '1'}`,'err'))
@@ -1390,7 +1390,7 @@ function compressLogText(logText) {
       const sm=core.match(codexStartRe)
       if(sm) {
         const agName=agentLabel(sm[1].toLowerCase())
-        core=`🚀 启动 ${agName} 受控执行会话（#${sm[2].slice(0,8)}${sm[3] ? ' · 模型 '+sm[3] : ''}）`
+        core=`:send: 启动 ${agName} 受控执行会话（#${sm[2].slice(0,8)}${sm[3] ? ' · 模型 '+sm[3] : ''}）`
       }
       const rm=core.match(codexReqRe)
       const dm=core.match(dshReqRe)
@@ -1450,7 +1450,7 @@ function compressLogText(logText) {
       const roundLabel=ent.codexLimit ? `${ent.codexEndRound}/${ent.codexLimit}` : `第 ${ent.codexEndRound}`
       const mdlSuffix=ent.codexModel ? ` (${ent.codexModel})` : ''
       displayCore=ent.codexCount>1
-        ? `⚡ ${ag} 多轮推理与沙箱工具调用中 · ${roundLabel} 轮${mdlSuffix}（前序第 ${ent.codexStartRound}~${ent.codexEndRound-1} 轮连续请求已自动折叠）`
+        ? `:zap: ${ag} 多轮推理与沙箱工具调用中 · ${roundLabel} 轮${mdlSuffix}（前序第 ${ent.codexStartRound}~${ent.codexEndRound-1} 轮连续请求已自动折叠）`
         : `[${ent.codexLimit ? `第 ${ent.codexEndRound}/${ent.codexLimit} 轮` : `第 ${ent.codexEndRound} 轮`}] 提交 ${ag} 模型推理请求${mdlSuffix}`
     }
     const repeatSuffix=ent.repeat>0 ? `  （连续重复 ${ent.repeat+1} 次）` : ''
@@ -1823,7 +1823,7 @@ function populateComposerModelSelect(assignee,{preserveValue=false,targetValue=n
     }
   }
   if(spec?.allow_custom) {
-    const customOpt=make('option','✎ 自定义渠道/模型 (provider/model)…')
+    const customOpt=make('option',':pen: 自定义渠道/模型 (provider/model)…')
     customOpt.value='__custom__'
     children.push(customOpt)
   }
@@ -1863,7 +1863,8 @@ function hasComposerDraftContent() {
 function syncQuickCreateDraftBadge() {
   const quick=get('quick-create')
   if(!quick) return
-  quick.textContent=hasComposerDraftContent() ? '＋ 新建任务 (草稿)' : '＋ 新建任务'
+  if(hasComposerDraftContent()) quick.replaceChildren(document.createTextNode('＋ 新建任务'),make('span',' (草稿)','lbl-m'))
+  else quick.textContent='＋ 新建任务'
 }
 
 let composerDraftTimer=null
@@ -2130,33 +2131,33 @@ const isGenerativeMediaTask=t=>Boolean(
 )
 
 const CLIENT_COMPOUND_PKG_EXTS=[
-  ['.app.zip',{kind:'mac',badge:'macOS 应用包 (.app.zip)',icon:'🍎',install:true}],
-  ['.app.tar.gz',{kind:'mac',badge:'macOS 应用包 (.app.tar.gz)',icon:'🍎',install:true}],
-  ['.tar.gz',{kind:'archive',badge:'压缩资源包 (.tar.gz)',icon:'📦',install:false}],
-  ['.tar.bz2',{kind:'archive',badge:'压缩资源包 (.tar.bz2)',icon:'📦',install:false}],
-  ['.tar.xz',{kind:'archive',badge:'压缩资源包 (.tar.xz)',icon:'📦',install:false}]
+  ['.app.zip',{kind:'mac',badge:'macOS 应用包 (.app.zip)',icon:':monitor:',install:true}],
+  ['.app.tar.gz',{kind:'mac',badge:'macOS 应用包 (.app.tar.gz)',icon:':monitor:',install:true}],
+  ['.tar.gz',{kind:'archive',badge:'压缩资源包 (.tar.gz)',icon:':package:',install:false}],
+  ['.tar.bz2',{kind:'archive',badge:'压缩资源包 (.tar.bz2)',icon:':package:',install:false}],
+  ['.tar.xz',{kind:'archive',badge:'压缩资源包 (.tar.xz)',icon:':package:',install:false}]
 ]
 const CLIENT_SINGLE_PKG_EXTS={
-  '.apk':{kind:'apk',badge:'Android 安装包 (.apk)',icon:'🤖',install:true},
-  '.aab':{kind:'apk',badge:'Android Bundle (.aab)',icon:'🤖',install:false},
-  '.xapk':{kind:'apk',badge:'Android 扩展包 (.xapk)',icon:'🤖',install:true},
-  '.dmg':{kind:'mac',badge:'macOS 安装映像 (.dmg)',icon:'🍎',install:true},
-  '.pkg':{kind:'mac',badge:'macOS 安装包 (.pkg)',icon:'🍎',install:true},
-  '.mpkg':{kind:'mac',badge:'macOS 安装包 (.mpkg)',icon:'🍎',install:true},
-  '.ipa':{kind:'mobile',badge:'iOS 安装包 (.ipa)',icon:'📱',install:true},
-  '.exe':{kind:'desktop',badge:'Windows 安装包 (.exe)',icon:'🖥',install:true},
-  '.msi':{kind:'desktop',badge:'Windows 安装器 (.msi)',icon:'🖥',install:true},
-  '.deb':{kind:'desktop',badge:'Linux 安装包 (.deb)',icon:'🐧',install:true},
-  '.rpm':{kind:'desktop',badge:'Linux 安装包 (.rpm)',icon:'🐧',install:true},
-  '.appimage':{kind:'desktop',badge:'Linux 应用包 (.AppImage)',icon:'🐧',install:true},
-  '.zip':{kind:'archive',badge:'压缩资源包 (.zip)',icon:'📦',install:false},
-  '.tgz':{kind:'archive',badge:'压缩资源包 (.tgz)',icon:'📦',install:false},
-  '.7z':{kind:'archive',badge:'压缩资源包 (.7z)',icon:'📦',install:false},
-  '.rar':{kind:'archive',badge:'压缩资源包 (.rar)',icon:'📦',install:false},
-  '.jar':{kind:'archive',badge:'Java 构建包 (.jar)',icon:'📦',install:false},
-  '.war':{kind:'archive',badge:'Web 归档包 (.war)',icon:'📦',install:false},
-  '.whl':{kind:'archive',badge:'Python 构建包 (.whl)',icon:'📦',install:false},
-  '.vsix':{kind:'archive',badge:'扩展安装包 (.vsix)',icon:'🧩',install:true}
+  '.apk':{kind:'apk',badge:'Android 安装包 (.apk)',icon:':bot:',install:true},
+  '.aab':{kind:'apk',badge:'Android Bundle (.aab)',icon:':bot:',install:false},
+  '.xapk':{kind:'apk',badge:'Android 扩展包 (.xapk)',icon:':bot:',install:true},
+  '.dmg':{kind:'mac',badge:'macOS 安装映像 (.dmg)',icon:':monitor:',install:true},
+  '.pkg':{kind:'mac',badge:'macOS 安装包 (.pkg)',icon:':monitor:',install:true},
+  '.mpkg':{kind:'mac',badge:'macOS 安装包 (.mpkg)',icon:':monitor:',install:true},
+  '.ipa':{kind:'mobile',badge:'iOS 安装包 (.ipa)',icon:':phone:',install:true},
+  '.exe':{kind:'desktop',badge:'Windows 安装包 (.exe)',icon:':monitor:',install:true},
+  '.msi':{kind:'desktop',badge:'Windows 安装器 (.msi)',icon:':monitor:',install:true},
+  '.deb':{kind:'desktop',badge:'Linux 安装包 (.deb)',icon:':terminal:',install:true},
+  '.rpm':{kind:'desktop',badge:'Linux 安装包 (.rpm)',icon:':terminal:',install:true},
+  '.appimage':{kind:'desktop',badge:'Linux 应用包 (.AppImage)',icon:':terminal:',install:true},
+  '.zip':{kind:'archive',badge:'压缩资源包 (.zip)',icon:':package:',install:false},
+  '.tgz':{kind:'archive',badge:'压缩资源包 (.tgz)',icon:':package:',install:false},
+  '.7z':{kind:'archive',badge:'压缩资源包 (.7z)',icon:':package:',install:false},
+  '.rar':{kind:'archive',badge:'压缩资源包 (.rar)',icon:':package:',install:false},
+  '.jar':{kind:'archive',badge:'Java 构建包 (.jar)',icon:':package:',install:false},
+  '.war':{kind:'archive',badge:'Web 归档包 (.war)',icon:':package:',install:false},
+  '.whl':{kind:'archive',badge:'Python 构建包 (.whl)',icon:':package:',install:false},
+  '.vsix':{kind:'archive',badge:'扩展安装包 (.vsix)',icon:':puzzle:',install:true}
 }
 function classifyPackageClient(name) {
   const s=String(name || '').trim().toLowerCase()
@@ -2291,7 +2292,7 @@ function buildExpiringPresets(info={}) {
         presets:[
           {
             id:'alice-browser-video',
-            chip:'🎬 动态视频（推荐）',
+            chip:':film: 动态视频（推荐）',
             title:`[远端浏览器生视频] ${portalName} · 电影级自然光影动态短片`,
             desc:`请指派远端协同通道在浏览器中打开 ${portalName}，生成一段 5~8 秒高清电影感动态视频：清晨海岸礁石薄雾，镜头缓慢向前推进，金色晨光穿透海雾洒在浪花表面，真实体积光与细腻水花质感，完成后回传视频产物。`,
             variants:[
@@ -2320,7 +2321,7 @@ function buildExpiringPresets(info={}) {
           },
           {
             id:'alice-browser-image',
-            chip:'🎨 高清组图',
+            chip:':image: 高清组图',
             title:`[远端浏览器生图] ${portalName} · 自然光影人文与风景视觉组图`,
             desc:`请指派远端协同通道在浏览器中打开 ${portalName}，生成 4 张构图考究、光影通透的高清视觉摄影组图（涵盖街头人文纪实、山川光影与极简建筑几何），完成后回传至 outputs/ 供选片归档。`,
             variants:[
@@ -2355,7 +2356,7 @@ function buildExpiringPresets(info={}) {
         presets:[
           {
             id:'img-mt-zh',
-            chip:'🌐 海报英译中（推荐）',
+            chip:':globe: 海报英译中（推荐）',
             title:`[图片翻译] ${cleanModel} · 商业视觉海报英译中`,
             desc:`请调用「${cleanModel}」将输入原图中的英文视觉文案精准翻译为简体中文，保持原图版式构图、字体风格与背景光影一致（若未手动上传参考图，系统将自动生成英文商业海报样张完成翻译）。`,
             variants:[
@@ -2386,7 +2387,7 @@ function buildExpiringPresets(info={}) {
           },
           {
             id:'img-mt-multi',
-            chip:'🌏 多语种出海图翻',
+            chip:':globe: 多语种出海图翻',
             title:`[图片翻译] ${cleanModel} · 电商主图英日双语本地化`,
             desc:`请调用「${cleanModel}」将输入原图中的文案分别翻译为英文 (English) 与日文 (Japanese) 共 2 张本地化视觉成图，保持原版画面排版与光影细节。`,
             variants:[
@@ -2425,7 +2426,7 @@ function buildExpiringPresets(info={}) {
       presets:[
         {
           id:'img-portrait',
-          chip:'👤 人物写真（推荐）',
+          chip:':user: 人物写真（推荐）',
           title:`[人物写真] ${cleanModel} · 自然光多场景生活肖像组图`,
           desc:`请使用「${cleanModel}」生成 4 张不同场景与穿搭风格的青年人物生活写真：涵盖清晨阳光咖啡馆木桌阅读、午后梧桐树影胶片街拍、海边日落微风白衬衫半身像与极简暖调室内肖像；要求五官自然端正、手部关节结构准确、光影柔和真实。`,
           variants:[
@@ -2461,7 +2462,7 @@ function buildExpiringPresets(info={}) {
         },
         {
           id:'img-landscape',
-          chip:'🏔️ 自然景观',
+          chip:':mountain: 自然景观',
           title:`[自然景观] ${cleanModel} · 日照金山与冰川湖泊风光组图`,
           desc:`请使用「${cleanModel}」生成 4 张壮丽自然风光摄影图：清晨第一缕金光映照雪山主峰（日照金山），山脚清澈冰川湖完整倒映雪峰与冷暖交织的朝霞，前景碎石与薄冰纹理清晰，超广角通透景深。`,
           variants:[
@@ -2497,7 +2498,7 @@ function buildExpiringPresets(info={}) {
         },
         {
           id:'img-humanities',
-          chip:'🏮 人文纪实',
+          chip:':camera: 人文纪实',
           title:`[人文纪实] ${cleanModel} · 江南烟雨青石老街与传统手艺人`,
           desc:`请使用「${cleanModel}」生成 4 张富有故事感的人文纪实摄影：清晨微雨中的江南青石板老巷，暖黄色木门工坊内老手艺人专注制作竹编油纸伞，门外屋檐雨滴滑落，自然环境光与真实生活烟火气息。`,
           variants:[
@@ -2533,7 +2534,7 @@ function buildExpiringPresets(info={}) {
         },
         {
           id:'img-geography',
-          chip:'🌍 地理风貌',
+          chip:':globe: 地理风貌',
           title:`[地理风貌] ${cleanModel} · 七彩丹霞层理地貌航拍视觉`,
           desc:`请使用「${cleanModel}」生成 4 张国家地理风格地貌航拍图：低角度斜阳勾勒出连绵起伏的彩色丹霞岩层纹理，赤红、橙黄与灰白沉积岩脉络分明，展现宏大地球地质演化肌理。`,
           variants:[
@@ -2569,7 +2570,7 @@ function buildExpiringPresets(info={}) {
         },
         {
           id:'img-product',
-          chip:'🛍️ 商业静物',
+          chip:':bag: 商业静物',
           title:`[商业静物] ${cleanModel} · 极简胡桃木桌面器皿与自然光影`,
           desc:`请使用「${cleanModel}」生成 4 张商业静物摄影组图：温润胡桃木桌面上摆放磨砂玻璃香氛瓶、手工粗陶花器与尤加利叶，百叶窗斜射午后暖阳形成柔和投影，通透玻璃折射与细腻材质表现。`,
           variants:[
@@ -2615,7 +2616,7 @@ function buildExpiringPresets(info={}) {
     presets:[
       {
         id:'txt-code',
-        chip:'💻 代码型 · 边界巡检与单测补强（推荐）',
+        chip:':code: 代码型 · 边界巡检与单测补强（推荐）',
         title:`[临期快消·代码] ${projName} 异常边界巡检与自动化测试补强`,
         desc:`请使用「${cleanModel}」针对 ${projName} 近期改动的核心模块进行一次系统性代码巡检：\n1. 排查潜在的空值边界、异步错误处理遗漏与状态竞争问题；\n2. 补充覆盖关键边界路径的自动化单元测试并运行通过；\n3. 在 REPLY.md 中简要汇总修复点与测试验证结果。`,
         criteria:'所有新增与既有单元测试全部运行通过，改动干净最小化，附清晰验证报告。',
@@ -2629,7 +2630,7 @@ function buildExpiringPresets(info={}) {
       },
       {
         id:'txt-creative',
-        chip:'✍️ 文字创作型 · 产品演进方案与深度长文',
+        chip:':pen: 文字创作型 · 产品演进方案与深度长文',
         title:`[临期快消·创作] 多模态智能体指挥台下阶段产品演进与实战白皮书`,
         desc:`请使用「${cleanModel}」结合「多 Agent 协同派单 + 单模型精准生图 + 临期资产智能快消」场景，撰写一份结构严谨、可直接对外分享或指导研发的深度产品架构与使用指南长文（Markdown 格式，含场景痛点、核心架构说明与最佳实践清单）。`,
         criteria:'结构清晰、论据详实、排版美观，输出完整 Markdown 成稿至 REPLY.md。',
@@ -2643,7 +2644,7 @@ function buildExpiringPresets(info={}) {
       },
       {
         id:'txt-review',
-        chip:'🔍 评审型 · 架构安全与性能瓶颈深度评审',
+        chip:':search: 评审型 · 架构安全与性能瓶颈深度评审',
         title:`[临期快消·评审] ${projName} 安全性、并发性能与可维护性专项评审`,
         desc:`请使用「${cleanModel}」对 ${projName} 进行一次只读深度代码与架构评审（无需大幅改写业务功能，聚焦发现高价值隐患）：\n1. 鉴权边界、文件读写路径安全与敏感凭据脱敏完备性；\n2. 高频轮询/WebSocket 推送/数据库查询的性能瓶颈；\n3. 给出按优先级（P0/P1/P2）排序的具体定位（文件名+行号）与改进建议报告。`,
         criteria:'输出包含精确代码位置、风险等级与可执行修复方案的结构化评审报告。',
@@ -2672,7 +2673,7 @@ function syncComposerImageDrawer(forceOpen=null) {
   if(arenaBar) arenaBar.hidden=!show
   if(toggleBtn) {
     toggleBtn.classList.toggle('active-toggle',show)
-    setIconText(toggleBtn,show ? '🎨 收起生图/视频选项 ▴' : '🎨 生图/视频与参考图 ▾')
+    setIconText(toggleBtn,show ? ':image: 收起生图/视频选项 ▴' : ':image: 生图/视频与参考图 ▾')
   }
 }
 
@@ -2785,7 +2786,7 @@ function openExpiringTaskCreatorNow(info={}) {
     const head=make('div',null,'expiring-preset-head')
     const left=make('div',null,'tags')
     left.append(
-      tag(`⚡ ${spec.typeLabel}`,'warn',{pulse:true}),
+      tag(`:zap: ${spec.typeLabel}`,'warn',{pulse:true}),
       make('strong',info.name || info.provider || '临期资产'),
       ...(info.expiresAt ? [make('span',`到期 ${localTime(info.expiresAt)}`,'meta mono')] : [])
     )
@@ -2824,7 +2825,7 @@ function openExpiringTaskCreatorNow(info={}) {
     }
     const curPreset=spec.presets.find(x=>x.id===activeId) || spec.presets[0]
     if(curPreset && Array.isArray(curPreset.variants) && curPreset.variants.length>1) {
-      const refreshBtn=make('button','🔄 换个提示词','chip refresh-chip')
+      const refreshBtn=make('button',':refresh: 换个提示词','chip refresh-chip')
       refreshBtn.type='button'
       refreshBtn.id='exp-refresh-prompt'
       refreshBtn.title='在当前所选类别下随机切换一套新的场景与构图提示词'
@@ -2841,7 +2842,7 @@ function openExpiringTaskCreatorNow(info={}) {
           desc:picked.desc || curPreset.desc,
           imageCount:picked.imageCount ?? curPreset.imageCount
         })
-        setIconText(get('c-hint'),`🎲 已随机刷新「${stripLeadingEmoji(curPreset.chip)}」提示词（方案 ${nextIdx+1}/${pool.length}），可直接执行或继续点击换一换`)
+        setIconText(get('c-hint'),`:shuffle: 已随机刷新「${stripLeadingEmoji(curPreset.chip)}」提示词（方案 ${nextIdx+1}/${pool.length}），可直接执行或继续点击换一换`)
         saveComposerDraft()
       })
       chipRow.append(refreshBtn)
@@ -3489,12 +3490,12 @@ function handleRealtimeReleaseEvent(data) {
   if(matched?.managed_job) return
   const shortTitle=String(matched?.title || `#${String(taskId).slice(0,6)}`).slice(0,38)
   const specMap=evName==='自动发布完成'
-    ? {state:'succeeded',title:'🎉 自动合入与编译发布完成',tone:'ok'}
+    ? {state:'succeeded',title:':check: 自动合入与编译发布完成',tone:'ok'}
     : evName==='自动发布部分完成'
-      ? {state:'partial',title:'⚠️ 本地合入构建完成（远端待同步）',tone:'warn'}
+      ? {state:'partial',title:':alert: 本地合入构建完成（远端待同步）',tone:'warn'}
       : evName==='落仓待处理'
-        ? {state:'failed',title:'❌ 后台落仓门禁未通过',tone:'err'}
-        : {state:'failed',title:'❌ 后台自动编译发布失败',tone:'err'}
+        ? {state:'failed',title:':x: 后台落仓门禁未通过',tone:'err'}
+        : {state:'failed',title:':x: 后台自动编译发布失败',tone:'err'}
   const prevNotif=recentWsReleaseNotifs.get(taskId)
   if(prevNotif && prevNotif.state===specMap.state && Date.now()-prevNotif.at<4000) return
   recentWsReleaseNotifs.set(taskId,{state:specMap.state,at:Date.now()})
@@ -3555,35 +3556,35 @@ function evaluateTaskMilestoneNotifications(tasks=[]) {
     const shortTitle=String(t.title || `#${t.id.slice(0,6)}`).slice(0,38)
     if(!prev) {
       if(cur.waiting==='待门禁确认') {
-        triggered.push({taskId:t.id,title:'🔒 待确认放开沙箱门禁',body:`${agentLabel(t.assignee)} 申请放开门禁「${shortTitle}」`,tone:'warn'})
+        triggered.push({taskId:t.id,title:':lock: 待确认放开沙箱门禁',body:`${agentLabel(t.assignee)} 申请放开门禁「${shortTitle}」`,tone:'warn'})
       } else if(cur.status==='执行中') {
-        triggered.push({taskId:t.id,title:'🚀 新任务开始执行',body:`${agentLabel(t.assignee)} · ${shortTitle}`,tone:'info'})
+        triggered.push({taskId:t.id,title:':send: 新任务开始执行',body:`${agentLabel(t.assignee)} · ${shortTitle}`,tone:'info'})
       } else if(cur.status==='待验收') {
-        triggered.push({taskId:t.id,title:'🔔 任务待验收',body:`${agentLabel(t.assignee)} 已完成「${shortTitle}」`,tone:'warn'})
+        triggered.push({taskId:t.id,title:':bell: 任务待验收',body:`${agentLabel(t.assignee)} 已完成「${shortTitle}」`,tone:'warn'})
       }
       continue
     }
     if(cur.waiting==='待门禁确认' && prev.waiting!=='待门禁确认') {
       const qText=summarizeCardBlocker(t.spec?.pending_question?.question || t.blocker_detail,'待门禁确认')
-      triggered.push({taskId:t.id,title:'🔒 待确认放开沙箱门禁',body:`${agentLabel(t.assignee)} 提问「${shortTitle}」${qText ? '：'+qText : ''}`,tone:'warn'})
+      triggered.push({taskId:t.id,title:':lock: 待确认放开沙箱门禁',body:`${agentLabel(t.assignee)} 提问「${shortTitle}」${qText ? '：'+qText : ''}`,tone:'warn'})
     } else if(cur.waiting==='执行中断' && prev.waiting!=='执行中断') {
       const reason=summarizeCardBlocker(t.blocker_detail,'执行中断')
-      triggered.push({taskId:t.id,title:'⚠️ 任务执行中断',body:`「${shortTitle}」${reason ? '：'+reason : ''}`,tone:'err'})
+      triggered.push({taskId:t.id,title:':alert: 任务执行中断',body:`「${shortTitle}」${reason ? '：'+reason : ''}`,tone:'err'})
     } else if(cur.waiting==='阻塞待裁决' && prev.waiting!=='阻塞待裁决') {
-      triggered.push({taskId:t.id,title:'⚖️ 审查待人工裁决',body:`「${shortTitle}」存在审查阻断项，请确认`,tone:'err'})
+      triggered.push({taskId:t.id,title:':scale: 审查待人工裁决',body:`「${shortTitle}」存在审查阻断项，请确认`,tone:'err'})
     } else if(cur.waiting==='待对账' && prev.waiting!=='待对账') {
-      triggered.push({taskId:t.id,title:'🧾 任务进入待对账',body:`「${shortTitle}」等待远端用量核对`,tone:'warn'})
+      triggered.push({taskId:t.id,title:':filetext: 任务进入待对账',body:`「${shortTitle}」等待远端用量核对`,tone:'warn'})
     } else if(cur.status!==prev.status) {
       if(cur.status==='待验收') {
-        triggered.push({taskId:t.id,title:'🔔 任务已完成 · 待验收',body:`${agentLabel(t.assignee)} 已交付「${shortTitle}」`,tone:'warn'})
+        triggered.push({taskId:t.id,title:':bell: 任务已完成 · 待验收',body:`${agentLabel(t.assignee)} 已交付「${shortTitle}」`,tone:'warn'})
       } else if(cur.status==='已通过') {
         if(cur.relState!=='running') {
-          triggered.push({taskId:t.id,title:'✅ 任务已验收通过',body:`「${shortTitle}」已完成验收闭环`,tone:'ok'})
+          triggered.push({taskId:t.id,title:':check: 任务已验收通过',body:`「${shortTitle}」已完成验收闭环`,tone:'ok'})
         }
       } else if(cur.status==='已打回') {
         triggered.push({taskId:t.id,title:'↩ 任务已打回重做',body:`「${shortTitle}」已退回待修改`,tone:'err'})
       } else if(cur.status==='执行中') {
-        triggered.push({taskId:t.id,title:'🚀 任务开始执行',body:`${agentLabel(t.assignee)} 正在执行「${shortTitle}」`,tone:'info'})
+        triggered.push({taskId:t.id,title:':send: 任务开始执行',body:`${agentLabel(t.assignee)} 正在执行「${shortTitle}」`,tone:'info'})
       }
     }
     const relFinished=cur.relState && cur.relState!=='running' && (
@@ -3597,11 +3598,11 @@ function evaluateTaskMilestoneNotifications(tasks=[]) {
         const relObj=t.spec?.release || {}
         const body=summarizeReleaseOutcomeBody(shortTitle,relObj)
         if(cur.relState==='succeeded') {
-          triggered.push({taskId:t.id,title:'🎉 自动合入与编译发布完成',body,tone:'ok'})
+          triggered.push({taskId:t.id,title:':check: 自动合入与编译发布完成',body,tone:'ok'})
         } else if(cur.relState==='partial') {
-          triggered.push({taskId:t.id,title:'⚠️ 本地合入构建完成（远端待同步）',body,tone:'warn'})
+          triggered.push({taskId:t.id,title:':alert: 本地合入构建完成（远端待同步）',body,tone:'warn'})
         } else if(cur.relState==='failed') {
-          const failTitle=relObj.stage==='test' || relObj.stage==='merge' ? '❌ 后台落仓门禁未通过' : '❌ 后台自动编译发布失败'
+          const failTitle=relObj.stage==='test' || relObj.stage==='merge' ? ':x: 后台落仓门禁未通过' : ':x: 后台自动编译发布失败'
           triggered.push({taskId:t.id,title:failTitle,body,tone:'err'})
         }
       }
@@ -4646,7 +4647,7 @@ function makePresetSelector(presets,customPlaceholder='补充或自定义填写�
   // Preset direction is derived from its label: "✕ …" presets are reject/打回 reasons, everything else is approve-type
   const dirMap=new Map(presets.map(([val,lbl])=>[val,/^\s*✕/.test(lbl)?'reject':'approve']))
   presets.forEach(([val,lbl])=>{const o=make('option',lbl);o.value=val;sel.append(o)})
-  const customOpt=make('option','✏️ 自定义填写…'); customOpt.value='__custom__'
+  const customOpt=make('option',':pen: 自定义填写…'); customOpt.value='__custom__'
   sel.append(customOpt)
   if(presets[defaultIndex]) sel.value=presets[defaultIndex][0]
   const customIn=make('input',null,'field sm custom-in')
@@ -4867,7 +4868,7 @@ function renderMountedCollabDag(rootTask,rootCollab,focusedId,canExec) {
         }
         gAct.append(b)
       } else if(guide.action_key==='merge') {
-        const b=make('button','⚡ 一键汇总两路方案','btn primary sm'); b.type='button'
+        const b=make('button',':zap: 一键汇总两路方案','btn primary sm'); b.type='button'
         bindAction(b,`${rootTask.id}:collab-merge`,()=>taskAction(rootTask.id,'collaboration',{action:'merge'}),{ok:'已开始汇总两路方案',fail:'汇总失败'})
         gAct.append(b)
       } else if(guide.action_key==='dispatch_main') {
@@ -4875,7 +4876,7 @@ function renderMountedCollabDag(rootTask,rootCollab,focusedId,canExec) {
         bindAction(b,`${rootTask.id}:dispatch`,async()=>{await api(`/tasks/${rootTask.id}/dispatch`,{method:'POST',body:{}});await refreshTasks();await loadTaskDetail(rootTask.id,true)},{ok:'主方案已开始执行',fail:'启动主方案失败'})
         gAct.append(b)
       } else if(guide.action_key==='arbiter_or_resolve') {
-        const b=make('button','🤖 第三方 AI 判定并自动结案','btn outline sm'); b.type='button'
+        const b=make('button',':bot: 第三方 AI 判定并自动结案','btn outline sm'); b.type='button'
         bindAction(b,`${rootTask.id}:collab-arbiter`,()=>taskAction(rootTask.id,'collaboration',{action:'arbiter',auto_apply:true}),{ok:'已交由第三方 AI 判定并自动结案',fail:'发起判定失败',confirm:()=>arbiterAutoConfirm(rootTask)})
         gAct.append(b)
       } else if(guide.action_key==='apply_arbiter') {
@@ -4986,7 +4987,7 @@ function renderMountedCollabDag(rootTask,rootCollab,focusedId,canExec) {
     const bothReady=Boolean(jA && jB && [jA,jB].every(x=>['待验收','已通过'].includes(x.status) && !x.source_unverified))
     const mBtns=quickJobButtons(mJob)
     if(!mJob && bothReady && canExec) {
-      const mergeBtn=make('button','⚡ 汇总两路方案','btn primary sm'); mergeBtn.type='button'
+      const mergeBtn=make('button',':zap: 汇总两路方案','btn primary sm'); mergeBtn.type='button'
       bindAction(mergeBtn,`${rootTask.id}:collab-merge`,()=>taskAction(rootTask.id,'collaboration',{action:'merge'}),{ok:'已开始汇总两路方案',fail:'汇总失败'})
       mBtns.push(mergeBtn)
     }
@@ -5058,7 +5059,7 @@ function renderMountedCollabDag(rootTask,rootCollab,focusedId,canExec) {
       scroll.append(make('div',null,'dag-h-edge '+aEdge))
       const av=lastArb.arbiter_verdict
       scroll.append(buildDagNodeCard({
-        title:'⚖ 第三方 AI 裁判',
+        title:':scale: 第三方 AI 裁判',
         subId:lastArb.id,
         statusLabel:lastArb.status==='执行中' ? '评估中' : av ? (av.decision==='approve'?'建议放行':'建议返修') : lastArb.status,
         tone:lastArb.status==='执行中' ? 'active' : av?.decision==='approve' ? 'done' : 'warn',
@@ -5532,7 +5533,7 @@ function syncMediaSelectionDom() {
     for(const revBtn of pane.querySelectorAll('[data-review-archive-btn]')) {
       const unit=pane.querySelector('[data-media-count]')?.dataset.mediaUnit || '张'
       revBtn.textContent=selectedMediaKeys.size>0
-        ? `✅ 定稿选中 (${selectedMediaKeys.size} ${unit}) 并验收通过`
+        ? `:check: 定稿选中 (${selectedMediaKeys.size} ${unit}) 并验收通过`
         : '✓ 验收通过'
     }
   }
@@ -5656,17 +5657,17 @@ function createLightweightVideoPlayer({sourceTaskId,artifact,rawUrl,caption,sele
     speedBtn.textContent=`${speeds[speedIdx]}x`
   })
 
-  const loopBtn=make('button','🔁','lvp-btn'); loopBtn.type='button'; loopBtn.title='循环播放开关'
+  const loopBtn=make('button',':repeat:','lvp-btn'); loopBtn.type='button'; loopBtn.title='循环播放开关'
   loopBtn.setAttribute('aria-pressed','true')
   loopBtn.addEventListener('click',()=>{
     video.loop=!video.loop
     loopBtn.setAttribute('aria-pressed',String(video.loop))
   })
 
-  const muteBtn=make('button','🔊','lvp-btn'); muteBtn.type='button'; muteBtn.title='静音开关'
+  const muteBtn=make('button',':volume:','lvp-btn'); muteBtn.type='button'; muteBtn.title='静音开关'
   muteBtn.addEventListener('click',()=>{
     video.muted=!video.muted
-    setIconText(muteBtn,video.muted?'🔇':'🔊')
+    setIconText(muteBtn,video.muted?':mute:':':volume:')
   })
 
   let pipBtn=null
@@ -5743,7 +5744,7 @@ function createLightweightVideoPlayer({sourceTaskId,artifact,rawUrl,caption,sele
   bottomToLandBtn.addEventListener('click',e=>{e.stopPropagation(); void setLandscapeMode(true)})
   topToPortraitBtn.addEventListener('click',e=>{e.stopPropagation(); void setLandscapeMode(false)})
 
-  const dlLink=make('a','⬇','lvp-btn')
+  const dlLink=make('a',':download:','lvp-btn')
   dlLink.href=rawUrl
   dlLink.download=artifact.split('/').pop() || 'video.mp4'
   dlLink.title='下载原视频'
@@ -5884,7 +5885,7 @@ function makeSelectableThumbCard({sourceTaskId,artifact,rawUrl,caption,canExec,p
   lbl.append(cb,document.createTextNode('选片'))
   foot.append(lbl)
   if(canExec) {
-    const drvBtn=make('button','🔁 衍生','btn ghost sm')
+    const drvBtn=make('button',':repeat: 衍生','btn ghost sm')
     drvBtn.type='button'
     drvBtn.title='以此图衍生新任务'
     drvBtn.addEventListener('click',()=>openDeriveComposer(sourceTaskId,{title:parentTask?.title || '',artifact}))
@@ -5925,7 +5926,7 @@ function renderMediaArchiveToolbar(task,selectableItems,canExec,archives=[],{med
   row1.append(countSpan)
   if(selectableItems.length) {
     if(!hideScoreFilter) {
-      const highBtn=make('button','⭐ 选≥80分','btn ghost sm'); highBtn.type='button'
+      const highBtn=make('button',':star: 选≥80分','btn ghost sm'); highBtn.type='button'
       highBtn.title='追加勾选无异常且负责人评分 ≥80 分的优片（保留已勾选，跳过 0 分异常图）'
       highBtn.addEventListener('click',()=>{
         // U17: append ≥80-score images onto existing manual picks instead of wiping them
@@ -5997,11 +5998,11 @@ function renderMediaArchiveToolbar(task,selectableItems,canExec,archives=[],{med
     mediaArchiveError=false
     if(cnt===0 && skipCnt>0) {
       mediaArchiveFeedback=`✓ ${res.message || `所选 ${skipCnt} 项内容已归档过（MD5 相同），已跳过`}`
-      toast(`📦 已跳过重复归档 ${skipCnt} 项`,'info')
+      toast(`已跳过重复归档 ${skipCnt} 项`,'info')
     } else {
       const skipTail=skipCnt>0 ? `（另跳过已归档重复 ${skipCnt} 项）` : ''
       mediaArchiveFeedback=`✓ 本次已定稿归档 ${cnt} 项至${summary}${skipTail}`
-      toast(`📦 已定稿归档 ${cnt} 项（${summary}）${skipTail}`,'ok')
+      toast(`已定稿归档 ${cnt} 项（${summary}）${skipTail}`,'ok')
     }
     selectedMediaKeys.clear()
     return res
@@ -6009,7 +6010,7 @@ function renderMediaArchiveToolbar(task,selectableItems,canExec,archives=[],{med
 
   const row2=make('div',null,'media-archive-row')
   if(canExec) {
-    const archiveBtn=make('button','📦 归档选中定稿','btn primary sm media-archive-btn')
+    const archiveBtn=make('button',':package: 归档选中定稿','btn primary sm media-archive-btn')
     archiveBtn.type='button'
     // U17: disable archive button until at least one candidate image is picked
     const nonePicked=selectableItems.length===0 || selectedMediaKeys.size===0
@@ -6037,7 +6038,7 @@ function renderMediaArchiveToolbar(task,selectableItems,canExec,archives=[],{med
     row2.append(archiveBtn)
   }
 
-  const canvasBtn=make('button','🎨 打开无限画布联动','btn outline sm media-canvas-btn')
+  const canvasBtn=make('button',':image: 打开无限画布联动','btn outline sm media-canvas-btn')
   canvasBtn.type='button'
   canvasBtn.addEventListener('click',async()=>{
     busy(canvasBtn,true)
@@ -6058,7 +6059,7 @@ function renderMediaArchiveToolbar(task,selectableItems,canExec,archives=[],{med
         } catch {}
       }
       mediaArchiveFeedback=`${copied?'已复制联动摘要并':'已'}打开无限画布（共 ${handoff.images?.length || 0} 张产出）`
-      toast(`🎨 已联动无限画布（${handoff.images?.length || 0} 张产出）`,'ok')
+      toast(`已联动无限画布（${handoff.images?.length || 0} 张产出）`,'ok')
       renderDetailPane()
     } catch(err) {
       mediaArchiveError=true
@@ -6069,7 +6070,7 @@ function renderMediaArchiveToolbar(task,selectableItems,canExec,archives=[],{med
   row2.append(canvasBtn)
 
   if(canExec) {
-    const evalBtn=make('button','🔍 负责人评估打分','btn outline sm media-eval-btn')
+    const evalBtn=make('button',':search: 负责人评估打分','btn outline sm media-eval-btn')
     evalBtn.type='button'
     evalBtn.title='由负责人核验人物脸是否一致、关节/手脚/五官是否异常并按构图光线打分（异常项0分）'
     evalBtn.dataset.actionKey=`${task.id}:evaluate`
@@ -6085,7 +6086,7 @@ function renderMediaArchiveToolbar(task,selectableItems,canExec,archives=[],{med
     }}))
     row2.append(evalBtn)
 
-    const deriveBtn=make('button','🔁 以此任务继续衍生','btn outline sm media-derive-btn')
+    const deriveBtn=make('button',':repeat: 以此任务继续衍生','btn outline sm media-derive-btn')
     deriveBtn.type='button'
     deriveBtn.addEventListener('click',()=>openDeriveComposer(task.id,{title:task.title}))
     row2.append(deriveBtn)
@@ -6143,7 +6144,7 @@ function renderMediaArchiveToolbar(task,selectableItems,canExec,archives=[],{med
     ],'补充或自定义验收/打回说明…',{keep:'media-review'})
     const revActions=make('div',null,'controls')
     const approveBtn=make('button',
-      selectedMediaKeys.size>0 ? `✅ 定稿选中 (${selectedMediaKeys.size} 张) 并验收通过` : '✓ 验收通过',
+      selectedMediaKeys.size>0 ? `:check: 定稿选中 (${selectedMediaKeys.size} 张) 并验收通过` : '✓ 验收通过',
       'btn primary sm'
     )
     approveBtn.type='button'
@@ -6488,7 +6489,7 @@ function renderTaskLifecycleFlow(currentTask,{parentTask=null,events=[],archives
     appendStage({
       name:`执行 · ${agentLabel(root.assignee)}${root.execution_node==='win'?' [Win]':''}`,
       agentId:root.assignee,
-      sub:cancelled ? '已手动终止' : root.interrupted ? `${pipeMdlPrefix}执行中断` : root.status==='已打回' ? `已打回 (${root.reject_count||1}次)` : root.waiting_on==='待门禁确认' ? '🔒 等待管理员确认门禁' : root.waiting_on==='待节点就绪' ? '等待 Win 节点就绪' : root.waiting_on==='已暂停' ? '⏸ 已暂停挂起' : execRunning ? `${pipeMdlPrefix}运行中 · ${fmtDuration(root.duration_seconds)}` : execDone ? `${pipeMdlPrefix}耗时 ${fmtDuration(root.duration_seconds)}` : `${pipeMdl?.isManual ? '指定 '+pipeMdl.short+' · ' : ''}等待启动`,
+      sub:cancelled ? '已手动终止' : root.interrupted ? `${pipeMdlPrefix}执行中断` : root.status==='已打回' ? `已打回 (${root.reject_count||1}次)` : root.waiting_on==='待门禁确认' ? ':lock: 等待管理员确认门禁' : root.waiting_on==='待节点就绪' ? '等待 Win 节点就绪' : root.waiting_on==='已暂停' ? '⏸ 已暂停挂起' : execRunning ? `${pipeMdlPrefix}运行中 · ${fmtDuration(root.duration_seconds)}` : execDone ? `${pipeMdlPrefix}耗时 ${fmtDuration(root.duration_seconds)}` : `${pipeMdl?.isManual ? '指定 '+pipeMdl.short+' · ' : ''}等待启动`,
       tone:execErr ? 'err' : execDone ? 'done' : ['已暂停','待节点就绪','待门禁确认'].includes(root.waiting_on) ? 'warn' : execRunning ? 'active' : 'pending'
     })
   }
@@ -6592,7 +6593,7 @@ function renderPackageDeliverablesCard(task,packages=[]) {
   const head=make('div',null,'pkg-deliverables-head')
   const left=make('div',null,'tags')
   left.append(
-    tag('📦 安装包与构建资源包','ac'),
+    tag(':package: 安装包与构建资源包','ac'),
     make('strong',`共 ${packages.length} 项独立交付包`),
     make('span','Mac 端与手机端可直接点击下载或安装','meta')
   )
@@ -6601,7 +6602,7 @@ function renderPackageDeliverablesCard(task,packages=[]) {
 
   const grid=make('div',null,'pkg-grid')
   for(const pkg of packages) {
-    const spec=classifyPackageClient(pkg.name) || {kind:pkg.kind || 'archive',badge:pkg.badge || '构建资源包',icon:'📦',install:false}
+    const spec=classifyPackageClient(pkg.name) || {kind:pkg.kind || 'archive',badge:pkg.badge || '构建资源包',icon:':package:',install:false}
     const item=make('div',null,'pkg-card')
     const info=make('div',null,'pkg-info')
     const topRow=make('div',null,'tags')
@@ -6616,7 +6617,7 @@ function renderPackageDeliverablesCard(task,packages=[]) {
     info.append(topRow,make('div',pkg.name,'meta mono pkg-path'))
 
     const dlUrl=`/api/dashboard/tasks/${encodeURIComponent(task.id)}/download?name=${encodeURIComponent(pkg.name)}`
-    const dlBtn=make('a',(pkg.installable_android || pkg.installable_mac || spec.install) ? '⬇ 下载安装' : '⬇ 下载资源包','btn outline sm pkg-dl-btn')
+    const dlBtn=make('a',(pkg.installable_android || pkg.installable_mac || spec.install) ? ':download: 下载安装' : ':download: 下载资源包','btn outline sm pkg-dl-btn')
     dlBtn.href=dlUrl
     dlBtn.download=pkg.file_name || pkg.name.split('/').pop() || 'package'
     item.append(info,dlBtn)
@@ -6721,7 +6722,7 @@ function renderGitArtifactTree(task,manifest,artifacts,selectedName,onSelectFile
   const head=make('div',null,'git-tree-head')
   const titleLeft=make('div',null,'tags')
   titleLeft.append(
-    make('strong','🌿 产物变更文件树'),
+    make('strong',':branch: 产物变更文件树'),
     make('span',`共 ${totalCount} 项`+(treeModel.dirs.length ? (defaultExpanded?'（默认展开目录）':'（默认折叠目录）') : ''),'meta')
   )
   for(const [stKey,lbl,tone] of [
@@ -6783,7 +6784,7 @@ function renderGitArtifactTree(task,manifest,artifacts,selectedName,onSelectFile
     const row=make('div',null,`git-file-row ${meta.cls}${isSel?' active':''}`)
     row.style.setProperty('--depth',String(depth))
     const stBadge=make('span',`${meta.code} ${meta.label}`,`git-st-badge s-${meta.tone}`)
-    const iconTxt=f.is_package?'📦':f.is_image?'🖼':f.is_video?'🎬':f.path.endsWith('.md')?'📝':'📄'
+    const iconTxt=f.is_package?':package:':f.is_image?':image:':f.is_video?':film:':f.path.endsWith('.md')?':filetext:':':file:'
     const nameSpan=make('span',`${iconTxt} ${f.leafName}`,'mono git-file-name')
     if(f.old_path) {
       nameSpan.title=`重命名自 ${f.old_path}`
@@ -6799,7 +6800,7 @@ function renderGitArtifactTree(task,manifest,artifacts,selectedName,onSelectFile
     const sz=formatByteSize(f.size_bytes)
     if(sz) rightMeta.append(make('span',sz,'meta'))
     if(f.status!=='deleted') {
-      const dlA=make('a','⬇','git-dl-link')
+      const dlA=make('a',':download:','git-dl-link')
       dlA.href=`/api/dashboard/tasks/${encodeURIComponent(task.id)}/download?name=${encodeURIComponent(f.artifact)}`
       dlA.download=f.leafName
       dlA.title=`下载 ${f.leafName}`
@@ -6832,7 +6833,7 @@ function renderGitArtifactTree(task,manifest,artifacts,selectedName,onSelectFile
     sum.className='git-dir-summary'
     sum.style.setProperty('--depth',String(depth))
     const left=make('div',null,'git-dir-left')
-    left.append(make('span','▸','git-caret'),make('span',`📁 ${dir.displayName}`,'mono git-dir-name'))
+    left.append(make('span','▸','git-caret'),make('span',`:folder: ${dir.displayName}`,'mono git-dir-name'))
     const badges=make('div',null,'git-dir-badges mono')
     if(dir.counts.modified>0) badges.append(make('span',`M ${dir.counts.modified}`,'git-mini-stat s-info'))
     if(dir.counts.updated>0) badges.append(make('span',`U ${dir.counts.updated}`,'git-mini-stat s-warn'))
@@ -6875,7 +6876,7 @@ function renderGateQuestionCard(t,canExec) {
   const head=make('div',null,'gate-q-head')
   const headLeft=make('div',null,'tags')
   headLeft.append(
-    tag('🔒 沙箱门禁确认 · 执行者提问','warn',{pulse:true}),
+    tag(':lock: 沙箱门禁确认 · 执行者提问','warn',{pulse:true}),
     agentBadgeEl(pq.asked_by || t.assignee,{size:16,cls:'agent-badge'})
   )
   head.append(headLeft,make('span',pq.asked_at ? `提问于 ${localTime(pq.asked_at)}` : '等待裁决','meta mono'))
@@ -7042,14 +7043,14 @@ function renderDetailPane({background=false}={}) {
   if(t.attribution_mode==='approx') calmMetaParts.push('近似归因')
   else if(t.attribution_mode==='exact') calmMetaParts.push('精确归因')
   if(calmMetaParts.length) tags.append(tag(calmMetaParts.join(' · '),'calm',{noLamp:true}))
-  if(t.spec?.gate_approval?.approved===true) tags.append(tag('🌐 外网门禁已开','calm',{lampTone:'ok'}))
-  else if(t.spec?.gate_approval?.approved===false) tags.append(tag('🔒 保持离线沙箱','calm',{noLamp:true}))
+  if(t.spec?.gate_approval?.approved===true) tags.append(tag(':globe: 外网门禁已开','calm',{lampTone:'ok'}))
+  else if(t.spec?.gate_approval?.approved===false) tags.append(tag(':lock: 保持离线沙箱','calm',{noLamp:true}))
   if(t.auto_approve) tags.append(tag('自动接续步骤','calm',{lampTone:'info'}))
   const titleRow=make('div',null,'detail-title-row')
   const heading=make('div',t.title,'detail-title')
   titleRow.append(heading)
   if(canExec) {
-    const btn=make('button','✨ 整理标题','btn ghost sm')
+    const btn=make('button',':spark: 整理标题','btn ghost sm')
     bindAction(btn,t.id+':normalize-title',async()=>{
       const r=await api(`/tasks/${t.id}/normalize-title`,{method:'POST',body:{}})
       await refreshTasks()
@@ -7156,8 +7157,8 @@ function renderDetailPane({background=false}={}) {
       return btn
     }
     const pathRow=make('div',null,'path-chip-row')
-    if(t.repository) pathRow.append(makePathChip('📁 仓库',t.repository,false))
-    if(t.worktree_path) pathRow.append(makePathChip('🌿 隔离分支',t.worktree_path,true))
+    if(t.repository) pathRow.append(makePathChip(':folder: 仓库',t.repository,false))
+    if(t.worktree_path) pathRow.append(makePathChip(':branch: 隔离分支',t.worktree_path,true))
     card.append(pathRow)
   }
 
@@ -7279,7 +7280,7 @@ function renderDetailPane({background=false}={}) {
           : '后台静默编译打包与发布中…'
     const relStateLabel=relInfo.state==='running'?runningStageText:relInfo.state==='succeeded'?'自动合入编译与远端同步已完成':relInfo.state==='partial'?'本地编译打包完成 · 远端待同步':'合入或编译需处理'
     relTop.append(
-      tag(`🚀 ${relStateLabel}`,relTone,{pulse:relInfo.state==='running'}),
+      tag(`:send: ${relStateLabel}`,relTone,{pulse:relInfo.state==='running'}),
       ...(relInfo.project_kind ? [make('span',`工程类型 ${relInfo.project_kind}`,'meta mono')] : []),
       ...(relInfo.commit ? [make('span',`HEAD ${relInfo.commit}`,'meta mono')] : []),
       ...(relInfo.updated_at ? [make('span',`更新 ${localTime(relInfo.updated_at)}`,'meta mono')] : [])
@@ -7486,7 +7487,7 @@ function renderDetailPane({background=false}={}) {
       const isMediaTask=t.task_type==='image' || t.task_type==='video'
       if(!isMediaTask && ['codex','whale','dsh','gemini','claude'].includes(curEffAssignee) && t.waiting_on!=='待门禁确认') {
         const netUnlocked=t.spec?.gate_approval?.approved===true
-        const preGateBtn=make('button',netUnlocked ? '🔒 收回外网门禁' : '🌐 预授权外网检索','btn ghost sm'); preGateBtn.type='button'
+        const preGateBtn=make('button',netUnlocked ? ':lock: 收回外网门禁' : ':globe: 预授权外网检索','btn ghost sm'); preGateBtn.type='button'
         bindAction(preGateBtn,`${t.id}:answer-question`,()=>taskAction(t.id,'answer-question',{
           decision:netUnlocked ? 'deny' : 'approve',
           auto_dispatch:false,
@@ -7518,7 +7519,7 @@ function renderDetailPane({background=false}={}) {
         rightBar.append(requeueBtn)
       }
       if(!collab?.managed_job && !t.parent_id) {
-        const fanBtn=make('button','⚡ 拆分多通道对比','btn outline sm'); fanBtn.type='button'
+        const fanBtn=make('button',':zap: 拆分多通道对比','btn outline sm'); fanBtn.type='button'
         fanBtn.addEventListener('click',()=>openConfirm({
           title:'拆分为多通道并行对比生成',
           desc:`将主任务「${t.title}」自动拆分为 CloudBase 混元 + 远端 GPU 双通道子任务，自动继承输入参考图并同时生成以便横向挑图。`,
@@ -7670,7 +7671,7 @@ function renderDetailPane({background=false}={}) {
       const hasLandTarget=Boolean(t.worktree_path || (t.execution_node==='win' && t.spec?.remote_worktree_path && !t.spec?.release?.commit))
       if(hasLandTarget) {
         const landRow=make('div',null,'controls')
-        const landBtn=make('button',relRunning?'⏳ 后台静默合入发布中…':'🚀 合入主分支并自动编译发布','btn primary sm'); landBtn.type='button'
+        const landBtn=make('button',relRunning?':clock: 后台静默合入发布中…':':send: 合入主分支并自动编译发布','btn primary sm'); landBtn.type='button'
         landBtn.disabled=relRunning
         landBtn.addEventListener('click',()=>openConfirm({
           title:'确认合入主分支并自动编译发布',
@@ -7687,7 +7688,7 @@ function renderDetailPane({background=false}={}) {
         actCard.append(landRow)
       } else if((t.repository || t.spec?.release || t.spec?.last_landed) && !relRunning) {
         const relRow=make('div',null,'controls')
-        const relBtn=make('button','🔄 重新编译打包并同步远端','btn outline sm'); relBtn.type='button'
+        const relBtn=make('button',':refresh: 重新编译打包并同步远端','btn outline sm'); relBtn.type='button'
         bindAction(relBtn,`${t.id}:release`,async()=>{
           requestDesktopNotifPermission()
           await api(`/tasks/${t.id}/release`,{method:'POST',body:{force_build:true}})
@@ -7738,7 +7739,7 @@ function renderDetailPane({background=false}={}) {
           bindAction(b,`${t.id}:collab-plan`,()=>taskAction(t.id,'collaboration',{action:'plan'}),{ok:'双盲方案已启动',fail:'启动双盲失败'})
           colRow.append(b)
         } else if(bothDone && !(collab.jobs||[]).some(j=>j.kind==='merge')) {
-          const b=make('button','⚡ 汇总两路方案','btn outline sm'); b.type='button'
+          const b=make('button',':zap: 汇总两路方案','btn outline sm'); b.type='button'
           bindAction(b,`${t.id}:collab-merge`,()=>taskAction(t.id,'collaboration',{action:'merge'}),{ok:'已开始汇总两路方案',fail:'汇总失败'})
           colRow.append(b)
         }
@@ -7775,14 +7776,14 @@ function renderDetailPane({background=false}={}) {
         if(hasBlockers && !collab.resolution) {
           const arbBox=make('div',null,'arbiter-box')
           arbBox.append(
-            make('strong','审查分歧辅助判定与快捷裁决'),
+            make('strong','分歧裁决'),
             make('p','无需强制人工逐条研判或跑满两轮：可一键交由独立第三方 AI 裁判复核结案，或下拉选择常规裁决理由直接放行通过。','meta')
           )
           if(lastArb?.arbiter_verdict) {
             const av=lastArb.arbiter_verdict
             const vBanner=make('div',null,'banner'+(av.decision==='approve'?'':' warn'))
             vBanner.append(
-              make('strong',`🤖 第三方裁判建议：${av.decision==='approve'?'放行通过':'打回返修'} —— ${av.headline}`),
+              make('strong',`:bot: 第三方裁判建议：${av.decision==='approve'?'放行通过':'打回返修'} —— ${av.headline}`),
               make('p',av.reason || av.action_note || '','meta')
             )
             arbBox.append(vBanner)
@@ -7794,9 +7795,9 @@ function renderDetailPane({background=false}={}) {
             arbRow.append(applyBtn)
           }
           if(lastArb?.status!=='执行中') {
-            const autoArbBtn=make('button','🤖 第三方 AI 判定并自动结案','btn outline sm'); autoArbBtn.type='button'
+            const autoArbBtn=make('button',':bot: 第三方 AI 判定并自动结案','btn outline sm'); autoArbBtn.type='button'
             bindAction(autoArbBtn,`${t.id}:collab-arbiter`,()=>taskAction(t.id,'collaboration',{action:'arbiter',auto_apply:true}),{ok:'已交由第三方 AI 判定并自动结案',fail:'发起判定失败',confirm:()=>arbiterAutoConfirm(t)})
-            const suggestArbBtn=make('button','🤖 仅评估给出建议','btn outline sm'); suggestArbBtn.type='button'
+            const suggestArbBtn=make('button',':bot: 仅评估给出建议','btn outline sm'); suggestArbBtn.type='button'
             bindAction(suggestArbBtn,`${t.id}:collab-arbiter`,()=>taskAction(t.id,'collaboration',{action:'arbiter',auto_apply:false}),{ok:'已请求第三方 AI 给出建议',fail:'发起评估失败'})
             arbRow.append(autoArbBtn,suggestArbBtn)
           } else {
@@ -7835,7 +7836,7 @@ function renderDetailPane({background=false}={}) {
     if(actCard.childElementCount) {
       if(t.status==='待验收') {
         actCard.classList.add('detail-decision-card')
-        decisionSlot.append(make('div','⚑ 待你验收：确认交付后验收通过，或填写意见打回（产物与 Diff 见下方）','detail-decision-head'),actCard)
+        decisionSlot.append(make('div',':flag: 待你验收：确认交付后验收通过，或填写意见打回（产物与 Diff 见下方）','detail-decision-head'),actCard)
       } else card.append(actCard)
     }
   }
@@ -7995,7 +7996,7 @@ function renderDetailPane({background=false}={}) {
           const imgSum=document.createElement('summary')
           imgSum.className='rd-img-summary'
           imgSum.append(
-            make('span',`🖼 研发图片资源清单（共 ${imageArtifacts.length} 项 · 点击直接查看原图，不做生图打分）`),
+            make('span',`:image: 研发图片资源清单（共 ${imageArtifacts.length} 项 · 点击直接查看原图，不做生图打分）`),
             make('span',imgDetails.open?'收起':'展开罗列','meta mono')
           )
           imgDetails.addEventListener('toggle',()=>{
@@ -8006,7 +8007,7 @@ function renderDetailPane({background=false}={}) {
             const row=make('button',null,'rd-img-item'+(artifactName===imgName?' active':''))
             row.type='button'
             row.append(
-              make('span','🖼','rd-img-ic'),
+              make('span',':image:','rd-img-ic'),
               make('span',imgName,'mono rd-img-path'),
               make('span','预览大图','meta')
             )
@@ -8032,7 +8033,7 @@ function renderDetailPane({background=false}={}) {
         }))
         const previewHead=make('div',null,'section-bar')
         previewHead.append(make('span',`图片资源预览 · ${artifactName}`,'meta mono'))
-        const dlBtn=make('a','⬇ 下载此图片','btn outline sm')
+        const dlBtn=make('a',':download: 下载此图片','btn outline sm')
         dlBtn.href=`/api/dashboard/tasks/${encodeURIComponent(t.id)}/download?name=${encodeURIComponent(artifactName)}`
         dlBtn.download=artifactName.split('/').pop() || 'image'
         previewHead.append(dlBtn)
@@ -8060,7 +8061,7 @@ function renderDetailPane({background=false}={}) {
       } else if(artifactName && classifyPackageClient(artifactName)) {
         const dlBox=make('div',null,'empty pkg-inline-box')
         dlBox.append(make('span',`独立交付包：${artifactName}`,'mono'))
-        const dlBtn=make('a','⬇ 立即下载','btn primary sm')
+        const dlBtn=make('a',':download: 立即下载','btn primary sm')
         dlBtn.href=`/api/dashboard/tasks/${encodeURIComponent(t.id)}/download?name=${encodeURIComponent(artifactName)}`
         dlBtn.download=artifactName.split('/').pop() || 'package'
         dlBox.append(dlBtn)
@@ -8069,7 +8070,7 @@ function renderDetailPane({background=false}={}) {
         if(artifactPreview.binary) {
           const binBox=make('div',null,'empty pkg-inline-box')
           binBox.append(make('span',`二进制产物文件：${artifactName}`,'mono'))
-          const dlBtn=make('a','⬇ 下载文件','btn outline sm')
+          const dlBtn=make('a',':download: 下载文件','btn outline sm')
           dlBtn.href=`/api/dashboard/tasks/${encodeURIComponent(t.id)}/download?name=${encodeURIComponent(artifactName)}`
           dlBtn.download=artifactName?.split('/').pop() || 'artifact'
           binBox.append(dlBtn)
@@ -8232,7 +8233,7 @@ function renderSweepPayload(payload) {
     banner.hidden=false
     banner.className='auto-banner tripped'
     banner.replaceChildren(
-      make('span',`⚠ 自动执行熔断保护中：${replaceInlineDateTime(auto.trip_reason || '检测到异常')}（已全局停用自动执行）`),
+      make('span',`:alert: 自动执行熔断保护中：${replaceInlineDateTime(auto.trip_reason || '检测到异常')}（已全局停用自动执行）`),
       ...(authMode==='exec' ? [(()=>{
         const b=make('button','解除熔断','btn danger sm'); b.type='button'
         b.addEventListener('click',()=>openConfirm({
@@ -8370,7 +8371,7 @@ function renderSweepPayload(payload) {
         const isImg=classifyExpiringTarget(expInfo)==='image'
         hCard.classList.add('expiring-clickable')
         const cta=make('div',null,'expiring-cta-bar')
-        const sweepCtaTxt=`⚡ 点击自动预建${isImg?'图片生成':'代码/创作/评审'}任务`
+        const sweepCtaTxt=`:zap: 点击自动预建${isImg?'图片生成':'代码/创作/评审'}任务`
         const sweepCtaSpan=make('span',sweepCtaTxt); sweepCtaSpan.title=sweepCtaTxt
         cta.append(sweepCtaSpan,make('span','去执行 →','mono'))
         hCard.append(cta)
@@ -8910,10 +8911,17 @@ function providerCard(rawRow,models) {
   if(shownWins.length) {
     for(const win of shownWins) {
       const w=make('div',null,'win'), line=make('div',null,'line')
-      line.append(make('span',win.name))
-      if(Number.isFinite(win.remaining_pct)) line.append(make('span',`${count(win.remaining_pct)}%`))
+      const dispName=shownWins.length>2 ? win.name.replace(/\b5\s*hours\b/i,'5h').replace(/\b7\s*days\b/i,'7d') : win.name
+      const nameEl=make('span',dispName); nameEl.title=win.name
+      line.append(nameEl)
+      if(Number.isFinite(win.remaining_pct)) line.append(make('span',`${count(win.remaining_pct)}%`,'win-pct'))
       w.append(line,quotaMeter(win.remaining_pct,'余量比例未知'))
-      if(win.resets_at_utc) w.append(make('span','重置 '+time(win.resets_at_utc),'meta mono'))
+      if(win.resets_at_utc) {
+        const fullReset=time(win.resets_at_utc)
+        const shortReset=shownWins.length>2 ? fullReset.replace(/^\d{4}-(\d{2}-\d{2}\s+\d{2}:\d{2}):\d{2}$/,'$1') : fullReset
+        const resetEl=make('span','重置 '+shortReset,'meta mono'); resetEl.title='重置 '+fullReset
+        w.append(resetEl)
+      }
       meterSlot.append(w)
     }
   } else {
@@ -8999,8 +9007,8 @@ function providerCard(rawRow,models) {
     card.classList.add('expiring-clickable')
     const cta=make('div',null,'expiring-cta-bar')
     const ctaText=quarantined
-      ? `⚡ 7天内临期（曾限流）· 点击先做解封验证再执行`
-      : `⚡ 7天内临期 · 点击预建${isImg?'图片生成':'代码/创作/评审'}任务`
+      ? `:zap: 7天内临期（曾限流）· 点击先做解封验证再执行`
+      : `:zap: 7天内临期 · 点击预建${isImg?'图片生成':'代码/创作/评审'}任务`
     const ctaSpan=make('span',ctaText); ctaSpan.title=ctaText
     cta.append(ctaSpan,make('span','去执行 →','mono'))
     footSlot.append(cta)
@@ -9267,7 +9275,7 @@ function renderQuotaBoard(data) {
     if(recommendation) {
       const fullRoute=`${recommendation.provider}/${recommendation.model}`
       const shortRoute=String(recommendation.model || fullRoute)
-      setIconText(routeEl,`⚡ ${shortRoute}`)
+      setIconText(routeEl,`:zap: ${shortRoute}`)
       routeEl.title=`推荐路线：${fullRoute}`
       routeEl.setAttribute('aria-label',`推荐路线 ${fullRoute}`)
     } else {
@@ -9284,7 +9292,7 @@ function renderQuotaBoard(data) {
       const displayItems=parseQuarantineDisplayItems(qList)
       const qCnt=displayItems.length || qProvs.length
       qPill.hidden=false
-      setIconText(qPill,`⚠ 避让 ${qCnt}`)
+      setIconText(qPill,`:alert: 避让 ${qCnt}`)
       qPill.title=displayItems.map(it=>`时间：${it.time} | 问题：${it.issue} | 涉及模型：${it.model} | 报错：${it.error}`).join('\n')
       qPill.setAttribute('aria-label',`今日避让 ${qCnt} 项，点击查看详情`)
       const kvCards=displayItems.map(it=>[
@@ -9462,7 +9470,7 @@ function renderNodeUsagePage() {
   if(!body) return
   const st=ledgerPagerState.nodeUsage
   if(!st.items.length) {
-    const tr=make('tr'), td=make('td','暂无节点 × Agent 记账数据（执行任务后自动按双维度汇总）')
+    const tr=make('tr'), td=make('td','暂无运行用量记录')
     td.colSpan=7; tr.append(td); body.replaceChildren(tr)
     renderLedgerPager(get('node-usage-pager'),st,{sizeOptions:[8,15,30],onChange:renderNodeUsagePage})
     return
@@ -9609,7 +9617,7 @@ function renderExternalAssets(payload) {
   if(compBanner) {
     if(pendingComps.length) {
       compBanner.hidden=false
-      compBanner.replaceChildren(make('span',`⚠ 有 ${pendingComps.length} 笔生图台账扣减待补偿记录，请核对 /api/assets/compensate`))
+      compBanner.replaceChildren(make('span',`:alert: 有 ${pendingComps.length} 笔生图台账扣减待补偿记录，请核对 /api/assets/compensate`))
     } else {
       compBanner.hidden=true
     }
@@ -9713,9 +9721,9 @@ function renderExternalAssets(payload) {
       const cta=make('div',null,'expiring-cta-bar'+(isActionableExpiring ? '' : ' alice-cta-bar'))
       const ctaText=isActionableExpiring
         ? (quarantined
-            ? `⚡ 7天内临期（曾限流）· 点击先做解封验证再执行`
-            : `⚡ 7天内临期 · 点击预建${isImg?'图片生成':'代码/创作/评审'}任务`)
-        : `🌐 仅限远端浏览器间接跑 · 点击预建生图/生视频`
+            ? `:zap: 7天内临期（曾限流）· 点击先做解封验证再执行`
+            : `:zap: 7天内临期 · 点击预建${isImg?'图片生成':'代码/创作/评审'}任务`)
+        : `:globe: 仅限远端浏览器间接跑 · 点击预建生图/生视频`
       const ctaSpan=make('span',ctaText); ctaSpan.title=ctaText
       cta.append(
         ctaSpan,
@@ -9813,7 +9821,7 @@ get('hub-reload-btn')?.addEventListener('click',()=>{
       const res=await api('/api/console/reload',{method:'POST',body:{reason:'农场面板手动触发平滑热重载',mode:'drain_restart'}})
       get('status').textContent=res.scheduled
         ? `⟳ Hub 已进入排空热重载（活跃任务 ${res.active_jobs ?? 0} 项），完成后将自动重连…`
-        : '✨ 资源已完成热更新'
+        : ':spark: 资源已完成热更新'
       renderBuildStatusBar({...lastBuildMeta,draining:Boolean(res.draining)})
     }
   })
@@ -9989,7 +9997,7 @@ function handleAssetHash(hash,{fromEvent=false}={}) {
     saveWorkbenchState()
     location.reload()
   } else if(!reloadReadyToast?.el?.isConnected) {
-    reloadReadyToast=toast(`✨ 控制台新版本已就绪${fromEvent?'':'（重连后检测到）'}，为避免丢失正在填写的内容暂未自动刷新`,'info',{
+    reloadReadyToast=toast(`控制台新版本已就绪${fromEvent?'':'（重连后检测到）'}，为避免丢失正在填写的内容暂未自动刷新`,'info',{
       timeout:0,
       action:{label:'立即刷新',onClick:()=>{saveWorkbenchState();location.reload()}}
     })
@@ -10312,7 +10320,7 @@ function renderOnboardingPromptsPane(data) {
     const h=make('div',null,'ob-prompt-head')
     const left=make('div')
     left.append(make('strong',p.title),make('div',`适用对象：${p.target_agent} · ${p.summary}`,'meta'))
-    const btn=make('button','📋 一键复制提示词','btn outline sm'); btn.type='button'
+    const btn=make('button',':clipboard: 一键复制提示词','btn outline sm'); btn.type='button'
     btn.addEventListener('click',()=>void copyTextWithToast(p.prompt,p.title))
     h.append(left,btn)
     card.append(h,make('pre',p.prompt,'ob-code-box'))

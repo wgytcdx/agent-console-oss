@@ -622,9 +622,8 @@ test('HTTP 端到端：archive-media/archives/canvas-handoff 双前缀路由鉴�
   ])
 
   assert.match(html, /id="external-assets-section"/)
-  assert.match(html, /真实外部资产与体验包台账/)
-  assert.match(html, /id="build-status-bar"/)
-  assert.match(html, /平台自举版本与平滑热重载/)
+  assert.match(html, /外部资源包/)
+  assert.match(html, /服务版本与热重载/)
   assert.match(html, /id="hub-reload-btn"/)
   assert.match(html, /平滑热重载 Hub/)
 

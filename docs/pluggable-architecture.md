@@ -2,8 +2,7 @@
 
 Agent Console 将 **调度状态机内核（Ledger + Worktree + Collaboration + MCP Bus）** 与 **外围环境实现（Agent 执行器、个人智能体、飞书/Webhook、额度网关、账号、外部资产）** 彻底解耦。不同团队和个人开发者可根据自身条件自由裁剪、替换或扩展任意模块。
 
-> **架构设计哲学：解耦是为了零门槛起步，合体才能释放十倍效能**  
-> 单机单模型即可跑通全部核心链路；而当你将 **多 Agent（任务处理）+ 个人 Agent（盯任务进度+任务分配）+ 飞书（运维告警提醒）+ 多端（Mac、Win、手机端）+ Tailscale（局域网组网）+ Magpie（聚合各类 API 与免费额度）** 全部插装就位时，这套组件化系统将进化为 7×24 小时自动分单、自动省钱、自动二审落仓且随时随地移动可控的完全体智能体研发中心。
+> 单机单模型即可跑通核心任务流转；需要跨设备编译、多订阅窗口保护或异步告警时，可按需组合主控 MCP 智能体、多执行器审查、Magpie 配额网关、Tailscale 内网、Windows 执行节点与 Webhook 通知，各外围模块均支持独立启停。
 
 ---
 
@@ -36,7 +35,7 @@ flowchart TB
 
 ### 1. 个人智能体与内置 Agent 插拔（Personal & Pluggable Agents）
 
-支持在 `hub/config.json` 预置，或在运行时通过 Web「🧭 接入与插件」面板、REST API、MCP 工具 `plugin_manage` 热插拔，**无需重启 Hub 即刻生效**：
+支持在 `hub/config.json` 预置，或在运行时通过 Web「接入与插件」面板、REST API、MCP 工具 `plugin_manage` 热插拔，**无需重启 Hub 即刻生效**：
 
 | 驱动类型 (`driver`) | 适用场景 | 核心配置字段 (`config`) | 执行机制 |
 | :--- | :--- | :--- | :--- |

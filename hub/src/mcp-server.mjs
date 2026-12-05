@@ -3,7 +3,7 @@ import {buildAgentPrompts} from './onboarding.mjs'
 
 export const MCP_SERVER_INFO = {
   name: 'agent-console',
-  version: '0.13.0'
+  version: '0.13.1'
 }
 
 export const MCP_TOOLS = [

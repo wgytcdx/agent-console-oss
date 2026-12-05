@@ -117,10 +117,10 @@
   <div id="dashboard" hidden>
     <nav class="main-tabs" id="main-tabs" aria-label="主导航">
       <div class="nav-tabs-scroll" role="tablist" aria-label="主导航视图">
-        <button type="button" class="nav-tab" id="tab-tasks" role="tab" aria-controls="view-tasks" data-tab="tasks"><span class="wide-label">工作台 · 任务与派单</span><span class="compact-label">工作台</span> <span id="nav-tasks-count" class="badge-count">0</span></button>
-        <button type="button" class="nav-tab" id="tab-sweep" role="tab" aria-controls="view-sweep" data-tab="sweep"><span class="wide-label">智能巡检 · 每小时</span><span class="compact-label">巡检</span> <span id="nav-sweep-count" class="badge-count">0</span></button>
-        <button type="button" class="nav-tab" id="tab-quotas" role="tab" aria-controls="view-quotas" data-tab="quotas"><span class="wide-label">实时额度</span><span class="compact-label">额度</span></button>
-        <button type="button" class="nav-tab" id="tab-farm" role="tab" aria-controls="view-farm" data-tab="farm"><span class="wide-label">农场与策略</span><span class="compact-label">农场</span></button>
+        <button type="button" class="nav-tab" id="tab-tasks" role="tab" aria-controls="view-tasks" data-tab="tasks"><span class="wide-label">工作台</span><span class="compact-label">工作台</span> <span id="nav-tasks-count" class="badge-count">0</span></button>
+        <button type="button" class="nav-tab" id="tab-sweep" role="tab" aria-controls="view-sweep" data-tab="sweep"><span class="wide-label">巡检</span><span class="compact-label">巡检</span> <span id="nav-sweep-count" class="badge-count">0</span></button>
+        <button type="button" class="nav-tab" id="tab-quotas" role="tab" aria-controls="view-quotas" data-tab="quotas"><span class="wide-label">额度</span><span class="compact-label">额度</span></button>
+        <button type="button" class="nav-tab" id="tab-farm" role="tab" aria-controls="view-farm" data-tab="farm"><span class="wide-label">节点</span><span class="compact-label">节点</span></button>
       </div>
       <div class="nav-tools">
         <span id="quarantine-pill" class="tag s-warn mono quarantine-pill" hidden></span>
@@ -203,7 +203,7 @@
       <div class="sweep-header-card card">
         <div class="sweep-head-row">
           <div>
-            <h2>智能巡检 · 每小时动态规划 <span id="sweep-date" class="meta mono"></span></h2>
+            <h2>巡检计划 <span id="sweep-date" class="meta mono"></span></h2>
             <p class="meta">每 1 小时自动结合「临期赠送积分」「充裕会员窗口」与「本地活跃项目」生成执行计划建议，点击开始二次确认后立即执行。</p>
           </div>
           <div class="actions">
@@ -223,7 +223,7 @@
       <section id="rsi-secretary-panel" class="card rsi-panel" aria-label="系统自检与秘书简报">
         <div class="sweep-head-row rsi-head-row">
           <div>
-            <h2>系统自检（RSI）与秘书简报 <span id="rsi-health-tag" class="tag s-ok">健康分 --</span></h2>
+            <h2>运行自检 <span id="rsi-health-tag" class="tag s-ok">健康分 --</span></h2>
             <p id="rsi-subtitle" class="meta">聚合失败七分类、二审阻断与避让热点，所有自演进建议均由人工确认后一键立项。</p>
           </div>
           <div class="actions">
@@ -245,9 +245,9 @@
     <!-- TAB 3: LIVE QUOTA BOARD -->
     <section id="view-quotas" class="tab-view" role="tabpanel" aria-labelledby="tab-quotas" hidden>
       <dl id="metrics" class="cards"></dl>
-      <section id="external-assets-section" aria-label="真实外部资产与体验包台账">
+      <section id="external-assets-section" aria-label="外部资源包">
         <div class="sweep-head-row assets-head-row">
-          <h2>真实外部资产与体验包台账 <span id="assets-summary" class="meta"></span></h2>
+          <h2>外部资源包 <span id="assets-summary" class="meta"></span></h2>
           <div class="actions">
             <span id="assets-bridge-badge"></span>
             <button id="assets-refresh" type="button" class="btn outline sm">刷新外部资产</button>
@@ -280,8 +280,8 @@
         </div>
         <div id="quotas"></div>
       </section>
-      <section id="node-usage-section" aria-label="节点与 Agent 双维度用量台账">
-        <h2>节点 × Agent 双维度用量台账</h2>
+      <section id="node-usage-section" aria-label="用量统计">
+        <h2>用量统计</h2>
         <div class="table-wrap">
           <table class="quota-ledger-table">
             <thead><tr><th>执行节点</th><th>Agent</th><th class="num">运行次数</th><th class="num">完成 / 失败</th><th class="num">累计 Tokens</th><th class="num">实扣 USD</th><th class="num">最近执行</th></tr></thead>
@@ -306,15 +306,15 @@
     <section id="view-farm" class="tab-view" role="tabpanel" aria-labelledby="tab-farm" hidden>
       <div class="farm-head">
         <div>
-          <h2>本机探活与调度策略</h2>
-          <p class="meta">实时查看 Mac 连通状态、各执行池并发上限与单源热生效策略记录。</p>
+          <h2>节点与调度策略</h2>
+          <p class="meta">查看节点连通状态、并发上限与策略变更记录。</p>
         </div>
         <button id="farm-wake" type="button" class="btn primary sm">唤醒并重新探活</button>
       </div>
-      <section id="build-status-bar" class="card build-status-card" aria-label="平台自举版本与平滑热重载">
+      <section id="build-status-bar" class="card build-status-card" aria-label="服务版本与热重载">
         <div class="sweep-head-row">
           <div>
-            <h3>平台自举版本与平滑热重载</h3>
+            <h3>服务版本与热重载</h3>
             <p id="build-meta-line" class="meta mono">正在读取 Hub 构建信息…</p>
           </div>
           <div class="actions">
@@ -323,9 +323,9 @@
           </div>
         </div>
       </section>
-      <section id="nodes-status-section" aria-label="多节点执行状态">
+      <section id="nodes-status-section" aria-label="执行节点">
         <div class="sweep-head-row section-head-row">
-          <h2>执行节点状态（Mac / Win）</h2>
+          <h2>执行节点</h2>
           <div class="actions">
             <button id="nodes-refresh-btn" type="button" class="btn outline sm">探测 Win 节点</button>
           </div>
@@ -334,7 +334,7 @@
       </section>
       <div id="farm-grid" class="grid"></div>
       <section>
-        <h2>执行池并发上限与单源策略变更记录</h2>
+        <h2>并发上限与策略记录</h2>
         <div id="policy-box" class="card"></div>
       </section>
     </section>

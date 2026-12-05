@@ -103,7 +103,8 @@ test('看板信息密度 Batch A/C/D：HTML/CSS/JS 结构契约与缺陷修复�
   assert.match(css, /\.md-clamp-box\.is-clamped::after\{[^}]*linear-gradient/)
 
   // A-⑥: Compact quarantine badge + readonly detail modal + compact #route
-  assert.match(js, /setIconText\(qPill,`⚠ 避让 \$\{qCnt\}`\)/, 'v0.13.0: 避让计数的告警 emoji 渲染为线性图标')
+  assert.match(js, /setIconText\(qPill,`:alert: 避让 \$\{qCnt\}`\)/, 'v0.13.1: 避让计数使用 :alert: 线性图标标识')
+  assert.equal(/[\u{1F300}-\u{1FAFF}]/u.test(js), false, 'v0.13.1: dashboard.js 源码不含装饰性彩色 emoji 字符')
   assert.match(js, /hideOk:true/)
   assert.match(css, /\.nav-tools #route\{[^}]*max-width:155px/)
 
