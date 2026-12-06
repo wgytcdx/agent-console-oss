@@ -411,9 +411,24 @@ function renderReleaseErrorBox(rawError) {
   box.append(make('pre',cleaned || raw,'release-err-raw'))
   return box
 }
-const isImageArtifact=name=>/\.(png|jpe?g|webp)$/i.test(String(name || ''))
+const isStrictRasterImageArtifact=name=>/\.(png|jpe?g|webp)$/i.test(String(name || ''))
+const isSvgArtifact=name=>/\.svg$/i.test(String(name || ''))
+const isPreviewTranscodeImageArtifact=name=>/\.(heic|heif|tiff?)$/i.test(String(name || ''))
+const isImageArtifact=name=>/\.(png|jpe?g|webp|gif|svg|bmp|ico|avif|tiff?|heic|heif)$/i.test(String(name || ''))
 const isVideoArtifact=name=>/\.(mp4|webm|mov)$/i.test(String(name || ''))
 const isMediaArtifact=name=>isImageArtifact(name) || isVideoArtifact(name)
+const imageFormatBadge=name=>{
+  const m=String(name || '').trim().match(/\.([a-z0-9]+)$/i)
+  if(!m) return 'IMG'
+  const ext=m[1].toLowerCase()
+  if(ext==='jpeg') return 'JPG'
+  if(ext==='tiff') return 'TIF'
+  return ext.toUpperCase()
+}
+const previewImageUrlFor=(rawUrl,artifactName)=>isPreviewTranscodeImageArtifact(artifactName)
+  ? `${rawUrl}${rawUrl.includes('?')?'&':'?'}thumb=1`
+  : rawUrl
+const svgSourcePendingKeys=new Set()
 const readFileAsDataUrl=file=>new Promise((resolve,reject)=>{
   const reader=new FileReader()
   reader.onload=()=>resolve(String(reader.result || ''))
@@ -3025,7 +3040,7 @@ async function submitComposer(startNow) {
   if(!isArena && assignee==='grok' && repo) {get('c-hint').textContent='Grok 不绑定项目目录，请先清除本地项目';return}
   const refFile=get('c-ref-file')?.files?.[0] || null
   if(refFile) {
-    if(!/^image\/(png|jpeg|webp)$/i.test(refFile.type || '') && !isImageArtifact(refFile.name)) {
+    if(!/^image\/(png|jpeg|webp)$/i.test(refFile.type || '') && !isStrictRasterImageArtifact(refFile.name)) {
       get('c-hint').textContent='参考图仅支持 PNG、JPG 或 WebP 格式'
       return
     }
@@ -4554,7 +4569,7 @@ async function loadTaskDetail(id,forceArtifact=false,{background=false}={}) {
         }
       }
     } else if(artifactName && isImageArtifact(artifactName)) {
-      artifactPreview={name:artifactName,binary:true,image:true}
+      artifactPreview={name:artifactName,binary:true,image:true,svg:isSvgArtifact(artifactName)}
     } else if(artifactName && isVideoArtifact(artifactName)) {
       artifactPreview={name:artifactName,binary:true,video:true}
     } else if(artifactName && classifyPackageClient(artifactName)) {
@@ -4580,10 +4595,10 @@ async function loadTaskDetail(id,forceArtifact=false,{background=false}={}) {
     // Auto-trigger lead portrait/image evaluation ONLY for generative media tasks lacking scores (never for general R&D tasks!)
     const hasGenMedia=isGenerativeMediaTask(task) || (task.children || []).some(isGenerativeMediaTask)
     if(hasGenMedia && authMode==='exec' && ['待验收','已通过'].includes(task.status) && !autoEvaluatedTaskIds.has(id)) {
-      const selfOutImgs=isGenerativeMediaTask(task) ? (task.artifacts || []).filter(n=>isImageArtifact(n) && !n.startsWith('inputs/')) : []
+      const selfOutImgs=isGenerativeMediaTask(task) ? (task.artifacts || []).filter(n=>isStrictRasterImageArtifact(n) && !n.startsWith('inputs/')) : []
       const selfUnscored=selfOutImgs.length>0 && (task.media_evaluations || []).length<selfOutImgs.length
       const childUnscored=(task.children || []).filter(isGenerativeMediaTask).some(c=>{
-        const cImgs=(c.artifacts || []).filter(n=>isImageArtifact(n) && !n.startsWith('inputs/'))
+        const cImgs=(c.artifacts || []).filter(n=>isStrictRasterImageArtifact(n) && !n.startsWith('inputs/'))
         return cImgs.length>0 && (c.media_evaluations || []).length<cImgs.length
       })
       if(selfUnscored || childUnscored) {
@@ -5141,6 +5156,64 @@ const lightboxDialog=get('lightbox-dialog')
 let lbReturnFocusEl=null
 let lbLoadSeq=0
 let lbDragged=false
+let lbBgMode='dark'
+let lbBgUserPinned=false
+let lbSvgSourceMode=false
+let lbSvgLoadSeq=0
+
+function applyLightboxBg(mode) {
+  const safe=(mode==='checker' || mode==='light') ? mode : 'dark'
+  lbBgMode=safe
+  const stage=get('lb-stage')
+  if(stage) {
+    stage.classList.toggle('bg-dark',safe==='dark')
+    stage.classList.toggle('bg-checker',safe==='checker')
+    stage.classList.toggle('bg-light',safe==='light')
+  }
+  const group=get('lb-bg-group')
+  if(group) {
+    for(const btn of group.querySelectorAll('button[data-lb-bg]')) {
+      btn.setAttribute('aria-pressed',String(btn.dataset.lbBg===safe))
+    }
+  }
+}
+
+function setLightboxSvgSourceMode(enabled) {
+  const cur=lightboxState.items[lightboxState.index]
+  const isSvg=Boolean(cur && isSvgArtifact(cur.artifact))
+  const next=Boolean(enabled && isSvg)
+  lbSvgSourceMode=next
+  const wrap=get('lb-img-wrap'), srcEl=get('lb-svg-source'), toggleBtn=get('lb-svg-toggle'), statusEl=get('lb-status')
+  if(toggleBtn) {
+    toggleBtn.hidden=!isSvg
+    toggleBtn.textContent=next ? '图形' : '源码'
+    toggleBtn.setAttribute('aria-pressed',String(next))
+    toggleBtn.classList.toggle('primary',next)
+  }
+  if(wrap) wrap.hidden=next
+  if(srcEl) srcEl.hidden=!next
+  if(next) {
+    resetLightboxZoom()
+    if(statusEl) statusEl.hidden=true
+    if(srcEl) {
+      const seq=++lbSvgLoadSeq
+      srcEl.textContent='正在读取 SVG XML 源码…'
+      void api(`${taskApiPrefix()}/${encodeURIComponent(cur.sourceTaskId)}/artifact?name=${encodeURIComponent(cur.artifact)}`)
+        .then(res=>{
+          if(seq!==lbSvgLoadSeq || !lbSvgSourceMode) return
+          if(!res || res.binary) {
+            srcEl.textContent='无法以 UTF-8 文本形式解析该 SVG 文件，请点击「原图」下载查看。'
+            return
+          }
+          srcEl.textContent=(res.preview || '(空 SVG 文件)')+(res.truncated ? '\n\n/* 仅展示前 64 KiB，完整源码请下载原文件 */' : '')
+        })
+        .catch(err=>{
+          if(seq!==lbSvgLoadSeq || !lbSvgSourceMode) return
+          srcEl.textContent=`读取 SVG 源码失败：${err?.message || '未知错误'}`
+        })
+    }
+  }
+}
 
 function isLightboxItemSelectable(cur=lightboxState.items[lightboxState.index]) {
   return Boolean(lightboxState.canExec && cur && !cur.plainAsset && !String(cur.artifact || '').startsWith('inputs/'))
@@ -5213,13 +5286,23 @@ function renderLightboxFrame({bustCache=false}={}) {
   const {items,index}=lightboxState
   if(!items.length) return
   const cur=items[index]
-  const counterEl=get('lb-counter'), titleEl=get('lb-title'), imgEl=get('lb-img'), rawEl=get('lb-raw-link'), evalEl=get('lb-eval-badge')
+  const isSvg=isSvgArtifact(cur.artifact)
+  const isTranscode=isPreviewTranscodeImageArtifact(cur.artifact)
+  const fmtBadge=imageFormatBadge(cur.artifact)
+  const counterEl=get('lb-counter'), fmtEl=get('lb-fmt-badge'), titleEl=get('lb-title'), imgEl=get('lb-img'), rawEl=get('lb-raw-link'), evalEl=get('lb-eval-badge')
   const prevBtn=get('lb-prev'), nextBtn=get('lb-next')
   const wrap=get('lb-img-wrap'), statusEl=get('lb-status'), statusText=get('lb-status-text'), retryBtn=get('lb-retry')
+  if(!lbBgUserPinned) applyLightboxBg(isSvg ? 'checker' : 'dark')
+  setLightboxSvgSourceMode(false)
   if(counterEl) counterEl.textContent=`${index+1} / ${items.length}`
+  if(fmtEl) {
+    fmtEl.hidden=false
+    fmtEl.textContent=fmtBadge
+    fmtEl.classList.toggle('is-svg',isSvg)
+  }
   if(titleEl) titleEl.textContent=cur.label || cur.artifact
   if(evalEl) {
-    const isInputOrPlain=Boolean(cur.plainAsset || String(cur.artifact || '').startsWith('inputs/'))
+    const isInputOrPlain=Boolean(cur.plainAsset || String(cur.artifact || '').startsWith('inputs/') || !isStrictRasterImageArtifact(cur.artifact))
     if(isInputOrPlain) {
       evalEl.hidden=true
     } else {
@@ -5234,6 +5317,7 @@ function renderLightboxFrame({bustCache=false}={}) {
     const seq=++lbLoadSeq
     wrap?.classList.add('is-loading')
     imgEl.classList.remove('is-error')
+    imgEl.classList.toggle('is-svg',isSvg)
     if(statusEl) {statusEl.hidden=false; statusEl.classList.remove('is-err')}
     if(statusText) statusText.textContent='正在加载图片…'
     if(retryBtn) retryBtn.hidden=true
@@ -5243,20 +5327,34 @@ function renderLightboxFrame({bustCache=false}={}) {
       imgEl.classList.remove('is-error')
       if(statusEl) statusEl.hidden=true
     }
+    const baseDisplayUrl=previewImageUrlFor(cur.rawUrl,cur.artifact)
+    let triedThumbFallback=isTranscode || isSvg || /\.(gif|ico)$/i.test(String(cur.artifact || ''))
     const finishErr=()=>{
       if(seq!==lbLoadSeq) return
+      if(!triedThumbFallback) {
+        triedThumbFallback=true
+        const fb=`${cur.rawUrl}${cur.rawUrl.includes('?')?'&':'?'}thumb=1`
+        imgEl.src=bustCache ? `${fb}&_r=${Date.now()}` : fb
+        return
+      }
       wrap?.classList.remove('is-loading')
       imgEl.classList.add('is-error')
       if(statusEl) {statusEl.hidden=false; statusEl.classList.add('is-err')}
-      if(statusText) statusText.textContent='图片加载失败'
+      if(statusText) statusText.textContent=isTranscode ? '当前浏览器不支持直接解码该格式，可点击「原图」下载查看' : '图片加载失败'
       if(retryBtn) retryBtn.hidden=false
     }
     imgEl.onload=finishOk
     imgEl.onerror=finishErr
-    const targetSrc=bustCache ? `${cur.rawUrl}${cur.rawUrl.includes('?')?'&':'?'}_r=${Date.now()}` : cur.rawUrl
+    const targetSrc=bustCache ? `${baseDisplayUrl}${baseDisplayUrl.includes('?')?'&':'?'}_r=${Date.now()}` : baseDisplayUrl
     imgEl.src=targetSrc
     imgEl.alt=cur.label || cur.artifact
-    if(imgEl.complete && imgEl.naturalWidth>0) finishOk()
+    if(imgEl.complete) {
+      if(imgEl.naturalWidth>0) finishOk()
+      else if(isSvg) {
+        if(typeof imgEl.decode==='function') imgEl.decode().then(finishOk,()=>{})
+        else finishOk()
+      }
+    }
   }
   if(rawEl) rawEl.href=cur.rawUrl
   if(prevBtn) prevBtn.disabled=items.length<=1
@@ -5265,7 +5363,7 @@ function renderLightboxFrame({bustCache=false}={}) {
   if(items.length>1) {
     for(const delta of [-1,1]) {
       const neighbor=items[(index+delta+items.length)%items.length]
-      if(neighbor?.rawUrl) {const pre=new Image(); pre.src=neighbor.rawUrl}
+      if(neighbor?.rawUrl) {const pre=new Image(); pre.src=previewImageUrlFor(neighbor.rawUrl,neighbor.artifact)}
     }
   }
 }
@@ -5275,6 +5373,7 @@ function openLightbox(items,startIndex=0,canExec=false,triggerEl=null) {
   lbReturnFocusEl=triggerEl || (document.activeElement instanceof HTMLElement ? document.activeElement : null)
   const safeIdx=Math.max(0,Math.min(items.length-1,Number(startIndex)||0))
   lightboxState={items,index:safeIdx,canExec}
+  lbBgUserPinned=false
   resetLightboxZoom()
   lightboxDialog.querySelector('.lb-shell')?.classList.remove('hud-hidden')
   renderLightboxFrame()
@@ -5335,9 +5434,21 @@ get('lb-close')?.addEventListener('click',()=>{resetLightboxZoom(); lightboxDial
 get('lb-zoom-pill')?.addEventListener('click',resetLightboxZoom)
 get('lb-retry')?.addEventListener('click',()=>renderLightboxFrame({bustCache:true}))
 get('lb-select-btn')?.addEventListener('click',toggleLightboxSelection)
+get('lb-bg-group')?.addEventListener('click',e=>{
+  const btn=e.target?.closest?.('button[data-lb-bg]')
+  if(!btn) return
+  e.stopPropagation()
+  lbBgUserPinned=true
+  applyLightboxBg(btn.dataset.lbBg)
+})
+get('lb-svg-toggle')?.addEventListener('click',e=>{
+  e.stopPropagation()
+  setLightboxSvgSourceMode(!lbSvgSourceMode)
+})
 // U10: always clear zoom/pan and restore focus to the thumbnail regardless of how the dialog closed (Esc / button / backdrop)
 lightboxDialog?.addEventListener('close',()=>{
   if(lightboxDialog.open) return
+  setLightboxSvgSourceMode(false)
   resetLightboxZoom()
   get('lb-stage')?.classList.remove('panning')
   const ret=lbReturnFocusEl
@@ -5346,6 +5457,7 @@ lightboxDialog?.addEventListener('close',()=>{
 })
 lightboxDialog?.addEventListener('click',e=>{
   if(lbDragged) {lbDragged=false; return}
+  if(e.target?.closest?.('#lb-svg-source,.lb-topbar,.lb-foot')) return
   if(e.target?.id==='lb-img') {
     lightboxDialog.querySelector('.lb-shell')?.classList.toggle('hud-hidden')
     return
@@ -5380,7 +5492,7 @@ document.addEventListener('keydown',e=>{
   const touchDist=touches=>Math.hypot(touches[0].clientX-touches[1].clientX,touches[0].clientY-touches[1].clientY)
 
   stage.addEventListener('dblclick',e=>{
-    if(e.target.closest('button,a')) return
+    if(lbSvgSourceMode || e.target.closest('button,a,#lb-svg-source')) return
     e.preventDefault()
     if(lbZoom>1.05) resetLightboxZoom()
     else setLightboxZoom(2.4)
@@ -5388,14 +5500,14 @@ document.addEventListener('keydown',e=>{
 
   // U10: desktop wheel zoom + mouse drag-to-pan when zoomed
   stage.addEventListener('wheel',e=>{
-    if(!lightboxDialog?.open) return
+    if(!lightboxDialog?.open || lbSvgSourceMode) return
     e.preventDefault()
     const factor=e.deltaY<0 ? 1.18 : 1/1.18
     setLightboxZoom(lbZoom*factor)
   },{passive:false})
 
   stage.addEventListener('mousedown',e=>{
-    if(e.button!==0 || lbZoom<=1.02 || e.target.closest('button,a')) return
+    if(lbSvgSourceMode || e.button!==0 || lbZoom<=1.02 || e.target.closest('button,a,#lb-svg-source')) return
     e.preventDefault()
     mousePanning=true; lbDragged=false
     startX=e.clientX; startY=e.clientY
@@ -5419,6 +5531,7 @@ document.addEventListener('keydown',e=>{
   })
 
   stage.addEventListener('touchstart',e=>{
+    if(lbSvgSourceMode) return
     if(e.touches.length===2) {
       pinching=true; trackingSingle=false; swiping=false
       pinchStartDist=Math.max(10,touchDist(e.touches))
@@ -5861,6 +5974,7 @@ function makeSelectableThumbCard({sourceTaskId,artifact,rawUrl,caption,canExec,p
   link.title='点击放大预览（支持滚轮/双指缩放、方向键翻页与触屏滑动）'
   const thumbUrl=rawUrl+(rawUrl.includes('?')?'&':'?')+'thumb=1'
   const img=acquireThumbImg(thumbUrl,caption || artifact)
+  img.classList.toggle('is-svg',isSvgArtifact(artifact))
   link.append(img)
   link.addEventListener('click',e=>{
     e.preventDefault()
@@ -6497,8 +6611,8 @@ function renderTaskLifecycleFlow(currentTask,{parentTask=null,events=[],archives
   // Stage 3: Quality / Evaluation / Reconcile Gate
   if(isMediaTask) {
     const allOutImgs=[
-      ...(root.artifacts || []).filter(a=>isImageArtifact(a) && !a.startsWith('inputs/')),
-      ...rawKids.flatMap(c=>(c.artifacts || []).filter(a=>isImageArtifact(a) && !a.startsWith('inputs/')))
+      ...(root.artifacts || []).filter(a=>isStrictRasterImageArtifact(a) && !a.startsWith('inputs/')),
+      ...rawKids.flatMap(c=>(c.artifacts || []).filter(a=>isStrictRasterImageArtifact(a) && !a.startsWith('inputs/')))
     ]
     const allEvals=[
       ...(root.media_evaluations || []),
@@ -6689,6 +6803,7 @@ function renderGitArtifactTree(task,manifest,artifacts,selectedName,onSelectFile
         deletions:0,
         size_bytes:null,
         is_image:isImageArtifact(a),
+        is_svg:isSvgArtifact(a),
         is_video:isVideoArtifact(a),
         is_package:Boolean(classifyPackageClient(a))
       }))
@@ -6791,6 +6906,10 @@ function renderGitArtifactTree(task,manifest,artifacts,selectedName,onSelectFile
     }
     const rightMeta=make('div',null,'git-file-meta mono')
     if(f.old_path) rightMeta.append(make('span',`← ${f.old_path.split('/').pop()}`,'meta'))
+    if(f.is_image) {
+      const fSvg=Boolean(f.is_svg || isSvgArtifact(f.artifact || f.path))
+      rightMeta.append(make('span',imageFormatBadge(f.artifact || f.path),'img-format-badge'+(fSvg?' is-svg':'')))
+    }
     if((f.additions || 0)>0 || (f.deletions || 0)>0) {
       const diffSpan=make('span',null,'git-line-delta')
       if(f.additions>0) diffSpan.append(make('span',`+${f.additions}`,'git-add-num'))
@@ -7922,7 +8041,7 @@ function renderDetailPane({background=false}={}) {
 
       const selectArtifactForPreview=async name=>{
         detailCache.artifactName=name
-        if(isImageArtifact(name)) detailCache.artifactPreview={name,binary:true,image:true}
+        if(isImageArtifact(name)) detailCache.artifactPreview={name,binary:true,image:true,svg:isSvgArtifact(name)}
         else if(isVideoArtifact(name)) detailCache.artifactPreview={name,binary:true,video:true}
         else if(classifyPackageClient(name)) detailCache.artifactPreview={name,binary:true,package:true}
         else {
@@ -8041,9 +8160,11 @@ function renderDetailPane({background=false}={}) {
           imageArtifacts.forEach((imgName,idx)=>{
             const row=make('button',null,'rd-img-item'+(artifactName===imgName?' active':''))
             row.type='button'
+            const fmt=imageFormatBadge(imgName)
             row.append(
               make('span',':image:','rd-img-ic'),
               make('span',imgName,'mono rd-img-path'),
+              make('span',fmt,'img-format-badge'+(isSvgArtifact(imgName)?' is-svg':'')),
               make('span','预览大图','meta')
             )
             row.addEventListener('click',()=>openLightbox(plainLightboxItems,idx,false,row))
@@ -8059,6 +8180,13 @@ function renderDetailPane({background=false}={}) {
       // Active File Preview Area
       if(artifactName && isImageArtifact(artifactName) && !generativeMode) {
         const rawUrl=`/api/dashboard/tasks/${encodeURIComponent(t.id)}/raw?name=${encodeURIComponent(artifactName)}`
+        const isSvg=isSvgArtifact(artifactName)
+        const isTranscode=isPreviewTranscodeImageArtifact(artifactName)
+        const fmt=imageFormatBadge(artifactName)
+        const bgStateKey='img-preview-bg'
+        const bgMode=detailUiState.get(bgStateKey) || 'checker'
+        const svgViewKey=`svg-view:${t.id}:${artifactName}`
+        const svgViewMode=isSvg ? (detailUiState.get(svgViewKey) || 'graphic') : 'graphic'
         const plainItems=imageArtifacts.map(imgName=>({
           sourceTaskId:t.id,
           artifact:imgName,
@@ -8066,24 +8194,108 @@ function renderDetailPane({background=false}={}) {
           label:imgName,
           plainAsset:true
         }))
-        const previewHead=make('div',null,'section-bar')
-        previewHead.append(make('span',`图片资源预览 · ${artifactName}`,'meta mono'))
+        const openCurrentInLightbox=triggerEl=>{
+          const idx=Math.max(0,imageArtifacts.indexOf(artifactName))
+          openLightbox(plainItems.length ? plainItems : [{sourceTaskId:t.id,artifact:artifactName,rawUrl,label:artifactName,plainAsset:true}],idx,false,triggerEl)
+        }
+        const previewHead=make('div',null,'img-preview-bar')
+        const titleWrap=make('div',null,'img-preview-title')
+        titleWrap.append(
+          make('span',fmt,'img-format-badge'+(isSvg?' is-svg':'')),
+          make('span',`图片资源预览 · ${artifactName}`,'meta mono')
+        )
+        const toolsWrap=make('div',null,'img-preview-tools')
+        if(svgViewMode==='graphic') {
+          const bgSwitch=make('div',null,'img-bg-switch')
+          bgSwitch.setAttribute('role','group')
+          bgSwitch.setAttribute('aria-label','图片预览底色')
+          for(const [bId,bLabel] of [['checker','棋盘格'],['light','浅底'],['dark','深底']]) {
+            const b=make('button',bLabel); b.type='button'
+            b.setAttribute('aria-pressed',String(bgMode===bId))
+            b.addEventListener('click',()=>{
+              detailUiState.set(bgStateKey,bId)
+              renderDetailPane()
+            })
+            bgSwitch.append(b)
+          }
+          toolsWrap.append(bgSwitch)
+        }
+        if(isSvg) {
+          const modeSwitch=make('div',null,'img-bg-switch')
+          modeSwitch.setAttribute('role','group')
+          modeSwitch.setAttribute('aria-label','SVG 视图切换')
+          for(const [mId,mLabel] of [['graphic','图形预览'],['source','XML 源码']]) {
+            const b=make('button',mLabel); b.type='button'
+            b.setAttribute('aria-pressed',String(svgViewMode===mId))
+            b.addEventListener('click',()=>{
+              detailUiState.set(svgViewKey,mId)
+              renderDetailPane()
+            })
+            modeSwitch.append(b)
+          }
+          toolsWrap.append(modeSwitch)
+        }
+        const fsBtn=make('button','全屏预览','btn outline sm'); fsBtn.type='button'
+        fsBtn.addEventListener('click',()=>openCurrentInLightbox(fsBtn))
         const dlBtn=make('a',':download: 下载此图片','btn outline sm')
         dlBtn.href=`/api/dashboard/tasks/${encodeURIComponent(t.id)}/download?name=${encodeURIComponent(artifactName)}`
         dlBtn.download=artifactName.split('/').pop() || 'image'
-        previewHead.append(dlBtn)
-        const fullLink=make('a',null,'img-full-preview')
-        fullLink.href=rawUrl
-        fullLink.title='点击打开全屏预览'
-        const img=document.createElement('img')
-        img.src=rawUrl; img.alt=artifactName
-        fullLink.append(img)
-        fullLink.addEventListener('click',e=>{
-          e.preventDefault()
-          const idx=Math.max(0,imageArtifacts.indexOf(artifactName))
-          openLightbox(plainItems.length ? plainItems : [{sourceTaskId:t.id,artifact:artifactName,rawUrl,label:artifactName,plainAsset:true}],idx,false,fullLink)
-        })
-        card.append(previewHead,fullLink)
+        toolsWrap.append(fsBtn,dlBtn)
+        previewHead.append(titleWrap,toolsWrap)
+        if(isSvg && svgViewMode==='source') {
+          const artKey=`${t.id}:${t.status_version}:${artifactName}`
+          const cached=artifactTextCache.get(artKey)
+          if(cached) {
+            const txt=cached.binary
+              ? '无法以 UTF-8 文本形式解析该 SVG 文件，请点击上方「下载此图片」查看。'
+              : (cached.preview || '(空 SVG 文件)')+(cached.truncated ? '\n\n/* 仅展示前 64 KiB，完整源码请下载原文件 */' : '')
+            card.append(previewHead,keepEl(make('pre',txt,'code-box'),'artifact-pre'))
+          } else {
+            card.append(previewHead,keepEl(make('pre','正在读取 SVG XML 源码…','code-box'),'artifact-pre'))
+            if(!svgSourcePendingKeys.has(artKey)) {
+              svgSourcePendingKeys.add(artKey)
+              void api(`${taskApiPrefix()}/${t.id}/artifact?name=${encodeURIComponent(artifactName)}`)
+                .then(loaded=>{
+                  putBoundedMap(artifactTextCache,artKey,loaded || {name:artifactName,binary:false,preview:'(读取 SVG 源码失败)'},48)
+                  if(detailCache.id===t.id && detailCache.artifactName===artifactName) renderDetailPane()
+                })
+                .catch(err=>{
+                  putBoundedMap(artifactTextCache,artKey,{name:artifactName,binary:false,preview:`读取 SVG 源码失败：${err?.message || '未知错误'}`},48)
+                  if(detailCache.id===t.id && detailCache.artifactName===artifactName) renderDetailPane()
+                })
+                .finally(()=>svgSourcePendingKeys.delete(artKey))
+            }
+          }
+        } else {
+          const fullLink=make('a',null,`img-full-preview bg-${bgMode}`)
+          fullLink.href=rawUrl
+          fullLink.title='点击打开全屏预览'
+          const img=document.createElement('img')
+          if(isSvg) img.classList.add('is-svg')
+          const displaySrc=previewImageUrlFor(rawUrl,artifactName)
+          let triedFallback=isTranscode || isSvg || /\.(gif|ico)$/i.test(artifactName)
+          img.src=displaySrc; img.alt=artifactName
+          img.addEventListener('error',()=>{
+            if(!triedFallback) {
+              triedFallback=true
+              img.src=`${rawUrl}${rawUrl.includes('?')?'&':'?'}thumb=1`
+              return
+            }
+            img.hidden=true
+            if(!fullLink.querySelector('.img-preview-fallback')) {
+              const tip=make('div',isTranscode
+                ? '当前浏览器不支持直接解码该原图格式，请点击上方「下载此图片」本地查看。'
+                : '图片预览加载失败，请点击上方「下载此图片」本地查看。','img-preview-fallback')
+              fullLink.append(tip)
+            }
+          })
+          fullLink.append(img)
+          fullLink.addEventListener('click',e=>{
+            e.preventDefault()
+            openCurrentInLightbox(fullLink)
+          })
+          card.append(previewHead,fullLink)
+        }
       } else if(artifactName && isVideoArtifact(artifactName) && (!generativeMode || !videoArtifacts.includes(artifactName))) {
         const rawUrl=`/api/dashboard/tasks/${encodeURIComponent(t.id)}/raw?name=${encodeURIComponent(artifactName)}`
         card.append(createLightweightVideoPlayer({

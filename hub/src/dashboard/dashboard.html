@@ -538,6 +538,12 @@
     <header class="lb-topbar">
       <span id="lb-hint" class="meta lb-top-hint" hidden>滚轮 / + - 0 缩放 · 拖拽平移 · 方向键翻页</span>
       <div class="lb-actions">
+        <div id="lb-bg-group" class="lb-bg-switch" role="group" aria-label="画布底色">
+          <button type="button" class="btn outline sm lb-float-btn" data-lb-bg="dark" aria-pressed="true" title="深底">深</button>
+          <button type="button" class="btn outline sm lb-float-btn" data-lb-bg="checker" aria-pressed="false" title="棋盘格透明底">格</button>
+          <button type="button" class="btn outline sm lb-float-btn" data-lb-bg="light" aria-pressed="false" title="浅底">浅</button>
+        </div>
+        <button id="lb-svg-toggle" type="button" class="btn outline sm lb-float-btn" hidden title="切换 SVG 图形与 XML 源码">源码</button>
         <button id="lb-zoom-pill" type="button" class="btn outline sm lb-float-btn" hidden title="点击还原 100% 缩放">100%</button>
         <a id="lb-raw-link" class="btn outline sm lb-float-btn lb-desktop-only" target="_blank" rel="noopener noreferrer">↗ 原图</a>
         <button id="lb-close" type="button" class="btn outline sm lb-float-btn" aria-label="关闭大图">✕ 关闭</button>
@@ -548,6 +554,7 @@
       <div id="lb-img-wrap" class="lb-img-wrap">
         <img id="lb-img" alt="">
       </div>
+      <pre id="lb-svg-source" class="lb-svg-source code-box" hidden></pre>
       <div id="lb-status" class="lb-status" hidden aria-live="polite">
         <span class="boot-spinner" aria-hidden="true"></span>
         <span id="lb-status-text">正在加载图片…</span>
@@ -560,6 +567,7 @@
       <div class="lb-foot-row">
         <div class="lb-meta-left">
           <span id="lb-counter" class="tag s-ac mono">1 / 1</span>
+          <span id="lb-fmt-badge" class="img-format-badge" hidden></span>
           <span id="lb-title" class="lb-title mono"></span>
         </div>
         <div class="lb-actions">

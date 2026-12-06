@@ -42,11 +42,38 @@ export function output(task,cfg) {
   const tail=file=>redact(read(file,true,true).bytes.toString('utf8'),cfg)
   return {progress:tail(path.join(base,'workspaces',task.id,'PROGRESS.md')),log:tail(path.join(base,'logs',task.id+'.log'))}
 }
-const RAW_IMAGE_MIME={
+export const RAW_IMAGE_MIME={
   '.png':'image/png',
   '.jpg':'image/jpeg',
   '.jpeg':'image/jpeg',
-  '.webp':'image/webp'
+  '.webp':'image/webp',
+  '.gif':'image/gif',
+  '.svg':'image/svg+xml',
+  '.bmp':'image/bmp',
+  '.ico':'image/x-icon',
+  '.avif':'image/avif',
+  '.tif':'image/tiff',
+  '.tiff':'image/tiff',
+  '.heic':'image/heic',
+  '.heif':'image/heif'
+}
+export const PASSTHROUGH_THUMB_EXTS=new Set(['.svg','.gif','.ico'])
+export const ALWAYS_TRANSCODE_PREVIEW_EXTS=new Set(['.heic','.heif','.tif','.tiff'])
+export const SVG_SANDBOX_CSP="default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox"
+export const isRawImageExt=ext=>Object.hasOwn(RAW_IMAGE_MIME,String(ext || '').toLowerCase())
+export const isSvgExt=ext=>String(ext || '').toLowerCase()==='.svg'
+export function mediaSecurityHeaders(contentType) {
+  const headers={'X-Content-Type-Options':'nosniff','X-Agent-Console':'1'}
+  if(contentType==='image/svg+xml') headers['Content-Security-Policy']=SVG_SANDBOX_CSP
+  return headers
+}
+function etagHeaderMatches(ifNoneMatch,etag) {
+  if(!ifNoneMatch || !etag) return false
+  const raw=String(ifNoneMatch).trim()
+  if(raw==='*') return true
+  const norm=s=>String(s || '').trim().replace(/^W\//,'')
+  const target=norm(etag)
+  return raw.split(',').some(part=>norm(part)===target)
 }
 const RAW_VIDEO_MIME={
   '.mp4':'video/mp4',
@@ -137,8 +164,8 @@ export function rawImage(task,name,{metaOnly=false}={}) {
   const normalized=name.trim()
   if(path.isAbsolute(normalized) || normalized.split('/').some(seg=>seg==='..' || seg==='.')) fail('非法文件路径',403)
   const ext=path.extname(normalized).toLowerCase()
-  const contentType=RAW_IMAGE_MIME[ext]
-  if(!contentType) fail('仅支持 PNG/JPG/WebP 原图读取',415)
+  const contentType=Object.hasOwn(RAW_IMAGE_MIME,ext) ? RAW_IMAGE_MIME[ext] : null
+  if(!contentType) fail('仅支持常见图片格式（PNG/JPG/WebP/GIF/SVG/BMP/ICO/AVIF/TIFF/HEIC）原图读取',415)
   const allowed=(Array.isArray(task.artifacts) && task.artifacts.includes(normalized)) ||
     task.spec?.reference_image===normalized ||
     (Array.isArray(task.spec?.reference_images) && task.spec.reference_images.includes(normalized))
@@ -173,9 +200,9 @@ export function openRawMedia(task,name,{keepFd=false}={}) {
   const normalized=name.trim()
   if(path.isAbsolute(normalized) || normalized.split('/').some(seg=>seg==='..' || seg==='.')) fail('非法文件路径',403)
   const ext=path.extname(normalized).toLowerCase()
-  const isVideo=Boolean(RAW_VIDEO_MIME[ext])
-  const contentType=RAW_IMAGE_MIME[ext] || RAW_VIDEO_MIME[ext]
-  if(!contentType) fail('仅支持 PNG/JPG/WebP 图片或 MP4/WebM/MOV 视频读取',415)
+  const isVideo=Object.hasOwn(RAW_VIDEO_MIME,ext)
+  const contentType=(Object.hasOwn(RAW_IMAGE_MIME,ext) ? RAW_IMAGE_MIME[ext] : null) || (isVideo ? RAW_VIDEO_MIME[ext] : null)
+  if(!contentType) fail('仅支持常见图片（PNG/JPG/WebP/GIF/SVG/BMP/ICO/AVIF/TIFF/HEIC）或 MP4/WebM/MOV 视频读取',415)
   const allowed=(Array.isArray(task.artifacts) && task.artifacts.includes(normalized)) ||
     (!isVideo && (
       task.spec?.reference_image===normalized ||
@@ -227,7 +254,7 @@ export function openTaskDownload(task,name,{keepFd=false}={}) {
   if(real!==resolved || !real.startsWith(baseDir+path.sep)) fail('禁止访问符号链接或越界路径',403)
   const pkg=classifyPackageArtifact(normalized)
   const ext=path.extname(normalized).toLowerCase()
-  const contentType=pkg?.mime || RAW_IMAGE_MIME[ext] || RAW_VIDEO_MIME[ext] || 'application/octet-stream'
+  const contentType=pkg?.mime || (Object.hasOwn(RAW_IMAGE_MIME,ext) ? RAW_IMAGE_MIME[ext] : null) || (Object.hasOwn(RAW_VIDEO_MIME,ext) ? RAW_VIDEO_MIME[ext] : null) || 'application/octet-stream'
   const fileName=path.basename(normalized)
   const asciiFallback=fileName.replace(/[^\x20-\x7e]/g,'_').replace(/["\\]/g,'_') || 'download.bin'
   const disposition=`attachment; filename="${asciiFallback}"; filename*=UTF-8''${encodeURIComponent(fileName)}`
@@ -303,8 +330,10 @@ export function buildTaskArtifactManifest(task,diffData=null) {
     } catch {}
 
     const ext=path.extname(art).toLowerCase()
-    const isImage=Boolean(RAW_IMAGE_MIME[ext])
-    const isVideo=Boolean(RAW_VIDEO_MIME[ext])
+    const imageMime=Object.hasOwn(RAW_IMAGE_MIME,ext) ? RAW_IMAGE_MIME[ext] : null
+    const isImage=Boolean(imageMime)
+    const isSvg=ext==='.svg'
+    const isVideo=Object.hasOwn(RAW_VIDEO_MIME,ext)
     const pkg=classifyPackageArtifact(art)
     if(pkg) {
       packages.push({
@@ -338,6 +367,9 @@ export function buildTaskArtifactManifest(task,diffData=null) {
       deletions:g?.deletions || 0,
       size_bytes:sizeBytes,
       is_image:isImage,
+      is_svg:isSvg,
+      image_mime:imageMime,
+      ...(imageMime ? {mime:imageMime} : {}),
       is_video:isVideo,
       is_package:Boolean(pkg),
       ...(pkg ? {package_badge:pkg.badge} : {})
@@ -356,6 +388,8 @@ export function buildTaskArtifactManifest(task,diffData=null) {
       deletions:del.deletions || 0,
       size_bytes:null,
       is_image:false,
+      is_svg:false,
+      image_mime:null,
       is_video:false,
       is_package:false
     })
@@ -397,33 +431,44 @@ export function buildTaskArtifactManifest(task,diffData=null) {
 
 export async function rawImageThumb(task,name,{maxPx=512,ifNoneMatch=''}={}) {
   const meta=rawImage(task,name,{metaOnly:true})
-  const thumbEtag=`"th-${createHash('sha1').update(`${task.id}:${name.trim()}:${meta.size}:${meta.mtimeMs}:${maxPx}`).digest('base64url').slice(0,20)}"`
-  if(ifNoneMatch && ifNoneMatch===thumbEtag) {
-    return {notModified:true,etag:thumbEtag,contentType:'image/jpeg',isThumb:true}
+  const trimmedName=name.trim()
+  const ext=path.extname(trimmedName).toLowerCase()
+  const isPassthrough=PASSTHROUGH_THUMB_EXTS.has(ext)
+  const forceTranscode=ALWAYS_TRANSCODE_PREVIEW_EXTS.has(ext)
+  const canSips=process.platform==='darwin' && fs.existsSync('/usr/bin/sips')
+  const willTranscode=!isPassthrough && canSips && (forceTranscode || meta.size>=90*1024)
+  const hashBase=createHash('sha1').update(`${task.id}:${trimmedName}:${meta.size}:${meta.mtimeMs}:${maxPx}`).digest('base64url').slice(0,20)
+  const rawThumbEtag=`"th-raw-${hashBase}"`
+  const jpgThumbEtag=`"th-jpg-${hashBase}"`
+  if(etagHeaderMatches(ifNoneMatch,rawThumbEtag)) {
+    return {notModified:true,etag:rawThumbEtag,contentType:meta.contentType,isThumb:false}
   }
-  // Small images (< 90 KB) don't need sips transcoding
-  if(meta.size<90*1024 || process.platform!=='darwin' || !fs.existsSync('/usr/bin/sips')) {
+  if(willTranscode && etagHeaderMatches(ifNoneMatch,jpgThumbEtag)) {
+    return {notModified:true,etag:jpgThumbEtag,contentType:'image/jpeg',isThumb:true}
+  }
+  // SVG/GIF/ICO always bypass sips (preserve vector, animation & icon); small non-transcode raster images (< 90 KB) also passthrough
+  if(!willTranscode) {
     const raw=rawImage(task,name)
-    return {bytes:raw.bytes,contentType:raw.contentType,isThumb:false,etag:thumbEtag}
+    return {bytes:raw.bytes,contentType:raw.contentType,isThumb:false,etag:rawThumbEtag}
   }
   const ws=path.join(resolveHubRoot(root),'workspaces',task.id)
   const thumbDir=path.join(ws,'.thumbs')
-  const keyHash=createHash('sha256').update(`${name}:${meta.size}:${meta.mtimeMs}:${maxPx}`).digest('hex').slice(0,24)
+  const keyHash=createHash('sha256').update(`${trimmedName}:${meta.size}:${meta.mtimeMs}:${maxPx}`).digest('hex').slice(0,24)
   const thumbFile=path.join(thumbDir,`${keyHash}.jpg`)
   try {
     if(fs.existsSync(thumbFile)) {
       const st=fs.lstatSync(thumbFile)
       if(st.isFile() && !st.isSymbolicLink() && st.size>0) {
-        return {bytes:fs.readFileSync(thumbFile),contentType:'image/jpeg',isThumb:true,etag:thumbEtag}
+        return {bytes:fs.readFileSync(thumbFile),contentType:'image/jpeg',isThumb:true,etag:jpgThumbEtag}
       }
     }
   } catch {}
 
   if(thumbInflight.has(thumbFile)) return thumbInflight.get(thumbFile)
   const job=(async()=>{
+    const tmpOut=path.join(thumbDir,`.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2,8)}.jpg`)
     try {
       fs.mkdirSync(thumbDir,{recursive:true,mode:0o700})
-      const tmpOut=path.join(thumbDir,`.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2,8)}.jpg`)
       await execFileAsync('/usr/bin/sips',[
         '-Z',String(maxPx),
         '-s','format','jpeg',
@@ -433,10 +478,11 @@ export async function rawImageThumb(task,name,{maxPx=512,ifNoneMatch=''}={}) {
       ],{timeout:8000})
       const bytes=fs.readFileSync(tmpOut)
       fs.renameSync(tmpOut,thumbFile)
-      return {bytes,contentType:'image/jpeg',isThumb:true,etag:thumbEtag}
+      return {bytes,contentType:'image/jpeg',isThumb:true,etag:jpgThumbEtag}
     } catch {
+      try {if(fs.existsSync(tmpOut)) fs.unlinkSync(tmpOut)} catch {}
       const raw=rawImage(task,name)
-      return {bytes:raw.bytes,contentType:raw.contentType,isThumb:false,etag:thumbEtag}
+      return {bytes:raw.bytes,contentType:raw.contentType,isThumb:false,etag:rawThumbEtag}
     } finally {
       thumbInflight.delete(thumbFile)
     }

@@ -247,7 +247,7 @@ internal fun buildTaskPipelineNodesFromMaps(
     }
 
     fun countOutImgs(obj: Map<String, Any?>): Int =
-        obj.strList("artifacts").count { isImageArtifactName(it) && !it.startsWith("inputs/") }
+        obj.strList("artifacts").count { isStrictRasterImageArtifactName(it) && !it.startsWith("inputs/") }
 
     fun isGenMediaMap(obj: Map<String, Any?>): Boolean {
         if (obj.str("task_type") in listOf("image", "video")) return true

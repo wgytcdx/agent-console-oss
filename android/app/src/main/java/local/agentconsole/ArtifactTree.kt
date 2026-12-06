@@ -111,6 +111,8 @@ internal data class ArtifactTreeEntry(
     val deletions: Int = 0,
     val sizeBytes: Long? = null,
     val isImage: Boolean = false,
+    val isSvg: Boolean = false,
+    val imageMime: String? = null,
     val isVideo: Boolean = false,
     val isPackage: Boolean = false
 )
@@ -170,6 +172,11 @@ internal fun parseArtifactManifest(manifestJson: JSONObject?, fallbackArtifacts:
                 val obj = entArr.optJSONObject(idx) ?: return@mapNotNull null
                 val p = obj.optString("path").trim().ifEmpty { obj.optString("artifact").trim() }
                 if (p.isEmpty()) return@mapNotNull null
+                val isImg = obj.optBoolean("is_image", isImageArtifactName(p))
+                val isSvg = obj.optBoolean("is_svg", isSvgArtifactName(p))
+                val imgMime = obj.nullableString("image_mime")
+                    ?: obj.nullableString("mime")
+                    ?: if (isImg) imageMimeTypeForName(p) else null
                 ArtifactTreeEntry(
                     path = p,
                     artifact = obj.optString("artifact").trim().ifEmpty { p },
@@ -178,7 +185,9 @@ internal fun parseArtifactManifest(manifestJson: JSONObject?, fallbackArtifacts:
                     additions = obj.optInt("additions", 0),
                     deletions = obj.optInt("deletions", 0),
                     sizeBytes = if (obj.has("size_bytes") && !obj.isNull("size_bytes")) obj.optLong("size_bytes") else null,
-                    isImage = obj.optBoolean("is_image", isImageArtifactName(p)),
+                    isImage = isImg,
+                    isSvg = isSvg,
+                    imageMime = imgMime,
                     isVideo = obj.optBoolean("is_video", isVideoArtifactName(p)),
                     isPackage = obj.optBoolean("is_package", classifyPackageArtifactName(p) != null)
                 )
@@ -204,11 +213,14 @@ internal fun parseArtifactManifest(manifestJson: JSONObject?, fallbackArtifacts:
         )
     }
     val entries = fallbackArtifacts.map { nm ->
+        val isImg = isImageArtifactName(nm)
         ArtifactTreeEntry(
             path = nm,
             artifact = nm,
             status = "added",
-            isImage = isImageArtifactName(nm),
+            isImage = isImg,
+            isSvg = isSvgArtifactName(nm),
+            imageMime = if (isImg) imageMimeTypeForName(nm) else null,
             isVideo = isVideoArtifactName(nm),
             isPackage = classifyPackageArtifactName(nm) != null
         )
@@ -291,7 +303,7 @@ private fun collectAllDirPaths(dirs: List<CompactDirNode>, out: MutableList<Stri
     }
 }
 
-private fun shareDownloadedPackage(context: Context, file: File, mime: String) {
+internal fun shareDownloadedPackage(context: Context, file: File, mime: String) {
     val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
     val send = Intent(Intent.ACTION_SEND).apply {
         type = mime.ifBlank { "application/octet-stream" }
@@ -505,7 +517,8 @@ internal fun GitArtifactTreeSection(
                         ) {
                             InlineIcon(UiIcons.Image, p.muted, 14.dp)
                             Mono(img.path, color = p.text, size = 12.sp, modifier = Modifier.weight(1f))
-                            Muted(if (active) "收起预览" else "预览", maxLines = 1)
+                            StatusTag(imageFormatBadgeLabel(img.artifact), if (img.isSvg) Tone.INFO else Tone.NEU)
+                            Muted(if (active) "收起" else "预览", maxLines = 1)
                         }
                     }
                 }
@@ -606,6 +619,9 @@ internal fun GitArtifactTreeSection(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
+                if (entry.isImage) {
+                    StatusTag(imageFormatBadgeLabel(entry.artifact), if (entry.isSvg) Tone.INFO else Tone.NEU)
+                }
                 if (entry.additions > 0 || entry.deletions > 0) {
                     Num("+${entry.additions}/-${entry.deletions}", size = 10.5.sp, color = p.muted)
                 } else {

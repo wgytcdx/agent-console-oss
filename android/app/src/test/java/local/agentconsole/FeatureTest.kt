@@ -626,4 +626,119 @@ class FeatureTest {
             resolveCreatedTaskIdFromFields(parentId = "null", taskPayloadId = "wrapped-task-002", rootId = null)
         )
     }
+
+    @Test fun supportsCommonImagesAndSvgDisplayWithoutBreakingStrictEvalGate() {
+        // 1) Display image formats cover common raster + SVG while strict raster remains png/jpg/jpeg/webp only
+        val strictFormats = listOf("outputs/a.png", "outputs/b.jpg", "outputs/c.JPEG", "outputs/d.webp")
+        val extendedFormats = listOf(
+            "outputs/anim.gif", "outputs/diagram.svg", "outputs/ICON.SVG", "outputs/raw.bmp",
+            "outputs/favicon.ico", "outputs/modern.avif", "outputs/scan.tif", "outputs/scan.TIFF",
+            "outputs/photo.heic", "outputs/photo.HEIF"
+        )
+        for (f in strictFormats) {
+            assertTrue("$f should be displayable image", isImageArtifactName(f))
+            assertTrue("$f should be strict raster", isStrictRasterImageArtifactName(f))
+        }
+        for (f in extendedFormats) {
+            assertTrue("$f should be displayable image", isImageArtifactName(f))
+            assertFalse("$f must NOT be treated as strict eval raster", isStrictRasterImageArtifactName(f))
+        }
+        assertFalse(isImageArtifactName("REPLY.md"))
+        assertFalse(isImageArtifactName("outputs/clip.mp4"))
+        assertFalse(isImageArtifactName("outputs/bundle.zip"))
+
+        assertTrue(isSvgArtifactName("outputs/arch.svg"))
+        assertTrue(isSvgArtifactName("outputs/ARCH.SVG"))
+        assertFalse(isSvgArtifactName("outputs/photo.png"))
+
+        assertTrue(isWebViewImageArtifactName("outputs/arch.svg"))
+        assertTrue(isWebViewImageArtifactName("outputs/anim.gif"))
+        assertTrue(isWebViewImageArtifactName("outputs/favicon.ico"))
+        assertFalse(isWebViewImageArtifactName("outputs/photo.png"))
+        assertFalse(isWebViewImageArtifactName("outputs/photo.heic"))
+
+        assertTrue(isServerTranscodePreviewImageName("outputs/photo.heic"))
+        assertTrue(isServerTranscodePreviewImageName("outputs/photo.HEIF"))
+        assertTrue(isServerTranscodePreviewImageName("outputs/scan.tif"))
+        assertTrue(isServerTranscodePreviewImageName("outputs/scan.tiff"))
+        assertFalse(isServerTranscodePreviewImageName("outputs/arch.svg"))
+
+        assertTrue(hasAlphaChannelImageName("outputs/logo.png"))
+        assertTrue(hasAlphaChannelImageName("outputs/logo.webp"))
+        assertTrue(hasAlphaChannelImageName("outputs/anim.gif"))
+        assertTrue(hasAlphaChannelImageName("outputs/next.avif"))
+        assertFalse(hasAlphaChannelImageName("outputs/photo.jpg"))
+
+        assertEquals("SVG", imageFormatBadgeLabel("outputs/logo.svg"))
+        assertEquals("JPG", imageFormatBadgeLabel("outputs/photo.jpeg"))
+        assertEquals("TIF", imageFormatBadgeLabel("outputs/scan.tiff"))
+        assertEquals("AVIF", imageFormatBadgeLabel("outputs/next.avif"))
+        assertEquals("image/svg+xml", imageMimeTypeForName("outputs/logo.svg"))
+        assertEquals("image/gif", imageMimeTypeForName("outputs/anim.gif"))
+        assertEquals("image/x-icon", imageMimeTypeForName("outputs/favicon.ico"))
+        assertEquals("image/avif", imageMimeTypeForName("outputs/next.avif"))
+        assertEquals("image/heic", imageMimeTypeForName("outputs/shot.heic"))
+
+        // 2) Sandboxed WebView HTML wrapper enforces CSP, uses <img data:...>, and strips unsafe characters
+        val svgHtml = buildSandboxedMediaHtml(
+            mimeType = "image/svg+xml",
+            base64Data = "PHN2Zz48L3N2Zz4=\" onload=\"alert(1)",
+            backdrop = ImagePreviewBackdrop.CHECKER,
+            isSvg = true
+        )
+        assertTrue(svgHtml.contains("default-src 'none'"))
+        assertTrue(svgHtml.contains("img-src data:"))
+        assertTrue(svgHtml.contains("conic-gradient"))
+        assertTrue(svgHtml.contains("src=\"data:image/svg+xml;base64,"))
+        assertFalse("Must not allow attribute breakout", svgHtml.contains("onload=\"alert"))
+        assertFalse("Must not inline raw <script> tag", svgHtml.contains("<script"))
+
+        val badMimeHtml = buildSandboxedMediaHtml(
+            mimeType = "text/html",
+            base64Data = "AAAA",
+            backdrop = ImagePreviewBackdrop.DARK,
+            isSvg = true
+        )
+        assertTrue("Disallowed MIME falls back safely to image/svg+xml", badMimeHtml.contains("data:image/svg+xml;base64,AAAA"))
+        assertTrue(badMimeHtml.contains("background:#0f172a;"))
+
+        // 3) SVG UTF-8 source preview helper
+        val sampleSvg = "<svg viewBox=\"0 0 10 10\"><circle cx=\"5\" cy=\"5\" r=\"4\"/></svg>"
+        assertEquals(sampleSvg, decodeSvgSourcePreview(sampleSvg.toByteArray(Charsets.UTF_8)))
+        assertEquals("(空 SVG 文件)", decodeSvgSourcePreview(ByteArray(0)))
+        assertTrue(decodeSvgSourcePreview(byteArrayOf(0, 1, 2)).contains("无法以 UTF-8"))
+        val oversized = ("a".repeat(70000)).toByteArray(Charsets.UTF_8)
+        assertTrue(decodeSvgSourcePreview(oversized).contains("仅展示前 64 KiB"))
+
+        // 4) Artifact manifest fallback populates isImage / isSvg / imageMime accurately
+        val manifest = parseArtifactManifest(
+            manifestJson = null,
+            fallbackArtifacts = listOf("outputs/arch.svg", "outputs/anim.gif", "outputs/photo.heic", "REPLY.md")
+        )
+        val byPath = manifest.entries.associateBy { it.path }
+        assertTrue(byPath.getValue("outputs/arch.svg").isImage)
+        assertTrue(byPath.getValue("outputs/arch.svg").isSvg)
+        assertEquals("image/svg+xml", byPath.getValue("outputs/arch.svg").imageMime)
+        assertTrue(byPath.getValue("outputs/anim.gif").isImage)
+        assertFalse(byPath.getValue("outputs/anim.gif").isSvg)
+        assertEquals("image/gif", byPath.getValue("outputs/anim.gif").imageMime)
+        assertTrue(byPath.getValue("outputs/photo.heic").isImage)
+        assertEquals("image/heic", byPath.getValue("outputs/photo.heic").imageMime)
+        assertFalse(byPath.getValue("REPLY.md").isImage)
+        assertFalse(byPath.getValue("REPLY.md").isSvg)
+
+        // 5) Pipeline visual evaluation node counts strict raster images only (ignores SVG/GIF)
+        val genTask = mapOf(
+            "id" to "g1111111",
+            "status" to "待验收",
+            "task_type" to "image",
+            "assignee" to "cloudbase-image",
+            "artifacts" to listOf("outputs/gen-01.png", "outputs/diagram.svg", "outputs/preview.gif"),
+            "media_evaluations" to listOf(mapOf("artifact" to "outputs/gen-01.png", "score" to 94))
+        )
+        val pipeNodes = buildTaskPipelineNodesFromMaps(genTask, listOf(genTask), emptyList())
+        val evalNode = pipeNodes.first { it.title == "视觉评图" }
+        assertEquals(PipeNodeState.DONE, evalNode.state)
+        assertEquals("1 张已评", evalNode.subtitle)
+    }
 }

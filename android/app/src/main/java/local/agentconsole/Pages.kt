@@ -702,10 +702,36 @@ fun Detail(t: JSONObject, all: List<JSONObject>, events: List<JSONObject>, outpu
             refs.toList()
         }
         if (hub != null && inputRefNames.isNotEmpty()) {
+            val refCtx = LocalContext.current
             var previewRef by rememberSaveable(id) { mutableStateOf<String?>(null) }
             var previewRefBmp by remember(id, previewRef) { mutableStateOf<ImageBitmap?>(null) }
+            var previewRefBytes by remember(id, previewRef) { mutableStateOf<ByteArray?>(null) }
+            var refLightboxIdx by remember(id) { mutableStateOf<Int?>(null) }
+            val refPhotos = remember(id, inputRefNames) {
+                inputRefNames.map { r ->
+                    GalleryPhoto(
+                        sourceTaskId = id,
+                        artifact = r,
+                        channelTitle = "参考图",
+                        shortCaption = r.substringAfterLast('/'),
+                        plainAsset = true
+                    )
+                }
+            }
             LaunchedEffect(previewRef) {
-                previewRefBmp = previewRef?.let { nm -> runCatching { hub.loadTaskBitmap(id, nm, maxDimPx = 1400) }.getOrNull() }
+                previewRefBmp = null
+                previewRefBytes = null
+                previewRef?.let { nm ->
+                    if (isWebViewImageArtifactName(nm)) {
+                        previewRefBytes = runCatching {
+                            hub.loadTaskArtifactBytes(id, nm, thumb = false, cacheDir = refCtx.cacheDir)
+                        }.getOrNull()
+                    } else {
+                        previewRefBmp = runCatching {
+                            hub.loadTaskBitmap(id, nm, maxDimPx = 1400, cacheDir = refCtx.cacheDir)
+                        }.getOrNull()
+                    }
+                }
             }
             Column(
                 Modifier.fillMaxWidth().clip(tk.shapeSm).background(p.surface2).padding(10.dp),
@@ -721,14 +747,46 @@ fun Detail(t: JSONObject, all: List<JSONObject>, events: List<JSONObject>, outpu
                         FilterPill(shortRef, previewRef == rName, { previewRef = if (previewRef == rName) null else rName })
                     }
                 }
-                if (previewRef != null && previewRefBmp != null) {
-                    Image(
-                        bitmap = previewRefBmp!!,
-                        contentDescription = previewRef,
-                        modifier = Modifier.fillMaxWidth().heightIn(max = 280.dp).clip(tk.shapeSm).background(p.surface),
-                        contentScale = ContentScale.Fit
-                    )
+                val curRef = previewRef
+                if (curRef != null) {
+                    val curIdx = inputRefNames.indexOf(curRef).coerceAtLeast(0)
+                    if (isWebViewImageArtifactName(curRef) && previewRefBytes != null) {
+                        Box(
+                            Modifier.fillMaxWidth()
+                                .height(260.dp)
+                                .clip(tk.shapeSm)
+                                .imagePreviewBackdrop(ImagePreviewBackdrop.CHECKER)
+                                .clickable { refLightboxIdx = curIdx }
+                        ) {
+                            SandboxedSvgOrGifView(
+                                bytes = previewRefBytes!!,
+                                artifactName = curRef,
+                                backdrop = ImagePreviewBackdrop.CHECKER,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                    } else if (previewRefBmp != null) {
+                        Image(
+                            bitmap = previewRefBmp!!,
+                            contentDescription = curRef,
+                            modifier = Modifier.fillMaxWidth()
+                                .heightIn(max = 280.dp)
+                                .clip(tk.shapeSm)
+                                .imagePreviewBackdrop(ImagePreviewBackdrop.CHECKER)
+                                .clickable { refLightboxIdx = curIdx },
+                            contentScale = ContentScale.Fit
+                        )
+                    }
                 }
+            }
+            val openRefIdx = refLightboxIdx
+            if (openRefIdx != null && refPhotos.isNotEmpty()) {
+                LightboxPagerDialog(
+                    photos = refPhotos,
+                    initialIndex = openRefIdx.coerceIn(0, refPhotos.lastIndex),
+                    hub = hub,
+                    onDismiss = { refLightboxIdx = null }
+                )
             }
         }
 
@@ -1178,19 +1236,69 @@ fun Detail(t: JSONObject, all: List<JSONObject>, events: List<JSONObject>, outpu
             val revProg = remember(prog) { reverseProgressMarkdown(prog) }
             CollapsibleMarkdown("prog:$id", revProg, collapsedLines = 10)
         } else Muted("暂无进度记录")
+        val artCtx = LocalContext.current
         var opened by rememberSaveable(id) { mutableStateOf<String?>(null) }
         LaunchedEffect(outputArtifactNames) {
             if (opened != null && opened !in outputArtifactNames) opened = null
         }
         var content by remember(id, opened) { mutableStateOf("") }
         var openedBitmap by remember(id, opened) { mutableStateOf<ImageBitmap?>(null) }
+        var openedMediaBytes by remember(id, opened) { mutableStateOf<ByteArray?>(null) }
+        var loadingMedia by remember(id, opened) { mutableStateOf(false) }
+        var mediaLoadFailed by remember(id, opened) { mutableStateOf(false) }
+        var mediaRetryTick by remember(id, opened) { mutableIntStateOf(0) }
+        var backdropKey by rememberSaveable(id) { mutableStateOf(ImagePreviewBackdrop.CHECKER.key) }
+        var svgSourceMode by rememberSaveable(id, opened) { mutableStateOf(false) }
         var fullHeight by rememberSaveable(id, opened) { mutableStateOf(false) }
-        LaunchedEffect(opened) {
+        var assetLightboxIndex by remember(id) { mutableStateOf<Int?>(null) }
+
+        val plainImageArtifacts = remember(outputArtifactNames) {
+            outputArtifactNames.filter { isImageArtifactName(it) }
+        }
+        val plainLightboxPhotos = remember(id, plainImageArtifacts) {
+            plainImageArtifacts.map { art ->
+                GalleryPhoto(
+                    sourceTaskId = id,
+                    artifact = art,
+                    channelTitle = "产物",
+                    shortCaption = art.substringAfterLast('/'),
+                    plainAsset = true
+                )
+            }
+        }
+
+        LaunchedEffect(opened, mediaRetryTick) {
             openedBitmap = null
+            openedMediaBytes = null
+            loadingMedia = false
+            mediaLoadFailed = false
             opened?.let { name ->
                 if (hub != null && isImageArtifactName(name)) {
-                    openedBitmap = runCatching { hub.loadTaskBitmap(id, name, maxDimPx = 1600) }.getOrNull()
-                    if (openedBitmap == null) content = "读取图片产物失败"
+                    loadingMedia = true
+                    try {
+                        if (isWebViewImageArtifactName(name)) {
+                            openedMediaBytes = hub.loadTaskArtifactBytes(id, name, thumb = false, cacheDir = artCtx.cacheDir)
+                            if (openedMediaBytes == null) {
+                                mediaLoadFailed = true
+                                content = "读取图片产物失败"
+                            } else if (isSvgArtifactName(name)) {
+                                content = decodeSvgSourcePreview(openedMediaBytes!!)
+                            }
+                        } else {
+                            openedBitmap = hub.loadTaskBitmap(id, name, maxDimPx = 1600, cacheDir = artCtx.cacheDir)
+                            if (openedBitmap == null) {
+                                mediaLoadFailed = true
+                                content = "当前设备无法直接解码该图片产物"
+                            }
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        mediaLoadFailed = true
+                        content = "读取图片产物失败"
+                    } finally {
+                        loadingMedia = false
+                    }
                 } else if (hub != null && isVideoArtifactName(name)) {
                     content = ""
                 } else if (classifyPackageArtifactName(name) != null) {
@@ -1232,13 +1340,123 @@ fun Detail(t: JSONObject, all: List<JSONObject>, events: List<JSONObject>, outpu
                     artifact = it,
                     caption = it.substringAfterLast('/')
                 )
-            } else if (openedBitmap != null) {
-                Image(
-                    bitmap = openedBitmap!!,
-                    contentDescription = it,
-                    modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp).clip(tk.shapeSm).background(p.surface2),
-                    contentScale = ContentScale.Fit
-                )
+            } else if (hub != null && isImageArtifactName(it)) {
+                val isSvg = isSvgArtifactName(it)
+                val isWebViewImg = isWebViewImageArtifactName(it)
+                val backdrop = ImagePreviewBackdrop.fromKey(backdropKey)
+                val openFullscreen: () -> Unit = {
+                    val idx = plainImageArtifacts.indexOf(it).coerceAtLeast(0)
+                    assetLightboxIndex = idx
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        StatusTag(imageFormatBadgeLabel(it), if (isSvg) Tone.INFO else Tone.NEU)
+                        if (!isSvg || !svgSourceMode) {
+                            for (opt in ImagePreviewBackdrop.entries) {
+                                FilterPill(opt.label, backdrop == opt, { backdropKey = opt.key })
+                            }
+                        }
+                        if (isSvg) {
+                            FilterPill(
+                                if (svgSourceMode) "切回图形" else "XML 源码",
+                                svgSourceMode,
+                                { svgSourceMode = !svgSourceMode }
+                            )
+                        }
+                        AppButton(
+                            text = "全屏放大",
+                            onClick = openFullscreen,
+                            kind = BtnKind.OUTLINE,
+                            small = true,
+                            icon = UiIcons.Fullscreen
+                        )
+                    }
+                    when {
+                        isSvg && svgSourceMode -> {
+                            val srcText = content.ifBlank { if (loadingMedia) "正在读取 SVG 源码…" else "(空 SVG 文件)" }
+                            val srcLines = remember(srcText) { srcText.lines() }
+                            val isLongSrc = srcLines.size > 32 || srcText.length > 1400
+                            val shownSrc = remember(srcText, fullHeight, isLongSrc) {
+                                if (isLongSrc && !fullHeight) srcLines.take(32).joinToString("\n") + "\n…（已折叠，点击展开全文）" else srcText
+                            }
+                            if (isLongSrc) {
+                                AppButton(
+                                    if (fullHeight) "收起长文本" else "展开全文（共 ${srcLines.size} 行）",
+                                    { fullHeight = !fullHeight },
+                                    kind = BtnKind.GHOST,
+                                    small = true
+                                )
+                            }
+                            Box(Modifier.fillMaxWidth().background(p.surface2, tk.shapeSm).padding(10.dp).animateContentSize()) {
+                                Mono(shownSrc, color = p.text, lines = if (fullHeight) 2000 else 36)
+                            }
+                        }
+                        loadingMedia -> {
+                            Box(
+                                Modifier.fillMaxWidth()
+                                    .height(200.dp)
+                                    .clip(tk.shapeSm)
+                                    .background(p.surface2),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                CircularProgressIndicator(Modifier.size(24.dp), color = p.accent, strokeWidth = 2.dp)
+                            }
+                        }
+                        isWebViewImg && openedMediaBytes != null -> {
+                            Box(
+                                Modifier.fillMaxWidth()
+                                    .height(300.dp)
+                                    .clip(tk.shapeSm)
+                                    .border(1.dp, p.border, tk.shapeSm)
+                                    .imagePreviewBackdrop(backdrop)
+                                    .clickable(onClick = openFullscreen)
+                            ) {
+                                SandboxedSvgOrGifView(
+                                    bytes = openedMediaBytes!!,
+                                    artifactName = it,
+                                    backdrop = backdrop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
+                        }
+                        openedBitmap != null -> {
+                            Box(
+                                Modifier.fillMaxWidth()
+                                    .heightIn(min = 140.dp, max = 420.dp)
+                                    .clip(tk.shapeSm)
+                                    .border(1.dp, p.border, tk.shapeSm)
+                                    .imagePreviewBackdrop(backdrop)
+                                    .clickable(onClick = openFullscreen)
+                                    .padding(6.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Image(
+                                    bitmap = openedBitmap!!,
+                                    contentDescription = it,
+                                    modifier = Modifier.fillMaxWidth().heightIn(max = 408.dp),
+                                    contentScale = ContentScale.Fit
+                                )
+                            }
+                        }
+                        mediaLoadFailed -> {
+                            Column(
+                                Modifier.fillMaxWidth()
+                                    .clip(tk.shapeSm)
+                                    .background(p.surface2)
+                                    .padding(12.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Muted(content.ifBlank { "图片产物预览加载失败" })
+                                AppButton("重新加载", { mediaRetryTick++ }, kind = BtnKind.OUTLINE, small = true, icon = Icons.Default.Refresh)
+                            }
+                        }
+                    }
+                }
             } else if (it.endsWith(".md")) {
                 Box(Modifier.fillMaxWidth().background(p.surface2, tk.shapeSm).padding(10.dp).animateContentSize()) {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1263,6 +1481,15 @@ fun Detail(t: JSONObject, all: List<JSONObject>, events: List<JSONObject>, outpu
                     Mono(shownText, color = p.text, lines = if (fullHeight) 2000 else 36)
                 }
             }
+        }
+        val openAssetLbIdx = assetLightboxIndex
+        if (hub != null && openAssetLbIdx != null && plainLightboxPhotos.isNotEmpty()) {
+            LightboxPagerDialog(
+                photos = plainLightboxPhotos,
+                initialIndex = openAssetLbIdx.coerceIn(0, plainLightboxPhotos.lastIndex),
+                hub = hub,
+                onDismiss = { assetLightboxIndex = null }
+            )
         }
     }
     Panel {

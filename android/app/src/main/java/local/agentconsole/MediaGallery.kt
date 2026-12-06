@@ -1,8 +1,15 @@
 package local.agentconsole
 
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.net.Uri
+import android.os.Build
 import android.util.LruCache
+import android.view.MotionEvent
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -21,6 +28,7 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -31,6 +39,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
@@ -49,10 +60,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import java.io.ByteArrayInputStream
 import java.io.File
+import java.nio.ByteBuffer
 import java.security.MessageDigest
+import java.util.Base64
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
@@ -67,10 +83,202 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
-private val IMAGE_EXT_REGEX = Regex("""\.(png|jpe?g|webp)$""", RegexOption.IGNORE_CASE)
+private val STRICT_RASTER_IMAGE_EXT_REGEX = Regex("""\.(png|jpe?g|webp)$""", RegexOption.IGNORE_CASE)
+private val IMAGE_EXT_REGEX = Regex("""\.(png|jpe?g|webp|gif|svg|bmp|ico|avif|tiff?|heic|heif)$""", RegexOption.IGNORE_CASE)
+private val SVG_EXT_REGEX = Regex("""\.svg$""", RegexOption.IGNORE_CASE)
+private val WEBVIEW_IMAGE_EXT_REGEX = Regex("""\.(svg|gif|ico)$""", RegexOption.IGNORE_CASE)
+private val SERVER_TRANSCODE_IMAGE_EXT_REGEX = Regex("""\.(heic|heif|tiff?)$""", RegexOption.IGNORE_CASE)
+private val ALPHA_IMAGE_EXT_REGEX = Regex("""\.(png|webp|gif|svg|ico|avif)$""", RegexOption.IGNORE_CASE)
+
+internal fun isStrictRasterImageArtifactName(name: String): Boolean =
+    STRICT_RASTER_IMAGE_EXT_REGEX.containsMatchIn(name.trim())
 
 internal fun isImageArtifactName(name: String): Boolean =
     IMAGE_EXT_REGEX.containsMatchIn(name.trim())
+
+internal fun isSvgArtifactName(name: String): Boolean =
+    SVG_EXT_REGEX.containsMatchIn(name.trim())
+
+internal fun isWebViewImageArtifactName(name: String): Boolean =
+    WEBVIEW_IMAGE_EXT_REGEX.containsMatchIn(name.trim())
+
+internal fun isServerTranscodePreviewImageName(name: String): Boolean =
+    SERVER_TRANSCODE_IMAGE_EXT_REGEX.containsMatchIn(name.trim())
+
+internal fun hasAlphaChannelImageName(name: String): Boolean =
+    ALPHA_IMAGE_EXT_REGEX.containsMatchIn(name.trim())
+
+internal fun imageFormatBadgeLabel(name: String): String {
+    val ext = name.trim().substringAfterLast('.', "").lowercase(Locale.US)
+    return when (ext) {
+        "jpeg" -> "JPG"
+        "tiff" -> "TIF"
+        "" -> "IMG"
+        else -> ext.uppercase(Locale.US)
+    }
+}
+
+internal fun imageMimeTypeForName(name: String): String = when (
+    name.trim().substringAfterLast('.', "").lowercase(Locale.US)
+) {
+    "png" -> "image/png"
+    "jpg", "jpeg" -> "image/jpeg"
+    "webp" -> "image/webp"
+    "gif" -> "image/gif"
+    "svg" -> "image/svg+xml"
+    "bmp" -> "image/bmp"
+    "ico" -> "image/x-icon"
+    "avif" -> "image/avif"
+    "tif", "tiff" -> "image/tiff"
+    "heic" -> "image/heic"
+    "heif" -> "image/heif"
+    else -> "application/octet-stream"
+}
+
+internal enum class ImagePreviewBackdrop(val key: String, val label: String, val shortLabel: String) {
+    CHECKER("checker", "棋盘格", "格"),
+    LIGHT("light", "浅底", "浅"),
+    DARK("dark", "深底", "深");
+
+    companion object {
+        fun fromKey(key: String?): ImagePreviewBackdrop =
+            entries.firstOrNull { it.key == key } ?: CHECKER
+    }
+}
+
+private val ALLOWED_WEBVIEW_MIMES = setOf(
+    "image/svg+xml",
+    "image/gif",
+    "image/x-icon",
+    "image/png",
+    "image/jpeg",
+    "image/webp",
+    "image/bmp",
+    "image/avif"
+)
+
+internal fun buildSandboxedMediaHtml(
+    mimeType: String,
+    base64Data: String,
+    backdrop: ImagePreviewBackdrop,
+    isSvg: Boolean
+): String {
+    val safeMime = mimeType.trim().lowercase(Locale.US).takeIf { it in ALLOWED_WEBVIEW_MIMES }
+        ?: if (isSvg) "image/svg+xml" else "image/png"
+    val safeB64 = base64Data.replace(Regex("[^A-Za-z0-9+/=]"), "")
+    val bgCss = when (backdrop) {
+        ImagePreviewBackdrop.CHECKER ->
+            "background-color:#f8fafc;background-image:conic-gradient(#cbd5e1 25%,#f8fafc 0 50%,#cbd5e1 0 75%,#f8fafc 0);background-size:16px 16px;"
+        ImagePreviewBackdrop.LIGHT -> "background:#f8fafc;"
+        ImagePreviewBackdrop.DARK -> "background:#0f172a;"
+    }
+    val imgCss = when {
+        isSvg -> "width:100%;height:100%;object-fit:contain;display:block;"
+        safeMime == "image/x-icon" -> "max-width:100%;max-height:100%;min-width:48px;min-height:48px;object-fit:contain;display:block;"
+        else -> "max-width:100%;max-height:100%;object-fit:contain;display:block;"
+    }
+    return """<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:;"><style>html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;display:flex;align-items:center;justify-content:center;$bgCss}img{$imgCss}</style></head><body><img src="data:$safeMime;base64,$safeB64" alt=""></body></html>"""
+}
+
+internal fun decodeSvgSourcePreview(bytes: ByteArray, maxBytes: Int = 65536): String {
+    if (bytes.isEmpty()) return "(空 SVG 文件)"
+    val truncated = bytes.size > maxBytes
+    val slice = if (truncated) bytes.copyOf(maxBytes) else bytes
+    if (slice.any { it == 0.toByte() }) return "无法以 UTF-8 文本形式解析该 SVG 文件。"
+    val text = slice.toString(Charsets.UTF_8)
+    return if (truncated) "$text\n\n/* 仅展示前 ${maxBytes / 1024} KiB，完整源码可保存或分享原文件查看 */" else text
+}
+
+internal fun Modifier.imagePreviewBackdrop(backdrop: ImagePreviewBackdrop): Modifier = when (backdrop) {
+    ImagePreviewBackdrop.LIGHT -> this.background(Color(0xFFF8FAFC))
+    ImagePreviewBackdrop.DARK -> this.background(Color(0xFF0F172A))
+    ImagePreviewBackdrop.CHECKER -> this.drawBehind {
+        drawRect(Color(0xFFF8FAFC))
+        val cell = 10.dp.toPx().coerceAtLeast(8f)
+        val cols = (size.width / cell).toInt() + 1
+        val rows = (size.height / cell).toInt() + 1
+        val darkCell = Color(0xFFCBD5E1)
+        for (r in 0 until rows) {
+            for (c in 0 until cols) {
+                if ((r + c) % 2 == 0) {
+                    drawRect(
+                        color = darkCell,
+                        topLeft = Offset(c * cell, r * cell),
+                        size = Size(cell, cell)
+                    )
+                }
+            }
+        }
+    }
+}
+
+private class NonInteractiveMediaWebView(context: android.content.Context) : WebView(context) {
+    override fun onTouchEvent(event: MotionEvent?): Boolean = false
+    override fun performClick(): Boolean = false
+}
+
+@Composable
+internal fun SandboxedSvgOrGifView(
+    bytes: ByteArray,
+    artifactName: String,
+    backdrop: ImagePreviewBackdrop,
+    modifier: Modifier = Modifier
+) {
+    val mime = remember(artifactName) { imageMimeTypeForName(artifactName) }
+    val isSvg = remember(artifactName) { isSvgArtifactName(artifactName) }
+    val html = remember(bytes, mime, backdrop, isSvg) {
+        val b64 = Base64.getEncoder().encodeToString(bytes)
+        buildSandboxedMediaHtml(mime, b64, backdrop, isSvg)
+    }
+    val renderSig = remember(html) { html.hashCode() to html.length }
+    AndroidView(
+        factory = { ctx ->
+            NonInteractiveMediaWebView(ctx).apply {
+                isClickable = false
+                isFocusable = false
+                isLongClickable = false
+                isHorizontalScrollBarEnabled = false
+                isVerticalScrollBarEnabled = false
+                setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                settings.apply {
+                    javaScriptEnabled = false
+                    allowFileAccess = false
+                    allowContentAccess = false
+                    blockNetworkLoads = true
+                    blockNetworkImage = true
+                    domStorageEnabled = false
+                    databaseEnabled = false
+                    setGeolocationEnabled(false)
+                    builtInZoomControls = false
+                    displayZoomControls = false
+                    setSupportZoom(false)
+                    loadWithOverviewMode = true
+                    useWideViewPort = false
+                }
+                webViewClient = object : WebViewClient() {
+                    override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean = true
+                    override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
+                        val scheme = request?.url?.scheme?.lowercase(Locale.US)
+                        if (scheme == "data") return null
+                        return WebResourceResponse("text/plain", "UTF-8", ByteArrayInputStream(ByteArray(0)))
+                    }
+                }
+            }
+        },
+        update = { wv ->
+            if (wv.tag != renderSig) {
+                wv.tag = renderSig
+                wv.loadDataWithBaseURL(null, html, "text/html", "UTF-8", null)
+            }
+        },
+        onRelease = { wv ->
+            wv.stopLoading()
+            wv.loadUrl("about:blank")
+            wv.destroy()
+        },
+        modifier = modifier
+    )
+}
 
 internal fun isGenerativeMediaTaskJson(task: JSONObject): Boolean {
     if (task.optString("task_type") in listOf("image", "video")) return true
@@ -139,10 +347,11 @@ internal data class GalleryPhoto(
     val artifact: String,
     val channelTitle: String,
     val shortCaption: String,
-    val eval: PhotoEvalInfo? = null
+    val eval: PhotoEvalInfo? = null,
+    val plainAsset: Boolean = false
 ) {
     val selectionKey: String get() = "$sourceTaskId::$artifact"
-    val lightboxLabel: String get() = "$channelTitle · $shortCaption"
+    val lightboxLabel: String get() = if (plainAsset) artifact else "$channelTitle · $shortCaption"
 }
 
 internal data class GalleryVideo(
@@ -290,16 +499,37 @@ private val lastDiskCachePruneAt = AtomicLong(0L)
 private const val DISK_MEDIA_CACHE_MAX_BYTES = 96L * 1024L * 1024L
 
 private object TaskBitmapCache {
-    // 32 MiB LRU cache measured in KiB (RGB_565 for thumbs = 2 bytes/px, ARGB_8888 for full = 4 bytes/px)
+    // 32 MiB LRU cache measured in KiB (RGB_565 for opaque thumbs = 2 bytes/px, ARGB_8888 for alpha/full = 4 bytes/px)
     private val lru = object : LruCache<String, ImageBitmap>(32 * 1024) {
         override fun sizeOf(key: String, value: ImageBitmap): Int {
-            val bytesPerPx = if (key.endsWith("::thumb")) 2L else 4L
+            val bytesPerPx = if (key.endsWith("::thumb565")) 2L else 4L
             return ((value.width.toLong() * value.height.toLong() * bytesPerPx) / 1024L).toInt().coerceAtLeast(1)
         }
     }
 
     fun get(key: String): ImageBitmap? = synchronized(lru) { lru.get(key) }
     fun put(key: String, bmp: ImageBitmap) = synchronized(lru) { lru.put(key, bmp) }
+}
+
+private object TaskMediaBytesCache {
+    // 12 MiB LRU cache for raw SVG/GIF/ICO payloads (measured in KiB)
+    private val lru = object : LruCache<String, ByteArray>(12 * 1024) {
+        override fun sizeOf(key: String, value: ByteArray): Int = (value.size / 1024).coerceAtLeast(1)
+    }
+
+    fun get(key: String): ByteArray? = synchronized(lru) { lru.get(key) }
+    fun put(key: String, bytes: ByteArray) {
+        if (bytes.size <= 4 * 1024 * 1024) synchronized(lru) { lru.put(key, bytes) }
+    }
+}
+
+private fun bitmapCacheKey(connectionKey: String, taskId: String, artifact: String, maxDimPx: Int, thumb: Boolean): String {
+    val modeTag = when {
+        thumb && !hasAlphaChannelImageName(artifact) -> "thumb565"
+        thumb -> "thumb"
+        else -> "raw"
+    }
+    return "$connectionKey::$taskId::$artifact::$maxDimPx::$modeTag"
 }
 
 private fun diskCacheFileFor(cacheDir: File?, cacheKey: String): File? {
@@ -331,23 +561,21 @@ private fun pruneDiskMediaCacheIfNeeded(cacheDir: File?) {
 }
 
 internal fun Hub.cachedThumbBitmap(taskId: String, artifact: String): ImageBitmap? =
-    TaskBitmapCache.get("${connectionKey()}::$taskId::$artifact::512::thumb")
+    TaskBitmapCache.get(bitmapCacheKey(connectionKey(), taskId, artifact, 512, thumb = true))
 
-internal suspend fun Hub.loadTaskBitmap(
+internal suspend fun Hub.loadTaskArtifactBytes(
     taskId: String,
     artifact: String,
-    maxDimPx: Int,
     thumb: Boolean = false,
     cacheDir: File? = null
-): ImageBitmap? {
+): ByteArray? {
     val modeTag = if (thumb) "thumb" else "raw"
-    val cacheKey = "${connectionKey()}::$taskId::$artifact::$maxDimPx::$modeTag"
-    TaskBitmapCache.get(cacheKey)?.let { return it }
+    val cacheKey = "${connectionKey()}::$taskId::$artifact::bytes::$modeTag"
+    TaskMediaBytesCache.get(cacheKey)?.let { return it }
     return withContext(Dispatchers.IO) {
         val keyMutex = imageKeyLocks.computeIfAbsent(cacheKey) { Mutex() }
         keyMutex.withLock {
-            TaskBitmapCache.get(cacheKey)?.let { return@withContext it }
-            // Disk-cache BOTH thumbnails AND full-res Lightbox images so repeat opens & swipes cost 0 network bytes!
+            TaskMediaBytesCache.get(cacheKey)?.let { return@withContext it }
             val diskFile = diskCacheFileFor(cacheDir, cacheKey)
             var rawBytes: ByteArray? = diskFile?.takeIf { it.exists() && it.length() > 0L }?.let {
                 runCatching { it.readBytes() }.getOrNull()
@@ -377,21 +605,83 @@ internal suspend fun Hub.loadTaskBitmap(
                 }
                 if ((rawBytes == null || rawBytes.isEmpty()) && lastErr != null) throw lastErr
             }
-            val raw = rawBytes ?: return@withContext null
-            if (raw.isEmpty()) return@withContext null
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeByteArray(raw, 0, raw.size, bounds)
-            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@withContext null
-            var sample = 1
-            while (bounds.outWidth / (sample * 2) >= maxDimPx || bounds.outHeight / (sample * 2) >= maxDimPx) {
-                sample *= 2
+            val result = rawBytes?.takeIf { it.isNotEmpty() } ?: return@withContext null
+            TaskMediaBytesCache.put(cacheKey, result)
+            result
+        }
+    }
+}
+
+private fun decodeRasterBytesToImageBitmap(
+    raw: ByteArray,
+    artifact: String,
+    maxDimPx: Int,
+    thumb: Boolean
+): ImageBitmap? {
+    if (raw.isEmpty()) return null
+    val preserveAlpha = !thumb || hasAlphaChannelImageName(artifact)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        val decodedModern = runCatching {
+            val src = ImageDecoder.createSource(ByteBuffer.wrap(raw))
+            ImageDecoder.decodeBitmap(src) { decoder, info, _ ->
+                val w = info.size.width
+                val h = info.size.height
+                if (w > 0 && h > 0) {
+                    var sample = 1
+                    while (w / (sample * 2) >= maxDimPx || h / (sample * 2) >= maxDimPx) {
+                        sample *= 2
+                    }
+                    if (sample > 1) decoder.setTargetSampleSize(sample)
+                }
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
             }
-            val decodeOpts = BitmapFactory.Options().apply {
-                inSampleSize = sample
-                inPreferredConfig = if (thumb) android.graphics.Bitmap.Config.RGB_565 else android.graphics.Bitmap.Config.ARGB_8888
+        }.getOrNull()
+        if (decodedModern != null) return decodedModern.asImageBitmap()
+    }
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(raw, 0, raw.size, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    var sample = 1
+    while (bounds.outWidth / (sample * 2) >= maxDimPx || bounds.outHeight / (sample * 2) >= maxDimPx) {
+        sample *= 2
+    }
+    val decodeOpts = BitmapFactory.Options().apply {
+        inSampleSize = sample
+        inPreferredConfig = if (preserveAlpha) {
+            android.graphics.Bitmap.Config.ARGB_8888
+        } else {
+            android.graphics.Bitmap.Config.RGB_565
+        }
+    }
+    val decoded = BitmapFactory.decodeByteArray(raw, 0, raw.size, decodeOpts) ?: return null
+    return decoded.asImageBitmap()
+}
+
+internal suspend fun Hub.loadTaskBitmap(
+    taskId: String,
+    artifact: String,
+    maxDimPx: Int,
+    thumb: Boolean = false,
+    cacheDir: File? = null
+): ImageBitmap? {
+    if (isSvgArtifactName(artifact)) return null
+    val cacheKey = bitmapCacheKey(connectionKey(), taskId, artifact, maxDimPx, thumb)
+    TaskBitmapCache.get(cacheKey)?.let { return it }
+    return withContext(Dispatchers.IO) {
+        val keyMutex = imageKeyLocks.computeIfAbsent(cacheKey) { Mutex() }
+        keyMutex.withLock {
+            TaskBitmapCache.get(cacheKey)?.let { return@withContext it }
+            val preferTranscode = thumb || isServerTranscodePreviewImageName(artifact)
+            val primaryBytes = loadTaskArtifactBytes(taskId, artifact, thumb = preferTranscode, cacheDir = cacheDir)
+            var decoded = primaryBytes?.let { decodeRasterBytesToImageBitmap(it, artifact, maxDimPx, thumb) }
+            if (decoded == null && !isWebViewImageArtifactName(artifact)) {
+                val fallbackThumb = !preferTranscode
+                val fallbackBytes = runCatching {
+                    loadTaskArtifactBytes(taskId, artifact, thumb = fallbackThumb, cacheDir = cacheDir)
+                }.getOrNull()
+                decoded = fallbackBytes?.let { decodeRasterBytesToImageBitmap(it, artifact, maxDimPx, thumb) }
             }
-            val decoded = BitmapFactory.decodeByteArray(raw, 0, raw.size, decodeOpts) ?: return@withContext null
-            decoded.asImageBitmap().also { TaskBitmapCache.put(cacheKey, it) }
+            decoded?.also { TaskBitmapCache.put(cacheKey, it) }
         }
     }
 }
@@ -437,8 +727,9 @@ internal fun MediaGalleryPanel(
     var reviewNote by rememberSaveable(taskId, status) { mutableStateOf(mediaReviewPresets.first().second) }
     var lightboxIndex by remember { mutableStateOf<Int?>(null) }
 
-    LaunchedEffect(taskId, allPhotos.size, status) {
-        if (!autoEvalFired && enabled && allPhotos.isNotEmpty() && allPhotos.any { it.eval == null } && status in listOf("待验收", "已通过")) {
+    val evalTargetPhotos = remember(allPhotos) { allPhotos.filter { isStrictRasterImageArtifactName(it.artifact) } }
+    LaunchedEffect(taskId, evalTargetPhotos.size, status) {
+        if (!autoEvalFired && enabled && evalTargetPhotos.isNotEmpty() && evalTargetPhotos.any { it.eval == null } && status in listOf("待验收", "已通过")) {
             autoEvalFired = true
             runCatching {
                 hub.post("/tasks/$taskId/evaluate-media", json("force" to false))
@@ -585,7 +876,7 @@ internal fun MediaGalleryPanel(
                         }
                     },
                     kind = BtnKind.OUTLINE,
-                    enabled = enabled && !evaluating && allPhotos.isNotEmpty(),
+                    enabled = enabled && !evaluating && evalTargetPhotos.isNotEmpty(),
                     loading = evaluating,
                     small = true
                 )
@@ -948,22 +1239,35 @@ private fun PhotoThumbCard(
     val t = tk
     val p = t.p
     val context = LocalContext.current
-    var bitmap by remember(photo.selectionKey) { mutableStateOf(hub.cachedThumbBitmap(photo.sourceTaskId, photo.artifact)) }
+    val isWebViewMedia = remember(photo.artifact) { isWebViewImageArtifactName(photo.artifact) }
+    var bitmap by remember(photo.selectionKey) { mutableStateOf(if (isWebViewMedia) null else hub.cachedThumbBitmap(photo.sourceTaskId, photo.artifact)) }
+    var mediaBytes by remember(photo.selectionKey) { mutableStateOf<ByteArray?>(null) }
     var loadFailed by remember(photo.selectionKey) { mutableStateOf(false) }
     var retryTick by remember(photo.selectionKey) { mutableIntStateOf(0) }
 
     LaunchedEffect(photo.selectionKey, retryTick) {
-        if (bitmap != null && retryTick == 0) return@LaunchedEffect
+        if (!isWebViewMedia && bitmap != null && retryTick == 0) return@LaunchedEffect
+        if (isWebViewMedia && mediaBytes != null && retryTick == 0) return@LaunchedEffect
         loadFailed = false
         try {
-            bitmap = hub.loadTaskBitmap(
-                taskId = photo.sourceTaskId,
-                artifact = photo.artifact,
-                maxDimPx = 512,
-                thumb = true,
-                cacheDir = context.cacheDir
-            )
-            if (bitmap == null) loadFailed = true
+            if (isWebViewMedia) {
+                mediaBytes = hub.loadTaskArtifactBytes(
+                    taskId = photo.sourceTaskId,
+                    artifact = photo.artifact,
+                    thumb = false,
+                    cacheDir = context.cacheDir
+                )
+                if (mediaBytes == null) loadFailed = true
+            } else {
+                bitmap = hub.loadTaskBitmap(
+                    taskId = photo.sourceTaskId,
+                    artifact = photo.artifact,
+                    maxDimPx = 512,
+                    thumb = true,
+                    cacheDir = context.cacheDir
+                )
+                if (bitmap == null) loadFailed = true
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -994,6 +1298,12 @@ private fun PhotoThumbCard(
             contentAlignment = Alignment.Center
         ) {
             when {
+                isWebViewMedia && mediaBytes != null -> SandboxedSvgOrGifView(
+                    bytes = mediaBytes!!,
+                    artifactName = photo.artifact,
+                    backdrop = ImagePreviewBackdrop.CHECKER,
+                    modifier = Modifier.fillMaxSize()
+                )
                 bitmap != null -> Image(
                     bitmap = bitmap!!,
                     contentDescription = photo.shortCaption,
@@ -1053,26 +1363,43 @@ private fun PhotoThumbCard(
 }
 
 @Composable
-private fun LightboxPagerDialog(
+internal fun LightboxPagerDialog(
     photos: List<GalleryPhoto>,
     initialIndex: Int,
     hub: Hub,
-    selectedKeys: Set<String>,
+    selectedKeys: Set<String> = emptySet(),
     enabled: Boolean = true,
-    onToggleSelect: (String) -> Unit,
+    onToggleSelect: (String) -> Unit = {},
     onDerivePhoto: (GalleryPhoto) -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val p = tk.p
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val pagerState = rememberPagerState(initialPage = initialIndex, pageCount = { photos.size })
     val currentPhoto = photos.getOrNull(pagerState.currentPage) ?: photos.first()
+    val isCurrentSvg = isSvgArtifactName(currentPhoto.artifact)
     val isSelected = currentPhoto.selectionKey in selectedKeys
     var activePageZoom by remember { mutableFloatStateOf(1f) }
     var hudVisible by remember { mutableStateOf(true) }
+    var backdrop by remember(initialIndex) {
+        mutableStateOf(
+            if (isSvgArtifactName(photos.getOrNull(initialIndex)?.artifact.orEmpty())) ImagePreviewBackdrop.CHECKER
+            else ImagePreviewBackdrop.DARK
+        )
+    }
+    var userPinnedBackdrop by remember { mutableStateOf(false) }
+    var showSvgSource by remember { mutableStateOf(false) }
+    var savingShare by remember { mutableStateOf(false) }
+    var shareFeedback by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(pagerState.currentPage) {
         activePageZoom = 1f
+        showSvgSource = false
+        shareFeedback = null
+        if (!userPinnedBackdrop) {
+            backdrop = if (isSvgArtifactName(currentPhoto.artifact)) ImagePreviewBackdrop.CHECKER else ImagePreviewBackdrop.DARK
+        }
         // Preload adjacent neighbor images into RAM + Disk cache so horizontal swipe is 0ms instant!
         if (photos.size > 1) {
             for (delta in listOf(1, -1)) {
@@ -1080,13 +1407,22 @@ private fun LightboxPagerDialog(
                 val neighbor = photos[neighborIdx]
                 launch(Dispatchers.IO) {
                     runCatching {
-                        hub.loadTaskBitmap(
-                            taskId = neighbor.sourceTaskId,
-                            artifact = neighbor.artifact,
-                            maxDimPx = 2048,
-                            thumb = false,
-                            cacheDir = context.cacheDir
-                        )
+                        if (isWebViewImageArtifactName(neighbor.artifact)) {
+                            hub.loadTaskArtifactBytes(
+                                taskId = neighbor.sourceTaskId,
+                                artifact = neighbor.artifact,
+                                thumb = false,
+                                cacheDir = context.cacheDir
+                            )
+                        } else {
+                            hub.loadTaskBitmap(
+                                taskId = neighbor.sourceTaskId,
+                                artifact = neighbor.artifact,
+                                maxDimPx = 2048,
+                                thumb = false,
+                                cacheDir = context.cacheDir
+                            )
+                        }
                     }
                 }
             }
@@ -1110,10 +1446,13 @@ private fun LightboxPagerDialog(
                     modifier = Modifier.fillMaxSize()
                 ) { page ->
                     val item = photos[page]
+                    val itemIsWebView = remember(item.artifact) { isWebViewImageArtifactName(item.artifact) }
+                    val itemIsSvg = remember(item.artifact) { isSvgArtifactName(item.artifact) }
                     val thumbFallback = remember(item.selectionKey) {
-                        hub.cachedThumbBitmap(item.sourceTaskId, item.artifact)
+                        if (itemIsWebView) null else hub.cachedThumbBitmap(item.sourceTaskId, item.artifact)
                     }
                     var fullBmp by remember(item.selectionKey) { mutableStateOf<ImageBitmap?>(null) }
+                    var rawBytes by remember(item.selectionKey) { mutableStateOf<ByteArray?>(null) }
                     var failed by remember(item.selectionKey) { mutableStateOf(false) }
                     var retryCount by remember(item.selectionKey) { mutableIntStateOf(0) }
                     var zoomScale by remember(item.selectionKey) { mutableFloatStateOf(1f) }
@@ -1136,14 +1475,24 @@ private fun LightboxPagerDialog(
                     LaunchedEffect(item.selectionKey, retryCount) {
                         failed = false
                         try {
-                            fullBmp = hub.loadTaskBitmap(
-                                taskId = item.sourceTaskId,
-                                artifact = item.artifact,
-                                maxDimPx = 2048,
-                                thumb = false,
-                                cacheDir = context.cacheDir
-                            )
-                            if (fullBmp == null && thumbFallback == null) failed = true
+                            if (itemIsWebView) {
+                                rawBytes = hub.loadTaskArtifactBytes(
+                                    taskId = item.sourceTaskId,
+                                    artifact = item.artifact,
+                                    thumb = false,
+                                    cacheDir = context.cacheDir
+                                )
+                                if (rawBytes == null) failed = true
+                            } else {
+                                fullBmp = hub.loadTaskBitmap(
+                                    taskId = item.sourceTaskId,
+                                    artifact = item.artifact,
+                                    maxDimPx = 2048,
+                                    thumb = false,
+                                    cacheDir = context.cacheDir
+                                )
+                                if (fullBmp == null && thumbFallback == null) failed = true
+                            }
                         } catch (e: CancellationException) {
                             throw e
                         } catch (_: Exception) {
@@ -1151,115 +1500,217 @@ private fun LightboxPagerDialog(
                         }
                     }
 
-                    val displayBmp = fullBmp ?: thumbFallback
-                    Box(
-                        Modifier.fillMaxSize()
-                            .pointerInput(item.selectionKey) {
-                                detectTapGestures(
-                                    onTap = { hudVisible = !hudVisible },
-                                    onDoubleTap = {
-                                        if (zoomScale > 1.05f) {
-                                            zoomScale = 1f
-                                            panX = 0f
-                                            panY = 0f
-                                        } else {
-                                            zoomScale = 2.4f
-                                            panX = 0f
-                                            panY = 0f
-                                        }
-                                    }
+                    if (itemIsSvg && showSvgSource && pagerState.currentPage == page) {
+                        val svgSourceText = remember(rawBytes) {
+                            rawBytes?.let { decodeSvgSourcePreview(it) } ?: "正在读取 SVG 源码…"
+                        }
+                        Box(
+                            Modifier.fillMaxSize()
+                                .background(Color(0xFF0B1120))
+                                .statusBarsPadding()
+                                .navigationBarsPadding()
+                                .padding(start = 14.dp, top = 58.dp, end = 14.dp, bottom = 92.dp)
+                        ) {
+                            Column(
+                                Modifier.fillMaxSize()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(Color(0xFF111827))
+                                    .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(10.dp))
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(12.dp)
+                            ) {
+                                Text(
+                                    text = svgSourceText,
+                                    color = Color(0xFFE2E8F0),
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 11.5.sp,
+                                    lineHeight = 17.sp
                                 )
                             }
-                            .pointerInput(item.selectionKey) {
-                                awaitEachGesture {
-                                    awaitFirstDown(requireUnconsumed = false)
-                                    do {
-                                        val event = awaitPointerEvent()
-                                        val pressedCount = event.changes.count { it.pressed }
-                                        if (pressedCount >= 2) {
-                                            val zoomChange = event.calculateZoom()
-                                            val panChange = event.calculatePan()
-                                            val nextZoom = (zoomScale * zoomChange).coerceIn(1f, 4f)
-                                            zoomScale = nextZoom
-                                            if (nextZoom > 1.02f) {
-                                                val maxX = ((nextZoom - 1f) * size.width * 0.5f).coerceAtLeast(1f)
-                                                val maxY = ((nextZoom - 1f) * size.height * 0.5f).coerceAtLeast(1f)
-                                                panX = (panX + panChange.x).coerceIn(-maxX, maxX)
-                                                panY = (panY + panChange.y).coerceIn(-maxY, maxY)
+                        }
+                    } else {
+                        val displayBmp = fullBmp ?: thumbFallback
+                        val stageBgModifier = if (backdrop == ImagePreviewBackdrop.DARK) {
+                            Modifier.background(Color(0xFA05070E))
+                        } else {
+                            Modifier.imagePreviewBackdrop(backdrop)
+                        }
+                        Box(
+                            Modifier.fillMaxSize()
+                                .then(stageBgModifier)
+                                .pointerInput(item.selectionKey) {
+                                    detectTapGestures(
+                                        onTap = { hudVisible = !hudVisible },
+                                        onDoubleTap = {
+                                            if (zoomScale > 1.05f) {
+                                                zoomScale = 1f
+                                                panX = 0f
+                                                panY = 0f
                                             } else {
+                                                zoomScale = 2.4f
                                                 panX = 0f
                                                 panY = 0f
                                             }
-                                            event.changes.forEach { if (it.positionChanged()) it.consume() }
-                                        } else if (pressedCount == 1 && zoomScale > 1.02f) {
-                                            val panChange = event.calculatePan()
-                                            val maxX = ((zoomScale - 1f) * size.width * 0.5f).coerceAtLeast(1f)
-                                            val maxY = ((zoomScale - 1f) * size.height * 0.5f).coerceAtLeast(1f)
-                                            panX = (panX + panChange.x).coerceIn(-maxX, maxX)
-                                            panY = (panY + panChange.y).coerceIn(-maxY, maxY)
-                                            event.changes.forEach { if (it.positionChanged()) it.consume() }
                                         }
-                                    } while (event.changes.any { it.pressed })
-                                    if (zoomScale <= 1.03f) {
-                                        zoomScale = 1f
-                                        panX = 0f
-                                        panY = 0f
-                                    }
-                                }
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        when {
-                            displayBmp != null -> {
-                                Image(
-                                    bitmap = displayBmp,
-                                    contentDescription = item.lightboxLabel,
-                                    modifier = Modifier.fillMaxSize().graphicsLayer {
-                                        scaleX = zoomScale
-                                        scaleY = zoomScale
-                                        translationX = panX
-                                        translationY = panY
-                                    },
-                                    contentScale = ContentScale.Fit
-                                )
-                                if (fullBmp == null) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.align(Alignment.Center).size(24.dp),
-                                        color = p.accent,
-                                        strokeWidth = 2.dp
                                     )
                                 }
+                                .pointerInput(item.selectionKey) {
+                                    awaitEachGesture {
+                                        awaitFirstDown(requireUnconsumed = false)
+                                        do {
+                                            val event = awaitPointerEvent()
+                                            val pressedCount = event.changes.count { it.pressed }
+                                            if (pressedCount >= 2) {
+                                                val zoomChange = event.calculateZoom()
+                                                val panChange = event.calculatePan()
+                                                val nextZoom = (zoomScale * zoomChange).coerceIn(1f, 4f)
+                                                zoomScale = nextZoom
+                                                if (nextZoom > 1.02f) {
+                                                    val maxX = ((nextZoom - 1f) * size.width * 0.5f).coerceAtLeast(1f)
+                                                    val maxY = ((nextZoom - 1f) * size.height * 0.5f).coerceAtLeast(1f)
+                                                    panX = (panX + panChange.x).coerceIn(-maxX, maxX)
+                                                    panY = (panY + panChange.y).coerceIn(-maxY, maxY)
+                                                } else {
+                                                    panX = 0f
+                                                    panY = 0f
+                                                }
+                                                event.changes.forEach { if (it.positionChanged()) it.consume() }
+                                            } else if (pressedCount == 1 && zoomScale > 1.02f) {
+                                                val panChange = event.calculatePan()
+                                                val maxX = ((zoomScale - 1f) * size.width * 0.5f).coerceAtLeast(1f)
+                                                val maxY = ((zoomScale - 1f) * size.height * 0.5f).coerceAtLeast(1f)
+                                                panX = (panX + panChange.x).coerceIn(-maxX, maxX)
+                                                panY = (panY + panChange.y).coerceIn(-maxY, maxY)
+                                                event.changes.forEach { if (it.positionChanged()) it.consume() }
+                                            }
+                                        } while (event.changes.any { it.pressed })
+                                        if (zoomScale <= 1.03f) {
+                                            zoomScale = 1f
+                                            panX = 0f
+                                            panY = 0f
+                                        }
+                                    }
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            when {
+                                itemIsWebView && rawBytes != null -> {
+                                    SandboxedSvgOrGifView(
+                                        bytes = rawBytes!!,
+                                        artifactName = item.artifact,
+                                        backdrop = backdrop,
+                                        modifier = Modifier.fillMaxSize().graphicsLayer {
+                                            scaleX = zoomScale
+                                            scaleY = zoomScale
+                                            translationX = panX
+                                            translationY = panY
+                                        }
+                                    )
+                                }
+                                displayBmp != null -> {
+                                    Image(
+                                        bitmap = displayBmp,
+                                        contentDescription = item.lightboxLabel,
+                                        modifier = Modifier.fillMaxSize().graphicsLayer {
+                                            scaleX = zoomScale
+                                            scaleY = zoomScale
+                                            translationX = panX
+                                            translationY = panY
+                                        },
+                                        contentScale = ContentScale.Fit
+                                    )
+                                    if (fullBmp == null) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.align(Alignment.Center).size(24.dp),
+                                            color = p.accent,
+                                            strokeWidth = 2.dp
+                                        )
+                                    }
+                                }
+                                failed -> Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text("原图加载超时，点击重试", color = Color(0xFF94A3B8), fontSize = 13.sp)
+                                    AppButton("重新加载", { retryCount++ }, kind = BtnKind.OUTLINE, small = true, icon = Icons.Default.Refresh)
+                                }
+                                else -> CircularProgressIndicator(color = p.accent)
                             }
-                            failed -> Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Text("原图加载超时，点击重试", color = Color(0xFF94A3B8), fontSize = 13.sp)
-                                AppButton("重新加载", { retryCount++ }, kind = BtnKind.OUTLINE, small = true, icon = Icons.Default.Refresh)
-                            }
-                            else -> CircularProgressIndicator(color = p.accent)
                         }
                     }
                 }
 
-                // Floating Top-Right Close Button (Fixed position, steals 0dp of vertical viewport!)
-                Box(
+                // Floating Top Bar: Backdrop Switcher + SVG Source Toggle + Close
+                Row(
                     Modifier.align(Alignment.TopEnd)
                         .statusBarsPadding()
-                        .padding(top = 10.dp, end = 12.dp)
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(Color(0x990A0E1A))
-                        .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(20.dp))
-                        .clickable(onClick = onDismiss)
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                    contentAlignment = Alignment.Center
+                        .padding(top = 10.dp, start = 12.dp, end = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text("✕", color = Color(0xFFF8FAFC), fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    if (!showSvgSource) {
+                        Row(
+                            Modifier.clip(RoundedCornerShape(20.dp))
+                                .background(Color(0xA60A0E1A))
+                                .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(20.dp))
+                                .padding(2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            for (opt in listOf(ImagePreviewBackdrop.DARK, ImagePreviewBackdrop.CHECKER, ImagePreviewBackdrop.LIGHT)) {
+                                val on = backdrop == opt
+                                Box(
+                                    Modifier.clip(RoundedCornerShape(16.dp))
+                                        .background(if (on) Color(0xFFF1F5F9) else Color.Transparent)
+                                        .clickable {
+                                            userPinnedBackdrop = true
+                                            backdrop = opt
+                                        }
+                                        .padding(horizontal = 9.dp, vertical = 4.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        opt.shortLabel,
+                                        color = if (on) Color(0xFF0F172A) else Color(0xFFE2E8F0),
+                                        fontSize = 12.sp,
+                                        fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (isCurrentSvg) {
+                        Box(
+                            Modifier.clip(RoundedCornerShape(20.dp))
+                                .background(if (showSvgSource) Color(0xFFF1F5F9) else Color(0xA60A0E1A))
+                                .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(20.dp))
+                                .clickable { showSvgSource = !showSvgSource }
+                                .padding(horizontal = 11.dp, vertical = 6.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                if (showSvgSource) "图形" else "源码",
+                                color = if (showSvgSource) Color(0xFF0F172A) else Color(0xFFF8FAFC),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                    Box(
+                        Modifier.clip(RoundedCornerShape(20.dp))
+                            .background(Color(0xA60A0E1A))
+                            .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(20.dp))
+                            .clickable(onClick = onDismiss)
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("✕", color = Color(0xFFF8FAFC), fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    }
                 }
 
-                // Bottom Semi-Transparent Scrim Overlay: Full-width multi-line evaluation + page counter & select button!
+                // Bottom Semi-Transparent Scrim Overlay: Full-width multi-line evaluation + page counter & actions!
                 AnimatedVisibility(
-                    visible = hudVisible,
+                    visible = hudVisible || showSvgSource,
                     enter = fadeIn(),
                     exit = fadeOut(),
                     modifier = Modifier.align(Alignment.BottomCenter)
@@ -1279,64 +1730,108 @@ private fun LightboxPagerDialog(
                             .padding(start = 14.dp, top = 28.dp, end = 14.dp, bottom = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        // Tier 1: Full-width evaluation text (never squeezed in the middle, never single-line truncated!)
-                        LightboxEvalOverlayCard(currentPhoto.eval)
+                        if (!currentPhoto.plainAsset && isStrictRasterImageArtifactName(currentPhoto.artifact)) {
+                            LightboxEvalOverlayCard(currentPhoto.eval)
+                        }
+                        if (!shareFeedback.isNullOrBlank()) {
+                            Text(shareFeedback!!, color = Color(0xFFCBD5E1), fontSize = 12.sp)
+                        }
 
-                        // Tier 2: Page counter + channel caption on left, Select/Finalize action on right
                         Row(
                             Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             StatusTag("${pagerState.currentPage + 1} / ${photos.size}", Tone.NEU)
+                            StatusTag(imageFormatBadgeLabel(currentPhoto.artifact), if (isCurrentSvg) Tone.INFO else Tone.NEU)
                             Text(
-                                "${currentPhoto.channelTitle} · #%02d".format(pagerState.currentPage + 1),
+                                if (currentPhoto.plainAsset) currentPhoto.artifact.substringAfterLast('/')
+                                else "${currentPhoto.channelTitle} · #%02d".format(pagerState.currentPage + 1),
                                 color = Color(0xFFE2E8F0),
                                 fontSize = 12.5.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f)
                             )
-                            Box(
-                                Modifier.clip(RoundedCornerShape(8.dp))
-                                    .background(Color(0x990F172A))
-                                    .border(1.dp, Color(0x40FFFFFF), RoundedCornerShape(8.dp))
-                                    .clickable(enabled = enabled) { onDerivePhoto(currentPhoto) }
-                                    .padding(horizontal = 10.dp, vertical = 7.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    InlineIcon(UiIcons.Repeat, Color(0xFFF8FAFC), 13.dp)
+                            if (currentPhoto.plainAsset) {
+                                Box(
+                                    Modifier.clip(RoundedCornerShape(8.dp))
+                                        .background(Color(0x990F172A))
+                                        .border(1.dp, Color(0x40FFFFFF), RoundedCornerShape(8.dp))
+                                        .clickable(enabled = !savingShare) {
+                                            savingShare = true
+                                            shareFeedback = null
+                                            scope.launch {
+                                                try {
+                                                    val dir = File(context.cacheDir, "task_downloads")
+                                                    val file = hub.downloadTaskArtifact(currentPhoto.sourceTaskId, currentPhoto.artifact, dir) { _, _ -> }
+                                                    shareDownloadedPackage(context, file, imageMimeTypeForName(currentPhoto.artifact))
+                                                } catch (e: CancellationException) {
+                                                    throw e
+                                                } catch (e: Exception) {
+                                                    shareFeedback = e.message ?: "保存/分享失败"
+                                                } finally {
+                                                    savingShare = false
+                                                }
+                                            }
+                                        }
+                                        .padding(horizontal = 11.dp, vertical = 7.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        InlineIcon(UiIcons.Download, Color(0xFFF8FAFC), 13.dp)
+                                        Text(
+                                            if (savingShare) "下载中…" else "保存/分享",
+                                            color = Color(0xFFF8FAFC),
+                                            fontSize = 12.5.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                }
+                            } else {
+                                Box(
+                                    Modifier.clip(RoundedCornerShape(8.dp))
+                                        .background(Color(0x990F172A))
+                                        .border(1.dp, Color(0x40FFFFFF), RoundedCornerShape(8.dp))
+                                        .clickable(enabled = enabled) { onDerivePhoto(currentPhoto) }
+                                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        InlineIcon(UiIcons.Repeat, Color(0xFFF8FAFC), 13.dp)
+                                        Text(
+                                            "衍生",
+                                            color = Color(0xFFF8FAFC),
+                                            fontSize = 12.5.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                }
+                                Box(
+                                    Modifier.clip(RoundedCornerShape(8.dp))
+                                        .background(if (isSelected) Color(0xFFF1F1F3) else Color(0x990F172A))
+                                        .border(
+                                            1.dp,
+                                            if (isSelected) Color.Transparent else Color(0x40FFFFFF),
+                                            RoundedCornerShape(8.dp)
+                                        )
+                                        .clickable { onToggleSelect(currentPhoto.selectionKey) }
+                                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
                                     Text(
-                                        "衍生",
-                                        color = Color(0xFFF8FAFC),
+                                        if (isSelected) "☑ 已选定稿" else "☐ 选片定稿",
+                                        color = if (isSelected) Color(0xFF0B0B0C) else Color(0xFFF8FAFC),
                                         fontSize = 12.5.sp,
-                                        fontWeight = FontWeight.Medium,
+                                        fontWeight = FontWeight.SemiBold,
                                         maxLines = 1,
                                         softWrap = false
                                     )
                                 }
-                            }
-                            Box(
-                                Modifier.clip(RoundedCornerShape(8.dp))
-                                    .background(if (isSelected) Color(0xFFF1F1F3) else Color(0x990F172A))
-                                    .border(
-                                        1.dp,
-                                        if (isSelected) Color.Transparent else Color(0x40FFFFFF),
-                                        RoundedCornerShape(8.dp)
-                                    )
-                                    .clickable { onToggleSelect(currentPhoto.selectionKey) }
-                                    .padding(horizontal = 12.dp, vertical = 7.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    if (isSelected) "☑ 已选定稿" else "☐ 选片定稿",
-                                    color = if (isSelected) Color(0xFF0B0B0C) else Color(0xFFF8FAFC),
-                                    fontSize = 12.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
                             }
                         }
                     }

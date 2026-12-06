@@ -5,7 +5,7 @@ import fs from 'node:fs'
 import zlib from 'node:zlib'
 import {promisify} from 'node:util'
 import {spawn} from 'node:child_process'
-import {output,artifact,rawImage,rawImageThumb,openRawMedia,openTaskDownload} from './output.mjs'
+import {output,artifact,rawImage,rawImageThumb,openRawMedia,openTaskDownload,mediaSecurityHeaders} from './output.mjs'
 import {createHash,createHmac,timingSafeEqual} from 'node:crypto'
 import {configure,root,discoverTail,localTail,fail} from './config.mjs'
 import {Dispatcher,redact} from './dispatch.mjs'
@@ -272,12 +272,13 @@ async function sendRawImage(req,res,task,name,thumb=false) {
   if(thumb) {
     const out=await rawImageThumb(task,name,{ifNoneMatch:inm})
     const cacheHdr=out.isThumb ? 'private, max-age=86400' : 'private, max-age=300'
+    const secHdrs=mediaSecurityHeaders(out.contentType)
     if(out.notModified || ifNoneMatchMatches(inm,out.etag)) {
       res.writeHead(304,{
+        'Content-Type':out.contentType,
         'ETag':out.etag,
         'Cache-Control':cacheHdr,
-        'X-Content-Type-Options':'nosniff',
-        'X-Agent-Console':'1'
+        ...secHdrs
       })
       res.end()
       return STREAMED
@@ -287,14 +288,14 @@ async function sendRawImage(req,res,task,name,thumb=false) {
       'Content-Length':String(out.bytes.length),
       'ETag':out.etag,
       'Cache-Control':cacheHdr,
-      'X-Content-Type-Options':'nosniff',
-      'X-Agent-Console':'1'
+      ...secHdrs
     })
     if(isHead) res.end()
     else res.end(out.bytes)
     return STREAMED
   }
   const media=openRawMedia(task,name,{keepFd:true})
+  const secHdrs=mediaSecurityHeaders(media.contentType)
   let fdOwnedByStream=false
   try {
     const rawRange=req.headers.range
@@ -302,11 +303,11 @@ async function sendRawImage(req,res,task,name,thumb=false) {
     const allowRange=Boolean(rawRange) && (!ifRange || !ifRange.startsWith('"') || ifNoneMatchMatches(ifRange,media.etag))
     if(!allowRange && ifNoneMatchMatches(inm,media.etag)) {
       res.writeHead(304,{
+        'Content-Type':media.contentType,
         'ETag':media.etag,
         'Accept-Ranges':'bytes',
         'Cache-Control':'private, max-age=300',
-        'X-Content-Type-Options':'nosniff',
-        'X-Agent-Console':'1'
+        ...secHdrs
       })
       res.end()
       return STREAMED
@@ -317,8 +318,7 @@ async function sendRawImage(req,res,task,name,thumb=false) {
         res.writeHead(416,{
           'Content-Range':`bytes */${media.size}`,
           'Accept-Ranges':'bytes',
-          'X-Content-Type-Options':'nosniff',
-          'X-Agent-Console':'1'
+          ...secHdrs
         })
         res.end()
         return STREAMED
@@ -331,8 +331,7 @@ async function sendRawImage(req,res,task,name,thumb=false) {
           'Accept-Ranges':'bytes',
           'ETag':media.etag,
           'Cache-Control':'private, max-age=300',
-          'X-Content-Type-Options':'nosniff',
-          'X-Agent-Console':'1'
+          ...secHdrs
         })
         if(isHead) {res.end(); return STREAMED}
         fdOwnedByStream=true
@@ -347,8 +346,7 @@ async function sendRawImage(req,res,task,name,thumb=false) {
         'Accept-Ranges':'bytes',
         'ETag':media.etag,
         'Cache-Control':'private, max-age=300',
-        'X-Content-Type-Options':'nosniff',
-        'X-Agent-Console':'1'
+        ...secHdrs
       })
       if(isHead) res.end()
       else res.end(bytes)
@@ -360,8 +358,7 @@ async function sendRawImage(req,res,task,name,thumb=false) {
       'Accept-Ranges':'bytes',
       'ETag':media.etag,
       'Cache-Control':'private, max-age=300',
-      'X-Content-Type-Options':'nosniff',
-      'X-Agent-Console':'1'
+      ...secHdrs
     })
     if(isHead || media.size===0) {res.end(); return STREAMED}
     fdOwnedByStream=true
@@ -377,6 +374,7 @@ async function sendTaskDownload(req,res,task,name) {
   const inm=req.headers['if-none-match'] || ''
   const isHead=req.method==='HEAD'
   const dl=openTaskDownload(task,name,{keepFd:true})
+  const secHdrs=mediaSecurityHeaders(dl.contentType)
   let fdOwnedByStream=false
   try {
     const rawRange=req.headers.range
@@ -384,11 +382,11 @@ async function sendTaskDownload(req,res,task,name) {
     const allowRange=Boolean(rawRange) && (!ifRange || !ifRange.startsWith('"') || ifNoneMatchMatches(ifRange,dl.etag))
     if(!allowRange && ifNoneMatchMatches(inm,dl.etag)) {
       res.writeHead(304,{
+        'Content-Type':dl.contentType,
         'ETag':dl.etag,
         'Accept-Ranges':'bytes',
         'Cache-Control':'private, no-cache',
-        'X-Content-Type-Options':'nosniff',
-        'X-Agent-Console':'1'
+        ...secHdrs
       })
       res.end()
       return STREAMED
@@ -399,8 +397,7 @@ async function sendTaskDownload(req,res,task,name) {
         res.writeHead(416,{
           'Content-Range':`bytes */${dl.size}`,
           'Accept-Ranges':'bytes',
-          'X-Content-Type-Options':'nosniff',
-          'X-Agent-Console':'1'
+          ...secHdrs
         })
         res.end()
         return STREAMED
@@ -414,8 +411,7 @@ async function sendTaskDownload(req,res,task,name) {
           'Accept-Ranges':'bytes',
           'ETag':dl.etag,
           'Cache-Control':'private, no-cache',
-          'X-Content-Type-Options':'nosniff',
-          'X-Agent-Console':'1'
+          ...secHdrs
         })
         if(isHead) {res.end(); return STREAMED}
         fdOwnedByStream=true
@@ -429,8 +425,7 @@ async function sendTaskDownload(req,res,task,name) {
       'Accept-Ranges':'bytes',
       'ETag':dl.etag,
       'Cache-Control':'private, no-cache',
-      'X-Content-Type-Options':'nosniff',
-      'X-Agent-Console':'1'
+      ...secHdrs
     })
     if(isHead || dl.size===0) {res.end(); return STREAMED}
     fdOwnedByStream=true
