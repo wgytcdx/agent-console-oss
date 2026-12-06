@@ -66,12 +66,30 @@ export function rankRoutes(snapshot,usage,{role='dsh',admissions=[],guards={},au
   const verified=(route,row,windows)=>{
     if (route.kind==='agy') {
       if (!agyModels[role]?.includes(route.model) || guards.agyCli!==true) return reject(route,1,'NOT_ALLOWED')
-      if (policy.agyGate?.mode==='local') {
-        trace(1,route,'LOCAL_CLI_GATE')
-        if (!row.healthy || unhealthy(stats(route.provider,route.model)) || unhealthy(health.get(route.provider)) ||
+      const localMode=policy.agyGate?.mode==='local'
+      const fallbackMode=policy.agyGate?.mode==='magpie-fallback-local'
+      const windowExhausted=windows.some(w=>
+        ['primary','daily'].includes(w.pool) &&
+        (w.remaining_pct===null || w.remaining_pct<=0 || (w.resets_at_utc && Date.parse(w.resets_at_utc)<=+date))
+      ) || windows.some(w=>
+        (w.pool==='daily' || (w.duration_seconds!==null && w.duration_seconds<=24*3600)) &&
+        (w.remaining_pct===null || w.remaining_pct<stopPct)
+      )
+      // Even an unverified snapshot entry must preserve a known exhausted
+      // window as a hard protection stop. Fallback may only cover missing
+      // or unverified quota data when no exhaustion is reported.
+      if (fallbackMode && windowExhausted) return reject(route,3,'WINDOW_PROTECTION')
+      const magpieUnverified=row.availability!=='verified' || !validAccountScope(route) || windows.length===0
+      // Prefer verified Magpie windows when available. Fall back to local CLI
+      // checks only in explicit local mode, or in magpie-fallback-local when
+      // Magpie cannot verify usable windows and no exhaustion is reported.
+      if (localMode || (fallbackMode && magpieUnverified)) {
+        trace(1,route,localMode?'LOCAL_CLI_GATE':'MAGPIE_SNAPSHOT_UNVERIFIED')
+        const magpieSideUnverified=fallbackMode && (row.availability==='unknown' || row.availability==='stale')
+        if ((!row.healthy && !magpieSideUnverified) || unhealthy(stats(route.provider,route.model)) || unhealthy(health.get(route.provider)) ||
             !admissions.includes(`${role}:${route.provider}`)) return reject(route,2,'ADMISSION_OR_HEALTH_FAILED')
         trace(2,route,'ADMITTED_AND_HEALTHY')
-        trace(3,route,'LOCAL_GATE_NO_WINDOWS')
+        trace(3,route,localMode?'LOCAL_GATE_NO_WINDOWS':'MAGPIE_FALLBACK_LOCAL')
         return true
       }
       if (row.availability!=='verified') return reject(route,1,row.availability==='stale'?'STALE_QUOTA':'UNKNOWN_QUOTA')
@@ -133,10 +151,22 @@ export function rankRoutes(snapshot,usage,{role='dsh',admissions=[],guards={},au
     for (const p of (snapshot.providers || [])) {
       if (!p.off && !disabled.has(p.id) && p.models.includes(route.model)) memberProviders.add(p.id)
     }
-    if (!memberProviders.size) return reject(route,1,'NOT_ALLOWED')
+    const codexGateMode=policy.codexGate?.mode || 'magpie'
+    const localCodexGate=role==='codex' && codexGateMode==='local' && guards.codexCli===true
+    const fallbackCodexGate=role==='codex' && codexGateMode==='magpie-fallback-local' && guards.codexCli===true
+    const codexExplicitlyOff=disabled.has('codex') || (snapshot.providers || []).some(p=>p.id==='codex' && p.off)
+    const fallbackWithoutCatalog=fallbackCodexGate && !codexExplicitlyOff && (snapshot.providers || []).length===0
+    if (!memberProviders.size && !fallbackWithoutCatalog) return reject(route,1,'NOT_ALLOWED')
     if (guards.hardCost!==true) return reject(route,1,'UNVERIFIED_GATEWAY_COST')
     const isAdmitted=admissions.includes(`${role}:auto`) || [...memberProviders].some(mp=>admissions.includes(`${role}:${mp}`))
     const paidPlans=new Set(['plus','pro','team','business','enterprise'])
+    if (localCodexGate && memberProviders.has('codex') && isAdmitted &&
+        !unhealthy(stats('codex',route.model)) && !unhealthy(health.get('codex')) &&
+        snapshot.rows.some(r=>r.provider==='codex')) {
+      trace(1,route,'LOCAL_CLI_GATE')
+      trace(3,route,'LOCAL_GATE_NO_WINDOWS')
+      return true
+    }
     const backingRows=(snapshot.rows || []).filter(r=>{
       if (!memberProviders.has(r.provider)) return false
       if (r.provider==='codex') {
@@ -161,9 +191,31 @@ export function rankRoutes(snapshot,usage,{role='dsh',admissions=[],guards={},au
       return false
     })
     if (!readyRows.length) {
+      const memberRows=(snapshot.rows || []).filter(r=>memberProviders.has(r.provider) || (fallbackWithoutCatalog && r.provider==='codex'))
+      const rowHasExhaustedWindow=r=>{
+        const wins=scopedWindows(role,{...route,provider:r.provider},r)
+        const active=wins.filter(w=>['primary','daily'].includes(w.pool))
+        const short=wins.filter(w=>w.pool==='daily' || (w.duration_seconds!==null && w.duration_seconds<=24*3600))
+        return active.some(w=>w.remaining_pct===null || w.remaining_pct<=0 || (w.resets_at_utc && Date.parse(w.resets_at_utc)<=+date)) ||
+          short.some(w=>w.remaining_pct===null || w.remaining_pct<stopPct)
+      }
+      if (fallbackCodexGate && (backingRows.some(rowHasExhaustedWindow) || memberRows.some(rowHasExhaustedWindow))) {
+        return reject(route,3,'WINDOW_PROTECTION')
+      }
+      const verifiedRows=backingRows.filter(r=>r.availability==='verified')
+      const verifiedHealthBlocked=verifiedRows.length>0 && verifiedRows.every(r=>!r.healthy || unhealthy(stats(r.provider,route.model)) || unhealthy(health.get(r.provider)))
+      if (fallbackCodexGate && !verifiedHealthBlocked && !verifiedRows.length) {
+        if (!isAdmitted || unhealthy(stats('codex',route.model)) || unhealthy(health.get('codex'))) {
+          return reject(route,2,'ADMISSION_OR_HEALTH_FAILED')
+        }
+        trace(1,route,'MAGPIE_SNAPSHOT_UNVERIFIED')
+        trace(2,route,'ADMITTED_AND_HEALTHY')
+        trace(3,route,'MAGPIE_FALLBACK_LOCAL')
+        return true
+      }
       if (backingRows.some(r=>r.availability==='stale')) return reject(route,1,'STALE_QUOTA')
       if (!backingRows.some(r=>r.availability==='verified')) return reject(route,1,'UNKNOWN_QUOTA')
-      if (!isAdmitted || backingRows.filter(r=>r.availability==='verified').every(r=>!r.healthy || unhealthy(stats(r.provider,route.model)) || unhealthy(health.get(r.provider)))) {
+      if (!isAdmitted || verifiedHealthBlocked) {
         return reject(route,2,'ADMISSION_OR_HEALTH_FAILED')
       }
       return reject(route,3,'WINDOW_PROTECTION')
@@ -202,7 +254,7 @@ export function rankRoutes(snapshot,usage,{role='dsh',admissions=[],guards={},au
         const localHour=Number(new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Shanghai',hour:'2-digit',hourCycle:'h23'}).format(date))
         const weekly=windows.find(w=>w.duration_seconds===7*86400)
         const resetIn=Date.parse(weekly?.resets_at_utc)-+date
-        if (!windows.length || !windows.every(w=>w.remaining_pct!==null && w.remaining_pct>=upgradeMinPct) ||
+        if (row.availability!=='verified' || !windows.length || !windows.every(w=>w.remaining_pct!==null && w.remaining_pct>=upgradeMinPct) ||
             !(localHour>=16 || (resetIn>0 && resetIn<=72*3600000))) {
           reject(route,5,'UPGRADE_NOT_ELIGIBLE');continue
         }

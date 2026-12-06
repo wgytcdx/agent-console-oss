@@ -6,7 +6,7 @@
 > 2. **开发后（再确认并更新）**：代码修改完成后、运行门禁测试与提交前，**必须再次对照本文档逐项确认本轮改动是否调整、新增或删除了本文档包含的流程阶段、状态流转、参与方、默认/升档/备选模型、并发/超时/预算阈值、策略开关、门禁分支或编译发布逻辑**；若涉及其中任一内容，**必须同步更新本文档对应的表格、思维导图与基线信息**，确保本文档始终与最新代码保持 100% 一致。
 
 > [!NOTE]
-> **当前代码基线**：`v0.13.2`（全链路实单回归修复：Win 节点支持 Microsoft Store `OpenAI.Codex_*` MSIX 动态寻址、新版 `agy 1.5.20+` 无头兼容、`DSH 0.2` `--profile headless` 隔离运行与 `/worker/self-update`；修复 `daily-quarantine` 游标驱逐重复计数、加固 `launchd` 下接入自检与 `doctor` 实时探活、MCP 参数容错、Tailscale DERP 冷启动重试及 `release:sync` 安卓 OTA APK 自动对齐编译；核心状态机、参与方与门禁规则不变）。
+> **当前代码基线**：`v0.13.2`（全链路实单回归修复：Win 节点支持 Microsoft Store `OpenAI.Codex_*` MSIX 动态寻址、新版 `agy 1.5.20+` 无头兼容、`DSH 0.2` `--profile headless` 隔离运行与 `/worker/self-update`；修复 `daily-quarantine` 游标驱逐重复计数、加固 `launchd` 下接入自检与 `doctor` 实时探活、MCP 参数容错、Tailscale DERP 冷启动重试及 `release:sync` 安卓 OTA APK 自动对齐编译；本轮合入 `codexGate` 本地核验与 `agyGate` / `codexGate` 的 `magpie-fallback-local` 优先 Magpie 不通降级本机门禁，且严格保留 `WINDOW_PROTECTION` 硬拦截与 429 冷却约束）。
 > 核心源码索引：[hub/src/ledger.mjs](./hub/src/ledger.mjs) · [hub/src/dispatch.mjs](./hub/src/dispatch.mjs) · [hub/src/plugin-registry.mjs](./hub/src/plugin-registry.mjs) · [hub/src/mcp-server.mjs](./hub/src/mcp-server.mjs) · [hub/src/onboarding.mjs](./hub/src/onboarding.mjs) · [hub/src/webhook-notify.mjs](./hub/src/webhook-notify.mjs) · [hub/src/identity.mjs](./hub/src/identity.mjs) · [hub/src/adapters/direct-openai.mjs](./hub/src/adapters/direct-openai.mjs) · [hub/src/worktree.mjs](./hub/src/worktree.mjs) · [hub/src/sandbox-policy.mjs](./hub/src/sandbox-policy.mjs) · [hub/src/workspace-refs.mjs](./hub/src/workspace-refs.mjs) · [hub/src/nodes.mjs](./hub/src/nodes.mjs) · [hub/src/rsi.mjs](./hub/src/rsi.mjs) · [hub/src/sweep.mjs](./hub/src/sweep.mjs) · [hub/src/feishu-notify.mjs](./hub/src/feishu-notify.mjs) · [hub/src/title-normalizer.mjs](./hub/src/title-normalizer.mjs) · [hub/src/adapters/agy.mjs](./hub/src/adapters/agy.mjs) · [hub/src/adapters/dot.mjs](./hub/src/adapters/dot.mjs) · [hub/scripts/mcp-server.mjs](./hub/scripts/mcp-server.mjs) · [hub/scripts/setup.mjs](./hub/scripts/setup.mjs) · [hub/scripts/dot-console.mjs](./hub/scripts/dot-console.mjs) · [hub/scripts/dot-mcp-server.mjs](./hub/scripts/dot-mcp-server.mjs) · [hub/scripts/oss-sync.mjs](./hub/scripts/oss-sync.mjs) · [hub/scripts/release-sync.mjs](./hub/scripts/release-sync.mjs) · [hub/src/quota-policy.mjs](./hub/src/quota-policy.mjs) · [hub/src/routing-policy.mjs](./hub/src/routing-policy.mjs) · [hub/src/collaboration.mjs](./hub/src/collaboration.mjs) · [hub/src/gate-question.mjs](./hub/src/gate-question.mjs) · [hub/src/failure-taxonomy.mjs](./hub/src/failure-taxonomy.mjs) · [hub/src/daily-quarantine.mjs](./hub/src/daily-quarantine.mjs) · [hub/src/image-eval.mjs](./hub/src/image-eval.mjs) · [hub/src/self-iterate.mjs](./hub/src/self-iterate.mjs) · [win-worker/src/server.mjs](./win-worker/src/server.mjs) · [win-worker/src/supervisor.mjs](./win-worker/src/supervisor.mjs) · [win-worker/scripts/watchdog-win-worker.ps1](./win-worker/scripts/watchdog-win-worker.ps1) · [win-worker/src/release.mjs](./win-worker/src/release.mjs)
 
 > 当前基线的任务视图由 [ops-badge.mjs](./hub/src/ops-badge.mjs) 派生只读运维徽章、由 `taskScope()` 派生 `task_scope`（`mine` / `system`），详情经脱敏后供列表与详情接口共用。
@@ -47,6 +47,7 @@ flowchart LR
     M3 --> M3A["双盲方案 (blind=true): A/B 独立方案并行 -> dsh 汇总 (512KiB 首尾保留) -> 注入 TASK.md"]
     M3 --> M3B["入队等待: 依赖未过 waiting_dependency · 池满 pool_busy · 短窗<20% waiting_quota · 断路器 waiting_breaker · Win 离线 waiting_node_health · 外部派单门禁 waiting_manual (持久化 detail, 实时排队覆盖历史中断)"]
     M3 --> M3C["硬拦截: paused_at 暂停(HTTP /dispatch 默认解暂停, 后台保持锁定) · 就绪线 not_ready · 死信 dead_lettered(双端死信待重投+一键重投) · 待门禁提问 · 共享池<$5 确认 · agy 五分类认证门禁 · 仓库白名单 · 严格跨工作区引用缺失"]
+    M3 --> M3E["agy/Codex 门禁模式: 默认 magpie 强校验; local 支持本机 CLI 核验; magpie-fallback-local 优先 Magpie 并在快照缺行/未核实时降级本机 CLI (严禁绕过 WINDOW_PROTECTION 与冷却)"]
     M3 --> M3D["临期/受限预检: 今日曾避让线路先发 ping 解封验证, 未解封直接中止且严禁回退常规付费池"]
 
     M4 --> M4A["隔离环境与状态固化: Worktree 对齐 base_head/include_uncommitted + 重派刷新基线 + 提交/暂停/打回前自动提交固化至任务分支; Seatbelt 声明式放行 Node/npm/RO node_modules/外部参考/本地服与无头 Chrome (.sandbox-audit.json); Win 同步仓刷新与双层看门狗自愈"]
@@ -84,6 +85,7 @@ flowchart TD
     C_GATE -->|"依赖未过 / 池满 / 短窗<20% / 断路器冷却 / Win 未就绪"| QUEUE["进入 dispatch_queue 排队 (支持 FIFO 或 fairQueue 父任务公平轮转)"]
     QUEUE --> ST_ASSIGNED
     C_GATE -->|"硬阻断 (暂停 / 未达就绪线 / 死信待重投 / 余额<$5 / 未登录 / 临期受限)"| ST_ASSIGNED
+    C_GATE -->|"Mac Codex local 核验且 CLI 未就绪"| ST_ASSIGNED
     C_GATE -->|"门禁通过 + 选定路由模型 + 签发短期受限 Key"| ST_RUNNING["执行中 (挂载 Git Worktree / Seatbelt 沙箱 / Win 远端节点)"]
 
     ST_RUNNING -->|"Win 本地仓库同步失败：记录原因并清理预留运行"| ST_ASSIGNED
@@ -152,6 +154,7 @@ Agent Console 任务全流程全景 (v0.12.5)
 │   └── 分支项：任一路中断可单点重试 ｜ 开启 auto_approve 且 automation.autoApprove=true 时「方案 -> 汇总 -> 启动主任务」全自动零点击串联
 │
 ├── [阶段 2] 派单门禁、策略队列与动态额度路由 (Dispatcher.start / drainQueue / rankRoutes)
+│   ├── agy/Codex 门禁模式：默认 magpie 核验 Magpie 额度窗口；local 使用本机 CLI 核验（Mac Codex auto 路由缺行临时补齐，CLI 不可用报 CODEX_CLI_UNAVAILABLE）；magpie-fallback-local 优先已核实 Magpie 窗口，快照缺条目/未核实且本机 CLI 健康时记 MAGPIE_FALLBACK_LOCAL 放行，严禁绕过 WINDOW_PROTECTION 与 429 冷却
 │   ├── 触发源：人工点击「开始执行」｜ 建单 start_now=true ｜ 依赖/子任务完成触发 drainQueue（受 automation.dispatch 总闸控制）｜ 每日 16:00 / 每小时整点 Sweep 巡检
 │   ├── 队列调度策略：默认 FIFO 先进先出 ｜ 开启 fairQueue.enabled=true 时按父任务 (parent_id) 轮转取单防大扇出饿死其他任务
 │   ├── 入队等待分支（进入 dispatch_queue，条件恢复自动续派）
@@ -279,7 +282,8 @@ Agent Console 任务全流程全景 (v0.12.5)
 | `reconcileRemoteUsage` | `false` | 会员/周期额度模式：任务结束立即吊销短期 Key 核对用量并直接进入 `待验收`（Hub 重启自动释放未完运行免卡死） | `true` 时进入严格对账模式：运行结束先进 `reconciling`（`待对账`），未核清前禁止重派，可由人工 `POST /reconcile` 执行 `release` 或 `close` |
 | `autoReleaseOnApprove` | `true` | 验收通过且有关联代码仓时自动执行落仓单测、编译打包、本机 `.app` 覆盖与 `git push` | `false` 时全局关闭验收后自动合入编译（仍可在任务详情手动点 `/land` 或 `/release`） |
 | `automation` | `{dispatch: true, autoApprove: true, autoPublish: true}` | 三路自动化总闸全开（队列自动派发、流水线自动验收、验收后自动发布均生效） | 任一子开关设为 `false` 仅停对应自动化并记 `自动化总闸拦截` 事件，人工手动派发/验收/发布完全不受影响 |
-| `agyGate.mode` | `'magpie'` | 派发 `gemini` / `claude` 前同时要求本机 `agy` 只读兼容探针通过（`配置的 Antigravity 账号` 已认证）且 Magpie 同步到已验证、短窗 `≥20%` 的 `antigravity` 额度窗口 | `'local'` 时若 Magpie 无 `antigravity` 窗口数据，在通过本机 `agy` 兼容登录与受控账号核验后放行（仍受健康度与冷却约束） |
+| `agyGate.mode` | `'magpie'` | 派发 `gemini` / `claude` 前同时要求本机 `agy` 只读兼容探针通过（`配置的 Antigravity 账号` 已认证）且 Magpie 同步到已验证、短窗 `≥20%` 的 `antigravity` 额度窗口 | `'local'` 保持纯本机核验（缺行临时补齐，仍受健康度与 429 冷却约束）；`'magpie-fallback-local'` 优先使用已核实 Magpie 窗口，快照缺条目/未核实（含占位/拉取失败行）且本机 CLI 健康时记录 `MAGPIE_FALLBACK_LOCAL` 放行，存在已上报耗尽/短窗保护时仍硬拦 `WINDOW_PROTECTION` 且不绕过 429 冷却 |
+| `codexGate.mode` | `'magpie'` | 派发 Codex 默认要求 Magpie `auto` 路由组存在已核实可用额度行 | `'local'` 下 Mac Codex 的 `auto` 路由以本机 Codex CLI 检查替代额度窗口（缺行仅派单临时补齐，CLI 不可用报 `CODEX_CLI_UNAVAILABLE`，仍要求启用 Codex 成员、计费硬上限与冷却检查）；`'magpie-fallback-local'` 优先已核实 Magpie 路由组，快照缺条目/未核实或空目录且 Mac 本机 Codex CLI 健康时记录 `MAGPIE_FALLBACK_LOCAL` 放行，窗口耗尽仍硬拦 `WINDOW_PROTECTION` 且保留 429 冷却与计费硬上限（Win 保持 Magpie 核验） |
 | `readiness.enforce` | `false` | 允许简化建单（标题留空自动取首行，验收标准可留空）；单任务可通过 `spec.require_ready=true` 独立开启 | `true` 时全局强制 Definition of Ready：缺 `执行人`、`目标说明`、`验收标准` 任一项在派单口拦截报 `409 not_ready` |
 | `breaker` | `{enabled: false, threshold: 3, cooldownSeconds: 300}` | `task_failures` 表照常做 7 类失败归档记录，但不触发池级熔断拦截 | `enabled: true` 时同一池连续 `infra`/`auth` 失败达 `3` 次熔断 `300s`（入队 `waiting_breaker`），冷却后半开单任务试探恢复 |
 | `deadLetter` | `{enabled: false, threshold: 5}` | 失败任务退回 `已分派` 可无限重试，不自动打死信标记 | `enabled: true` 时连续 `执行中断` 达 `5` 次自动写 `dead_lettered_at` 移出队列，需人工 `/tasks/:id/requeue` 重投 |

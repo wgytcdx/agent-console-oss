@@ -88,6 +88,150 @@ test('v0.11 #2 local 门禁保留快照健康与冷却检查',()=>{
   assert.equal(rankRoutes(snapshot,[],opts).candidates.length,0)
 })
 
+test('Codex 派单可用本机核验替代缺失的 Magpie 额度行',t=>{
+  let healthy=true
+  let usage=[]
+  const snapshot={providers:[{id:'codex',off:false,models:['gpt-6.2-sol']}],rows:[]}
+  const {dispatcher,create}=setup(t,{codexHealth:()=>healthy,
+    source:{snapshot:()=>snapshot,usage:()=>usage}})
+  dispatcher.cfg.phase1={codexEnabled:true}
+  dispatcher.execute=async()=>{}
+  const task=create({assignee:'codex'})
+
+  assert.equal(dispatcher.policy().codexGate.mode,'magpie')
+  assert.throws(()=>dispatcher.start(task.id),{code:'BLOCKED_UNVERIFIED_QUOTA'})
+
+  dispatcher.cfg.quotaPolicy={codexGate:{mode:'local'}}
+  healthy=false
+  assert.throws(()=>dispatcher.start(task.id),{code:'CODEX_CLI_UNAVAILABLE'})
+  healthy=true
+  usage=[{provider:'codex',model:'gpt-6.2-sol',status:429,ts:new Date().toISOString()}]
+  assert.equal(dispatcher.recommend('codex').candidates.length,0)
+  usage=[]
+  const route=dispatcher.recommend('codex').candidates[0]
+  assert.deepEqual([route.provider,route.model,route.kind,route.account_id],['auto','gpt-6.2-sol','auto-group','auto'])
+  assert.equal(dispatcher.start(task.id).status,'执行中')
+  assert.deepEqual(snapshot.rows,[])
+  assert.equal(dispatcher.recommend('codex',snapshot,{},{nodeId:'win'}).code,'BLOCKED_UNVERIFIED_QUOTA')
+})
+
+test('magpie-fallback-local: 快照未核实时 agy 本机健康降级放行并留 trace',()=>{
+  const snapshot={providers:[],rows:[{provider:'antigravity',account_id:'local',availability:'unknown',healthy:true,windows:[]}]}
+  const result=rankRoutes(snapshot,[],{role:'gemini',admissions:['gemini:antigravity'],guards:{agyCli:true},policy:{agyGate:{mode:'magpie-fallback-local'}}})
+  assert.ok(result.candidates.length)
+  assert.ok(result.traces.some(trace=>trace.rule==='MAGPIE_FALLBACK_LOCAL'))
+})
+
+test('magpie-fallback-local: Magpie 已有耗尽窗口时不得降级绕过',()=>{
+  const snapshot={providers:[],rows:[{provider:'antigravity',account_id:'agy',availability:'verified',healthy:true,windows:[{
+    name:'Gemini · 5 hours',pool:'primary',duration_seconds:18000,remaining_pct:0,
+    resets_at_utc:new Date(Date.now()+3600000).toISOString()
+  }]}]}
+  const result=rankRoutes(snapshot,[],{role:'gemini',admissions:['gemini:antigravity'],guards:{agyCli:true},policy:{agyGate:{mode:'magpie-fallback-local'}}})
+  assert.equal(result.candidates.length,0)
+  assert.equal(result.code,'BLOCKED_WINDOW_PROTECTION')
+  assert.ok(result.traces.some(trace=>trace.rule==='WINDOW_PROTECTION'))
+  assert.ok(!result.traces.some(trace=>trace.rule==='MAGPIE_FALLBACK_LOCAL'))
+})
+
+test('magpie-fallback-local: agy 优先 Magpie 已核实窗口、缺行/占位行降级、保留 429 冷却且不绕过未核实耗尽窗口',t=>{
+  const future=new Date(Date.now()+3600000).toISOString()
+  const verifiedSnap={providers:[],rows:[{provider:'antigravity',account_id:'agy',account:'user@example.com',availability:'verified',healthy:true,windows:[{
+    name:'Gemini · 5 hours',pool:'primary',duration_seconds:18000,remaining_pct:80,resets_at_utc:future
+  }]}]}
+  const preferred=rankRoutes(verifiedSnap,[],{role:'gemini',admissions:['gemini:antigravity'],guards:{agyCli:true},policy:{agyGate:{mode:'magpie-fallback-local'}}})
+  assert.ok(preferred.candidates.length)
+  assert.ok(!preferred.traces.some(trace=>trace.rule==='MAGPIE_FALLBACK_LOCAL'))
+
+  const staleExhausted={providers:[],rows:[{provider:'antigravity',account_id:'agy',account:'user@example.com',availability:'stale',healthy:true,windows:[{
+    name:'Gemini · 5 hours',pool:'primary',duration_seconds:18000,remaining_pct:15,resets_at_utc:future
+  }]}]}
+  const blocked=rankRoutes(staleExhausted,[],{role:'gemini',admissions:['gemini:antigravity'],guards:{agyCli:true},policy:{agyGate:{mode:'magpie-fallback-local'}}})
+  assert.equal(blocked.candidates.length,0)
+  assert.equal(blocked.code,'BLOCKED_WINDOW_PROTECTION')
+
+  const placeholderSnap={providers:[],rows:[{provider:'antigravity',account_id:'p',account:'',provider_read_at:null,availability:'unknown',healthy:false,windows:[]}]}
+  const fallback=rankRoutes(placeholderSnap,[],{role:'gemini',admissions:['gemini:antigravity'],guards:{agyCli:true},policy:{agyGate:{mode:'magpie-fallback-local'}}})
+  assert.ok(fallback.candidates.length)
+  assert.ok(fallback.traces.some(trace=>trace.rule==='MAGPIE_FALLBACK_LOCAL'))
+
+  const cooling=rankRoutes(placeholderSnap,[{provider:'antigravity',model:'gemini-4-neon-high',status:429,ts:new Date().toISOString()}],
+    {role:'gemini',admissions:['gemini:antigravity'],guards:{agyCli:true},policy:{agyGate:{mode:'magpie-fallback-local'}}})
+  assert.ok(!cooling.candidates.some(c=>c.model==='gemini-4-neon-high'))
+
+  const emptySnap={providers:[],rows:[]}
+  const {dispatcher}=setup(t,{agyHealth:()=>true,source:{snapshot:()=>emptySnap,usage:()=>[]}},{agyEnabled:true})
+  dispatcher.cfg.quotaPolicy={agyGate:{mode:'magpie-fallback-local'}}
+  const rec=dispatcher.recommend('gemini')
+  assert.ok(rec.candidates.length)
+  assert.ok(rec.traces.some(trace=>trace.rule==='MAGPIE_FALLBACK_LOCAL'))
+  assert.deepEqual(emptySnap.rows,[])
+})
+
+test('magpie-fallback-local: codex 优先 Magpie、未核实或空目录降级、不绕过 WINDOW_PROTECTION 与 429 冷却',t=>{
+  let healthy=true
+  let usage=[]
+  let snapshot={providers:[{id:'codex',off:false,models:['gpt-6.2-sol']}],rows:[]}
+  const {dispatcher}=setup(t,{codexHealth:()=>healthy,source:{snapshot:()=>snapshot,usage:()=>usage}})
+  dispatcher.cfg.phase1={codexEnabled:true}
+  dispatcher.cfg.quotaPolicy={codexGate:{mode:'magpie-fallback-local'}}
+  const future=new Date(Date.now()+3600000).toISOString()
+
+  // 1) Magpie verified healthy row -> prefer Magpie without fallback trace
+  snapshot={
+    providers:[{id:'codex',off:false,models:['gpt-6.2-sol']}],
+    rows:[{provider:'codex',account_id:'c1',account:'pro@example.com',plan:'plus',availability:'verified',healthy:true,windows:[{
+      name:'5 hours',pool:'primary',duration_seconds:18000,remaining_pct:70,resets_at_utc:future
+    }]}]
+  }
+  const preferred=dispatcher.recommend('codex')
+  assert.equal(preferred.candidates.length,1)
+  assert.ok(preferred.traces.some(trace=>trace.rule==='MAGPIE_AUTO_GROUP_DELEGATED'))
+  assert.ok(!preferred.traces.some(trace=>trace.rule==='MAGPIE_FALLBACK_LOCAL'))
+
+  // 2) Magpie verified exhausted row -> hard WINDOW_PROTECTION stop
+  snapshot={
+    providers:[{id:'codex',off:false,models:['gpt-6.2-sol']}],
+    rows:[{provider:'codex',account_id:'c1',account:'pro@example.com',plan:'plus',availability:'verified',healthy:true,windows:[{
+      name:'5 hours',pool:'primary',duration_seconds:18000,remaining_pct:0,resets_at_utc:future
+    }]}]
+  }
+  const exhausted=dispatcher.recommend('codex')
+  assert.equal(exhausted.candidates.length,0)
+  assert.equal(exhausted.code,'BLOCKED_WINDOW_PROTECTION')
+  assert.ok(exhausted.traces.some(trace=>trace.rule==='WINDOW_PROTECTION'))
+  assert.ok(!exhausted.traces.some(trace=>trace.rule==='MAGPIE_FALLBACK_LOCAL'))
+
+  // 3) Unverified stale exhausted row -> still hard WINDOW_PROTECTION stop
+  snapshot={
+    providers:[{id:'codex',off:false,models:['gpt-6.2-sol']}],
+    rows:[{provider:'codex',account_id:'c1',account:'pro@example.com',plan:'plus',availability:'stale',healthy:true,windows:[{
+      name:'5 hours',pool:'primary',duration_seconds:18000,remaining_pct:0,resets_at_utc:future
+    }]}]
+  }
+  const staleExhausted=dispatcher.recommend('codex')
+  assert.equal(staleExhausted.candidates.length,0)
+  assert.equal(staleExhausted.code,'BLOCKED_WINDOW_PROTECTION')
+
+  // 4) Missing rows or completely empty Magpie snapshot -> fallback to local healthy Codex CLI
+  snapshot={providers:[],rows:[]}
+  const fallback=dispatcher.recommend('codex')
+  assert.equal(fallback.candidates.length,1)
+  assert.deepEqual([fallback.candidates[0].provider,fallback.candidates[0].model,fallback.candidates[0].kind],['auto','gpt-6.2-sol','auto-group'])
+  assert.ok(fallback.traces.some(trace=>trace.rule==='MAGPIE_FALLBACK_LOCAL'))
+  assert.deepEqual(snapshot.rows,[])
+
+  // 5) 429 cooldown & unhealthy local CLI still block fallback; Win does not use Mac local fallback
+  usage=[{provider:'codex',model:'gpt-6.2-sol',status:429,ts:new Date().toISOString()}]
+  assert.equal(dispatcher.recommend('codex').candidates.length,0)
+  usage=[]
+  healthy=false
+  assert.equal(dispatcher.recommend('codex').candidates.length,0)
+  healthy=true
+  snapshot={providers:[{id:'codex',off:false,models:['gpt-6.2-sol']}],rows:[]}
+  assert.equal(dispatcher.recommend('codex',snapshot,{},{nodeId:'win'}).code,'BLOCKED_UNVERIFIED_QUOTA')
+})
+
 test('v0.11 #3 额度窗口耗尽时保留队列，恢复后的下一次 reconcile 派发',async t=>{
   const {ledger,dispatcher,create,root}=setup(t)
   const task=create({assignee:'gemini'})

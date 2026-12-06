@@ -94,8 +94,16 @@ export const defaultPolicy={
   // Antigravity (agy) dispatch gate. 'magpie' (default): require Magpie-synced
   // verified quota windows before dispatch. 'local': trust the local agy CLI
   // health check instead (for when the Magpie quota feed carries no
-  // Antigravity account data). Set 2026-11-29 by administrator policy decision.
+  // Antigravity account data). 'magpie-fallback-local': prefer verified Magpie
+  // windows and fall back to a healthy local CLI when the snapshot is missing
+  // or unverified; WINDOW_PROTECTION remains a hard stop.
   agyGate:{mode:'magpie'},
+  // Codex dispatch gate. 'magpie' (default): require a verified synchronized
+  // Magpie quota row. 'local': use the Mac local Codex CLI check for the
+  // auto-group quota gate. 'magpie-fallback-local': prefer verified Magpie
+  // windows and fall back to a healthy Mac local Codex CLI when the snapshot
+  // is missing or unverified; WINDOW_PROTECTION remains a hard stop.
+  codexGate:{mode:'magpie'},
   // Definition of Ready （就绪线）: enforce=true 时，派发前校验任务书必填项
   // （目标说明 description / 验收标准 acceptance_criteria / 执行人 assignee），
   // 缺项拦截派发并落「就绪线拦截」事件。单任务可用 spec.require_ready=true

@@ -371,7 +371,12 @@ const ruleLabel=rule=>({
   AGY_AUTH_UNREADY:'Antigravity 未登录',
   AGY_ACCOUNT_MISMATCH:'Antigravity 登录账号不匹配',
   AGY_AUTH_INCOMPATIBLE:'Antigravity 认证检查不兼容／无法验证',
-  AGY_AUTH_TIMEOUT:'Antigravity 认证检查超时'
+  AGY_AUTH_TIMEOUT:'Antigravity 认证检查超时',
+  LOCAL_CLI_GATE:'本机 CLI 核验门禁',
+  LOCAL_GATE_NO_WINDOWS:'本机核验放行（无额度窗口）',
+  MAGPIE_SNAPSHOT_UNVERIFIED:'Magpie 快照未核实',
+  MAGPIE_FALLBACK_LOCAL:'Magpie 未核实，降级本机 CLI 核验放行',
+  CODEX_CLI_UNAVAILABLE:'本机 Codex CLI 未就绪'
 })[rule] || rule
 
 function summarizeRouteDecision(route,ranked) {
@@ -445,7 +450,8 @@ export class Dispatcher {
       grok:services.grokExecutor || grokRun,
       'cloudbase-image':services.imageExecutor || cloudbaseImageRun
     }
-    this.codexHealth=services.codexHealth || (()=>codexAvailable() || this.directConfig().enabled)
+    this.localCodexHealth=services.codexHealth || codexAvailable
+    this.codexHealth=services.codexHealth || (()=>this.localCodexHealth() || this.directConfig().enabled)
     this.dotHealth=services.dotHealth || dotAvailable
     this.agyHealth=services.agyHealth || createAgyAuthHealth({proxy:cfg?.phase2?.agyProxy,account:cfg?.phase2?.agyAccount || process.env.AGENT_CONSOLE_AGY_ACCOUNT || ''})
     this.grokHealth=services.grokHealth || grokAvailable
@@ -899,10 +905,23 @@ export class Dispatcher {
     }
     if(role==='codex') {
       const codexProviders=[...new Set((policy.roleModels?.codex || []).map(r=>r.provider).filter(Boolean))]
-      const ok=isRemoteWin ? remoteAgentOk('codex') : this.codexHealth()
+      const codexGateMode=policy.codexGate?.mode || 'magpie'
+      const localCodexGate=!isRemoteWin && codexGateMode==='local'
+      const fallbackCodexGate=!isRemoteWin && codexGateMode==='magpie-fallback-local'
+      const localOk=isRemoteWin ? false : Boolean(this.localCodexHealth())
+      const ok=isRemoteWin ? remoteAgentOk('codex') : localCodexGate ? localOk : this.codexHealth()
+      if(localCodexGate && !ok) {
+        return {candidates:[],traces:[],confirmations:[],code:'CODEX_CLI_UNAVAILABLE'}
+      }
       const admitted=ok?codexProviders.map(p=>`codex:${p}`):[]
-      const guards={hardCost:true,noOverage:true,noReset:true,directory:this.source.directory}
-      ranked=rankRoutes(snapshot,usage,{role:'codex',admissions:admitted,guards,
+      let snap=snapshot
+      if(ok && localCodexGate && !snapshot.rows.some(r=>r.provider==='codex')) {
+        snap={...snapshot,rows:[...snapshot.rows,
+          {provider:'codex',account_id:'codex-local',account:null,availability:'local',healthy:true,windows:[]}]}
+      }
+      const guards={hardCost:true,noOverage:true,noReset:true,directory:this.source.directory,
+        codexCli:(localCodexGate || fallbackCodexGate) && localOk}
+      ranked=rankRoutes(snap,usage,{role:'codex',admissions:admitted,guards,
         authorization:{...this.cfg.phase2?.codexAuthorization,...authorization},freeBudget:this.freeBudget,policy})
     } else if(role==='gemini' || role==='claude') {
       let ok
@@ -923,7 +942,7 @@ export class Dispatcher {
         }
       }
       let snap=snapshot
-      if(ok && policy.agyGate?.mode==='local' && !snapshot.rows.some(r=>r.provider==='antigravity')) {
+      if(ok && (policy.agyGate?.mode==='local' || policy.agyGate?.mode==='magpie-fallback-local') && !snapshot.rows.some(r=>r.provider==='antigravity')) {
         snap={...snapshot,rows:[...snapshot.rows,{provider:'antigravity',account_id:'agy-local',account:this.cfg?.phase2?.agyAccount || process.env.AGENT_CONSOLE_AGY_ACCOUNT || null,availability:'local',healthy:true,windows:[]}]}
       }
       ranked=rankRoutes(snap,usage,{role,admissions:ok?[role+':antigravity']:[],
@@ -2110,6 +2129,9 @@ export class Dispatcher {
         if(!route) {
           const ranked=winCodexRanked || this.recommend('codex',this.source.snapshot(),authorization)
           l.event(id,'hub','拒绝派单',summarizeRouteDecision(null,ranked))
+          if(ranked.code==='CODEX_CLI_UNAVAILABLE') {
+            return {code:ranked.code,message:'本机 Codex CLI 未就绪，无法通过本地核验门禁'}
+          }
           const lowBalance=ranked.confirmations?.some(c=>c.reason==='BALANCE_BELOW_5_USD')
           return {code:ranked.code || 'codex_free_quota_unavailable',
             message:lowBalance?'余额低于 $5 保护线，需人工确认后放行':'当前没有通过门禁的 Codex (auto/gpt-6.2-sol) 可用额度窗口'}
