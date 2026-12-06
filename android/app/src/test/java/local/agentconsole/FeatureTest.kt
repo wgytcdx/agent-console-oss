@@ -594,4 +594,36 @@ class FeatureTest {
         assertEquals(2, mediaDraft.imageCount)
         assertEquals("基于前置任务 #998877 产物 outputs/gen-02.png 继续衍生优化：", mediaDraft.description)
     }
+
+    @Test fun createdTaskTargetIgnoresJsonNullParentIdAndResolvesRealTaskId() {
+        val realId = "e8d4f0a1-1234-5678-9abc-def012345678"
+        // Android org.json.JSONObject.optString("parent_id") returns literal "null" when JSON value is null
+        assertEquals(null, normalizeJsonId(null))
+        assertEquals(null, normalizeJsonId(""))
+        assertEquals(null, normalizeJsonId("   "))
+        assertEquals(null, normalizeJsonId("null"))
+        assertEquals(null, normalizeJsonId(" NULL "))
+        assertEquals(realId, normalizeJsonId(" $realId "))
+
+        assertEquals(
+            realId,
+            resolveCreatedTaskIdFromFields(parentId = "null", taskPayloadId = realId, rootId = realId)
+        )
+        assertEquals(
+            realId,
+            resolveCreatedTaskIdFromFields(parentId = null, taskPayloadId = realId, rootId = realId)
+        )
+        assertEquals(
+            "arena-parent-001",
+            resolveCreatedTaskIdFromFields(
+                parentId = "arena-parent-001",
+                taskPayloadId = "arena-parent-001",
+                rootId = "arena-parent-001"
+            )
+        )
+        assertEquals(
+            "wrapped-task-002",
+            resolveCreatedTaskIdFromFields(parentId = "null", taskPayloadId = "wrapped-task-002", rootId = null)
+        )
+    }
 }

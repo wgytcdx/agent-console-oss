@@ -131,6 +131,7 @@ private fun Console(
     val detailBundleCache = remember(hub) { object : LruCache<String, CachedDetailBundle>(20) {} }
     val refresh = remember(hub) { Channel<Unit>(Channel.CONFLATED) }
     val taskRefresh = remember(hub) { Channel<Unit>(Channel.CONFLATED) }
+    val detailRefresh = remember(hub) { Channel<Unit>(Channel.CONFLATED) }
     val scope = rememberCoroutineScope()
     val notices = remember { SnackbarHostState() }
     var busy by remember { mutableStateOf(false) }
@@ -157,6 +158,8 @@ private fun Console(
     var output by remember(hub, detail) { mutableStateOf(detail?.let { detailBundleCache.get(it)?.output } ?: JSONObject()) }
     var archives by remember(hub, detail) { mutableStateOf(detail?.let { detailBundleCache.get(it)?.archives }.orEmpty()) }
     var collaboration by remember(hub, detail) { mutableStateOf(detail?.let { detailBundleCache.get(it)?.collaboration }) }
+    var detailPulled by remember(hub, detail) { mutableStateOf(false) }
+    var detailLoadError by remember(hub, detail) { mutableStateOf<String?>(null) }
     var tasksPulled by remember(hub) { mutableStateOf(false) }
     var quotaPulled by remember(hub) { mutableStateOf(false) }
     var farmWaking by remember(hub) { mutableStateOf(false) }
@@ -171,6 +174,16 @@ private fun Console(
     val quotaVisible = !settings && !creating && detail == null && tab == "额度"
     val sweepVisible = !settings && !creating && detail == null && tab == "巡检"
     val wantsLegacy by rememberUpdatedState(legacyExpanded)
+    val wantsCreating by rememberUpdatedState(creating)
+    fun openDetail(rawId: String?) {
+        normalizeJsonId(rawId)?.let { detail = it }
+    }
+    LaunchedEffect(detail) {
+        if (detail != null && normalizeJsonId(detail) == null) detail = null
+    }
+    LaunchedEffect(creating) {
+        if (creating) taskRefresh.trySend(Unit)
+    }
     val remoteUpdate = remember(health) {
         health.optJSONObject("android_update")?.let { parseAppUpdate(it.dashboardJson()) }
     }
@@ -188,7 +201,11 @@ private fun Console(
         }
     }
     LaunchedEffect(pushOpenTaskId) {
-        val targetId = pushOpenTaskId ?: return@LaunchedEffect
+        val targetId = normalizeJsonId(pushOpenTaskId)
+        if (targetId == null) {
+            if (pushOpenTaskId != null) onConsumePushTask()
+            return@LaunchedEffect
+        }
         settings = false
         creating = false
         tab = "任务"
@@ -266,7 +283,7 @@ private fun Console(
         while (true) {
             val closed = Channel<Unit>(1)
             val socket = hub.subscribe(
-                onChange = { taskRefresh.trySend(Unit); refresh.trySend(Unit) },
+                onChange = { taskRefresh.trySend(Unit); detailRefresh.trySend(Unit); refresh.trySend(Unit) },
                 onClose = { wsConnected = false; closed.trySend(Unit) },
                 onOpen = { wsConnected = true }
             )
@@ -274,7 +291,7 @@ private fun Console(
             delay(4000)
         }
     }
-    LaunchedEffect(hub, foreground, detail) {
+    LaunchedEffect(hub, foreground) {
         if (hub == null || !foreground) return@LaunchedEffect
         val addr = connection?.address.orEmpty()
         var healthFailStreak = 0
@@ -323,51 +340,75 @@ private fun Console(
                         hub.lastCachedRaw("/tasks")?.let { raw -> launch(Dispatchers.IO) { snapshotStore.writeRaw(addr, "tasks", raw) } }
                     }
                 }
-                if (projects.isEmpty() || creating) {
+                if (projects.isEmpty() || wantsCreating) {
                     runCatching { hub.obj("/api/projects").optJSONArray("projects")?.objects().orEmpty() }
                         .onSuccess {
                             projects = it
                             hub.lastCachedRaw("/api/projects")?.let { raw -> launch(Dispatchers.IO) { snapshotStore.writeRaw(addr, "projects", raw) } }
                         }
                 }
-                if (modelCatalog == null || creating) {
+                if (modelCatalog == null || wantsCreating) {
                     runCatching { hub.obj("/api/models/catalog") }
                         .onSuccess {
                             modelCatalog = it
                             hub.lastCachedRaw("/api/models/catalog")?.let { raw -> launch(Dispatchers.IO) { snapshotStore.writeRaw(addr, "model_catalog", raw) } }
                         }
                 }
-                detail?.let { id ->
-                    var latestTask = detailTask
-                    var latestEvents = events
-                    var latestOut = output
-                    var latestArch = archives
-                    var latestCollab = collaboration
-                    runCatching { hub.obj("/tasks/$id") }.onSuccess { latestTask = it; detailTask = it }
-                    runCatching { hub.items("/tasks/$id/events") }.onSuccess { latestEvents = it; events = it }
-                    runCatching { hub.obj("/tasks/$id/output") }.onSuccess { latestOut = it; output = it }
-                    runCatching { hub.obj("/tasks/$id/archives").optJSONArray("items")?.objects().orEmpty() }
-                        .onSuccess { latestArch = it; archives = it }
-                    val needsCollab = health.optBoolean("collaboration_available") && (
-                        latestTask?.has("collab_pipeline") == true ||
-                            latestTask?.has("collab_parent_id") == true ||
-                            latestTask?.has("collaboration_state") == true
-                        )
-                    if (needsCollab) {
-                        runCatching { hub.obj("/tasks/$id/collaboration") }.onSuccess { latestCollab = it; collaboration = it }
-                    } else {
-                        latestCollab = null
-                        collaboration = null
-                    }
-                    if (latestTask != null) {
-                        detailBundleCache.put(id, CachedDetailBundle(latestTask!!, latestEvents, latestOut, latestArch, latestCollab))
-                    }
-                }
             }
             tasksPulled = false
             val idleIntervalMs = if (wsConnected && online) 15_000L else 5_000L
             val signaled = withTimeoutOrNull(idleIntervalMs) { taskRefresh.receive() } != null
             if (signaled) delay(450)
+        }
+    }
+    LaunchedEffect(hub, foreground, detail) {
+        val id = normalizeJsonId(detail) ?: return@LaunchedEffect
+        if (hub == null || !foreground) return@LaunchedEffect
+        while (true) {
+            detailRefresh.tryReceive()
+            var latestTask = detailTask?.takeIf { it.nullableString("id") == id }
+            var latestEvents = events
+            var latestOut = output
+            var latestArch = archives
+            var latestCollab = collaboration
+            hub.runCatching { obj("/tasks/$id") }
+                .onSuccess { fetched ->
+                    latestTask = fetched
+                    detailTask = fetched
+                    detailLoadError = null
+                    online = true
+                    connectionError = ""
+                    tasks = upsertTaskSnapshot(tasks, fetched)
+                }
+                .onFailure { e ->
+                    if (e is CancellationException) throw e
+                    if (latestTask == null && tasks.none { it.nullableString("id") == id }) {
+                        detailLoadError = (e as? HttpFailure)?.message ?: "暂时无法读取任务详情，请检查连接后重试。"
+                    }
+                }
+            val taskRef = latestTask ?: tasks.firstOrNull { it.nullableString("id") == id }
+            if (taskRef != null) {
+                runCatching { hub.items("/tasks/$id/events") }.onSuccess { latestEvents = it; events = it }
+                runCatching { hub.obj("/tasks/$id/output") }.onSuccess { latestOut = it; output = it }
+                runCatching { hub.obj("/tasks/$id/archives").optJSONArray("items")?.objects().orEmpty() }
+                    .onSuccess { latestArch = it; archives = it }
+                val needsCollab = health.optBoolean("collaboration_available", true) && (
+                    !taskRef.isNull("collab_pipeline") ||
+                        taskRef.nullableString("collab_parent_id") != null ||
+                        taskRef.nullableString("collaboration_state") != null
+                    )
+                if (needsCollab) {
+                    runCatching { hub.obj("/tasks/$id/collaboration") }.onSuccess { latestCollab = it; collaboration = it }
+                } else {
+                    latestCollab = null
+                    collaboration = null
+                }
+                detailBundleCache.put(id, CachedDetailBundle(taskRef, latestEvents, latestOut, latestArch, latestCollab))
+            }
+            detailPulled = false
+            val idleIntervalMs = if (wsConnected && online) 12_000L else 4_000L
+            val signaled = withTimeoutOrNull(idleIntervalMs) { detailRefresh.receive() } != null
+            if (signaled) delay(300)
         }
     }
     LaunchedEffect(hub, foreground, quotaVisible) {
@@ -409,7 +450,7 @@ private fun Console(
             catch (e: CancellationException) { throw e }
             catch (e: HttpFailure) { launch { notices.showSnackbar(e.message ?: "Hub 操作失败") } }
             catch (_: Exception) { launch { notices.showSnackbar("操作失败，请检查连接后重试。") } }
-            finally { busy = false; taskRefresh.trySend(Unit); refresh.trySend(Unit); sweepRefresh.trySend(Unit) }
+            finally { busy = false; taskRefresh.trySend(Unit); detailRefresh.trySend(Unit); refresh.trySend(Unit); sweepRefresh.trySend(Unit) }
         }
     }
     val draftStore = remember { ComposerDraftStore(context) }
@@ -510,7 +551,7 @@ private fun Console(
                     onSelectExpiring = { src -> expiringDraft = src; creating = true },
                     refresh = { refresh.trySend(Unit) },
                     toggleLegacy = { legacyExpanded = !legacyExpanded; if (legacyExpanded) refresh.trySend(Unit) },
-                    openTask = { detail = it })
+                    openTask = ::openDetail)
             } else if (hub != null && target == "tab:巡检") PullBox(true, sweepPulled, {
                 sweepPulled = true; sweepRefresh.trySend(Unit); rsiRefresh.trySend(Unit)
             }) {
@@ -541,7 +582,7 @@ private fun Console(
                                 notify("已不再建议：$title")
                             }
                         },
-                        openTask = { detail = it }
+                        openTask = ::openDetail
                     )
                     Spacer(Modifier.height(16.dp))
                 }
@@ -560,7 +601,7 @@ private fun Console(
                         tasks = tasks,
                         enabled = online && !busy,
                         create = { creating = true },
-                        select = { detail = it },
+                        select = ::openDetail,
                         hasDraft = hasDraft,
                         modifier = Modifier.weight(1f),
                         filter = taskFilter,
@@ -578,14 +619,34 @@ private fun Console(
                         }
                     )
                 }
-            } else PullBox(hub != null && target.startsWith("tab:"), if (target == "tab:农场") farmWaking else tasksPulled, {
-                if (target == "tab:农场") {
-                    if (!busy && hub != null) {
-                        farmWaking = true
-                        act { try { health = hub.post("/wake"); notify("探活结果已更新") } finally { farmWaking = false } }
+            } else PullBox(
+                enabled = hub != null && (target.startsWith("tab:") || target.startsWith("detail:")),
+                refreshing = when {
+                    target == "tab:农场" -> farmWaking
+                    target.startsWith("detail:") -> detailPulled
+                    else -> tasksPulled
+                },
+                onRefresh = {
+                    when {
+                        target == "tab:农场" -> {
+                            if (!busy && hub != null) {
+                                farmWaking = true
+                                act { try { health = hub.post("/wake"); notify("探活结果已更新") } finally { farmWaking = false } }
+                            }
+                        }
+                        target.startsWith("detail:") -> {
+                            detailPulled = true
+                            detailLoadError = null
+                            detailRefresh.trySend(Unit)
+                            taskRefresh.trySend(Unit)
+                        }
+                        else -> {
+                            tasksPulled = true
+                            taskRefresh.trySend(Unit)
+                        }
                     }
-                } else { tasksPulled = true; taskRefresh.trySend(Unit) }
-            }) { Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 8.dp),
+                }
+            ) { Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (target == "settings") {
                     SettingsPage(
@@ -633,10 +694,28 @@ private fun Console(
                     when {
                         target.startsWith("detail:") -> {
                             val id = target.removePrefix("detail:")
-                            val t = detailTask?.takeIf { it.optString("id") == id }
-                                ?: tasks.firstOrNull { it.getString("id") == id }
-                            if (t == null) Panel { Muted("正在加载任务详情…") }
-                            else Detail(
+                            val t = detailTask?.takeIf { it.nullableString("id") == id }
+                                ?: tasks.firstOrNull { it.nullableString("id") == id }
+                            if (t == null) {
+                                val err = detailLoadError
+                                if (err != null) {
+                                    Panel(accent = p.err) {
+                                        StatusTag("加载失败", Tone.ERR)
+                                        Text(err, color = p.text, fontSize = 13.sp)
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            AppButton("重试加载", {
+                                                detailLoadError = null
+                                                detailPulled = true
+                                                detailRefresh.trySend(Unit)
+                                                taskRefresh.trySend(Unit)
+                                            }, small = true)
+                                            AppButton("返回列表", { detail = null }, kind = BtnKind.OUTLINE, small = true)
+                                        }
+                                    }
+                                } else {
+                                    Panel { Muted("正在加载任务详情…") }
+                                }
+                            } else Detail(
                                 t = t,
                                 all = tasks,
                                 events = events,
@@ -644,11 +723,11 @@ private fun Console(
                                 enabled = enabled,
                                 hasGrok = hasGrok,
                                 collaboration = collaboration,
-                                select = { detail = it },
+                                select = ::openDetail,
                                 preview = { name -> hub.obj("/tasks/$id/artifact?name=" + Uri.encode(name)) },
                                 hub = hub,
                                 archives = archives,
-                                onRefreshDetail = { taskRefresh.trySend(Unit) },
+                                onRefreshDetail = { detailRefresh.trySend(Unit); taskRefresh.trySend(Unit) },
                                 onDeriveTask = { srcTask, artifact, includeConclusion ->
                                     openDeriveComposer(srcTask, artifact, includeConclusion)
                                 }
@@ -701,9 +780,9 @@ private fun Console(
                                 }
                             }
                         }
-                        target == "tab:任务" -> TaskList(tasks, enabled, hasDraft = hasDraft, create = { creating = true }, select = { detail = it },
+                        target == "tab:任务" -> TaskList(tasks, enabled, hasDraft = hasDraft, create = { creating = true }, select = ::openDetail,
                             filter = taskFilter, onFilterChange = { taskFilter = it })
-                        target == "tab:农场" -> Farm(health, tasks, nodes, online, enabled, { detail = it }) {
+                        target == "tab:农场" -> Farm(health, tasks, nodes, online, enabled, ::openDetail) {
                             act {
                                 val woken = hub.post("/wake")
                                 health = woken
@@ -735,9 +814,18 @@ private fun Console(
             ) { body ->
                 act {
                     val result = hub.post("/tasks", body)
+                    val (targetId, createdTask) = resolveCreatedTaskTarget(result)
+                    val childItems = result.optJSONArray("children")?.objects().orEmpty()
+                    if (targetId != null && createdTask != null) {
+                        detailBundleCache.put(
+                            targetId,
+                            CachedDetailBundle(createdTask, emptyList(), JSONObject(), emptyList(), null)
+                        )
+                        tasks = upsertTaskSnapshot(tasks, createdTask, childItems)
+                    }
                     clearComposerDraft()
                     creating = false
-                    detail = result.optString("parent_id").takeIf { it.isNotBlank() } ?: result.getString("id")
+                    openDetail(targetId)
                 }
             }
         }
@@ -826,3 +914,37 @@ private fun PullBox(enabled: Boolean, refreshing: Boolean, onRefresh: () -> Unit
 
 internal fun countActiveRootTasks(statuses: Iterable<Pair<Boolean, String>>): Int =
     statuses.count { (managed, status) -> !managed && status in setOf("执行中", "已分派", "待验收") }
+
+internal fun normalizeJsonId(raw: String?): String? =
+    raw?.trim()?.takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+
+internal fun resolveCreatedTaskIdFromFields(parentId: String?, taskPayloadId: String?, rootId: String?): String? =
+    normalizeJsonId(parentId)
+        ?: normalizeJsonId(taskPayloadId)
+        ?: normalizeJsonId(rootId)
+
+internal fun resolveCreatedTaskTarget(result: JSONObject): Pair<String?, JSONObject?> {
+    val taskObj = result.optJSONObject("task") ?: result
+    val targetId = resolveCreatedTaskIdFromFields(
+        parentId = result.nullableString("parent_id"),
+        taskPayloadId = taskObj.nullableString("id"),
+        rootId = result.nullableString("id")
+    )
+    val hydratedTask = taskObj.takeIf { it.nullableString("id") == targetId && it.has("status") }
+        ?: result.takeIf { it.nullableString("id") == targetId && it.has("status") }
+    return targetId to hydratedTask
+}
+
+internal fun upsertTaskSnapshot(
+    existing: List<JSONObject>,
+    primary: JSONObject,
+    extraChildren: List<JSONObject> = emptyList()
+): List<JSONObject> {
+    val updates = buildList {
+        add(primary)
+        addAll(extraChildren)
+    }
+    val updatedIds = updates.mapNotNull { it.nullableString("id") }.toSet()
+    if (updatedIds.isEmpty()) return existing
+    return updates + existing.filterNot { it.nullableString("id") in updatedIds }
+}

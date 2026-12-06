@@ -77,13 +77,13 @@ internal fun parseSweep(root: JSONObject): SweepSnapshot {
     val auto = root.optJSONObject("auto")
     val items = s?.optJSONArray("items")?.objects().orEmpty().mapNotNull { o ->
         val id = o.nullableString("task_id") ?: return@mapNotNull null
-        SweepItem(id, o.optString("title", "未命名任务"), o.optString("assignee"), o.routeLabel(),
+        SweepItem(id, o.optString("title", "未命名任务"), o.nullableString("assignee").orEmpty(), o.routeLabel(),
             o.nullableString("repository"), o.optString("state", "pending"), o.optBoolean("auto_eligible"))
     }
     val suggestions = s?.optJSONArray("suggestions")?.objects().orEmpty().mapNotNull { o ->
         val id = o.nullableString("suggestion_id") ?: return@mapNotNull null
         SweepSuggestion(id, o.optString("title", "未命名建议"), o.optString("reason"), o.nullableString("project"),
-            o.nullableString("repository"), o.optString("assignee"), o.routeLabel(), o.optString("state", "pending"),
+            o.nullableString("repository"), o.nullableString("assignee").orEmpty(), o.routeLabel(), o.optString("state", "pending"),
             o.nullableString("task_id"))
     }
     val hints = s?.optJSONArray("quota_hints")?.objects().orEmpty().map { o ->

@@ -509,5 +509,6 @@ internal class HubSnapshotStore(context: Context) {
 fun JSONArray.objects() = (0 until length()).map { getJSONObject(it) }
 fun JSONObject.label(field: String, fallback: String = "—") =
     if (isNull(field) || optString(field).isBlank()) fallback else getString(field)
-internal fun JSONObject.nullableString(field: String) = (opt(field) as? String)?.takeIf { it.isNotBlank() }
+internal fun JSONObject.nullableString(field: String) =
+    if (isNull(field)) null else (opt(field) as? String)?.trim()?.takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
 fun json(vararg pairs: Pair<String, Any>) = JSONObject().apply { pairs.forEach { put(it.first, it.second) } }

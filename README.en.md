@@ -1,6 +1,6 @@
 # Agent Console
 
-[![Version](https://img.shields.io/badge/version-v0.13.3-10b981)](./android/app/build.gradle.kts)
+[![Version](https://img.shields.io/badge/version-v0.13.4-10b981)](./android/app/build.gradle.kts)
 [![License](https://img.shields.io/badge/license-MIT-blue)](./LICENSE)
 [![Runtime](https://img.shields.io/badge/Hub-Node.js%2022%20%2B%20SQLite%20WAL-2563eb)](./hub)
 [![Android](https://img.shields.io/badge/Android-Jetpack%20Compose%20(minSdk%2026)-3ddc84)](./android)
@@ -213,6 +213,9 @@ agent-console/
 
 > Only the 5 most recent releases are listed below; see `git log` for full history.
 
+- **v0.13.4 — Android Task Creation Detail Navigation Fix (Android Build 58)** *(2026-12-06)*
+  - Fixed Android `JSONObject.optString("parent_id")` returning literal `"null"` on `null` JSON fields, which caused newly created root tasks to navigate to `detail:null` and hang on the loading state; hardened nullable JSON string helpers across Android.
+  - Added 0ms detail cache & task-list hydration from `POST /tasks` responses, decoupled active detail fetching from the `/health` waterfall, and added pull-to-refresh plus error retry fallback on the detail view.
 - **v0.13.3 — Android Derive / Follow-up Task Parity (Android Build 57)** *(2026-12-06)*
   - Added one-tap derive/follow-up actions across Android task detail, media gallery toolbar, photo cards, and fullscreen lightbox, prefilling `depends_on`, title, repository, execution node, media target, and prior review conclusion.
   - Added an inline linked-dependency indicator with one-tap unlink and automatic expansion of pipeline options in the Android task composer.
@@ -224,5 +227,3 @@ agent-console/
   - Fixed narrow mobile top-bar title squeezing and `2x2` quota window percentage/timestamp wrapping; tightened bilingual documentation and trimmed the changelog.
 - **v0.13.0 — Quiet Visual Redesign (Web & Android Build 54)** *(2026-12-05)*
   - Desaturated status colors across Web and Android: routine states use subtle dots + muted labels, healthy quota bars stay neutral gray (`<30%` amber, `<10%` red), and nested colored borders were replaced with clean dividers and linear SVG icons.
-- **v0.12.7 — Desktop & Mobile Layout Fixes (Web & Android Build 53)** *(2026-12-05)*
-  - Fixed `.aligned-card` `subgrid` overlap caused by `contain: layout`, narrow task-detail toolbar wrapping, composer textarea padding, and 360dp Android bottom toolbar clipping.

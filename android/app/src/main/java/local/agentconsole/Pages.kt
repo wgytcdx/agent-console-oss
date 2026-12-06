@@ -437,7 +437,7 @@ fun Detail(t: JSONObject, all: List<JSONObject>, events: List<JSONObject>, outpu
     val reconciling = status == "执行中" && t.nullableString("run_state") == "reconciling"
     val inlineChildren = t.optJSONArray("children")?.objects().orEmpty()
     val children = remember(t, all, id) {
-        if (inlineChildren.isNotEmpty()) inlineChildren else all.filter { it.optString("parent_id") == id }
+        if (inlineChildren.isNotEmpty()) inlineChildren else all.filter { it.nullableString("parent_id") == id }
     }
     val photoGroups = remember(t, children) { collectTaskPhotoGroups(t, children) }
     val isImageTask = t.optString("task_type") in listOf("image", "video")
