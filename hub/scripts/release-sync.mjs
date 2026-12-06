@@ -15,6 +15,122 @@ function readText(repoRoot, relPath) {
   return fs.readFileSync(path.join(repoRoot, relPath), 'utf8')
 }
 
+function parseSemverTuple(ver) {
+  const m = String(ver || '').trim().match(/^(\d+)\.(\d+)\.(\d+)$/)
+  if (!m) return null
+  return [Number(m[1]), Number(m[2]), Number(m[3])]
+}
+
+export function loadReleasePolicy(repoRoot = defaultRepoRoot) {
+  const policyPath = path.join(repoRoot, 'hub', 'release-policy.json')
+  try {
+    const raw = JSON.parse(fs.readFileSync(policyPath, 'utf8'))
+    const cadence = Number.isInteger(raw?.ossCadenceVersions) && raw.ossCadenceVersions >= 1 ? raw.ossCadenceVersions : 3
+    return {
+      ossCadenceVersions: cadence,
+      requirePreFlightTests: raw?.requirePreFlightTests !== false
+    }
+  } catch {
+    return {ossCadenceVersions: 3, requirePreFlightTests: true}
+  }
+}
+
+export function computeOssPromotionStatus({
+  repoRoot = defaultRepoRoot,
+  ossTargetRoot = path.resolve(repoRoot, '..', 'agent-console-oss'),
+  cadenceVersions
+} = {}) {
+  const policy = loadReleasePolicy(repoRoot)
+  const targetCadence = Number.isInteger(cadenceVersions) && cadenceVersions >= 1 ? cadenceVersions : policy.ossCadenceVersions
+  const devPkg = JSON.parse(readText(repoRoot, 'hub/package.json'))
+  const devVersion = String(devPkg.version || '').trim()
+  const ossPkgPath = path.join(ossTargetRoot, 'hub', 'package.json')
+  let ossVersion = null
+  if (fs.existsSync(ossPkgPath)) {
+    try {
+      ossVersion = String(JSON.parse(fs.readFileSync(ossPkgPath, 'utf8')).version || '').trim() || null
+    } catch {}
+  }
+  const d = parseSemverTuple(devVersion)
+  const o = parseSemverTuple(ossVersion)
+  let versionsAhead = null
+  if (d && o) {
+    if (d[0] !== o[0]) versionsAhead = (d[0] - o[0]) * 100
+    else if (d[1] !== o[1]) versionsAhead = (d[1] - o[1]) * 10 + (d[2] - o[2])
+    else versionsAhead = d[2] - o[2]
+  }
+  const cadenceMet = ossVersion === null || (versionsAhead !== null && versionsAhead >= targetCadence)
+  return {
+    devVersion,
+    ossVersion,
+    versionsAhead,
+    cadenceVersions: targetCadence,
+    cadenceMet
+  }
+}
+
+function runOssProductionPreflight({repoRoot = defaultRepoRoot, buildAndroid = true} = {}) {
+  const nodeBin = process.execPath
+  const masterGitEnv = {
+    ...process.env,
+    GIT_CONFIG_COUNT: '1',
+    GIT_CONFIG_KEY_0: 'init.defaultBranch',
+    GIT_CONFIG_VALUE_0: 'master'
+  }
+  const steps = []
+
+  const hubTests = fs.readdirSync(path.join(repoRoot, 'hub', 'test'))
+    .filter(f => f.endsWith('.test.mjs'))
+    .sort()
+    .map(f => path.join('hub', 'test', f))
+  execFileSync(nodeBin, ['--test', ...hubTests], {
+    cwd: repoRoot,
+    env: masterGitEnv,
+    stdio: 'inherit',
+    timeout: 300000
+  })
+  steps.push('hub_unit_tests(defaultBranch=master)')
+
+  const winTestDir = path.join(repoRoot, 'win-worker', 'test')
+  if (fs.existsSync(winTestDir)) {
+    const winTests = fs.readdirSync(winTestDir)
+      .filter(f => f.endsWith('.test.mjs'))
+      .sort()
+      .map(f => path.join('win-worker', 'test', f))
+    if (winTests.length > 0) {
+      execFileSync(nodeBin, ['--test', ...winTests], {
+        cwd: repoRoot,
+        env: masterGitEnv,
+        stdio: 'inherit',
+        timeout: 120000
+      })
+      steps.push('win_worker_unit_tests')
+    }
+  }
+
+  execFileSync(nodeBin, [path.join('hub', 'scripts', 'smoke-gate.mjs')], {
+    cwd: repoRoot,
+    env: process.env,
+    stdio: 'inherit',
+    timeout: 180000
+  })
+  steps.push('smoke_gate')
+
+  const androidDir = path.join(repoRoot, 'android')
+  const gradlew = path.join(androidDir, 'gradlew')
+  if (buildAndroid && fs.existsSync(gradlew) && resolveJavaHome() && resolveAndroidSdk()) {
+    execFileSync(gradlew, [':app:testDebugUnitTest', ':app:assembleDebug', '--no-daemon'], {
+      cwd: androidDir,
+      env: buildReleaseEnv(),
+      stdio: 'inherit',
+      timeout: 360000
+    })
+    steps.push('android_unit_and_apk')
+  }
+
+  return {ok: true, steps}
+}
+
 export function verifyReleaseConsistency({repoRoot = defaultRepoRoot, checkWorktreeAudit = true} = {}) {
   const mismatches = []
   const hubPkg = JSON.parse(readText(repoRoot, 'hub/package.json'))
@@ -94,12 +210,16 @@ export async function runFullReleaseSync({
     ? path.resolve(process.env.AGENT_CONSOLE_OSS_DIR)
     : path.resolve(repoRoot, '..', 'agent-console-oss'),
   checkOnly = false,
+  promoteOss = false,
+  forceCadence = false,
+  skipPreflightTests = false,
   buildAndroidApk = true,
   pushDev = true,
   pushOss = true,
   reloadHub = true
 } = {}) {
   const git = args => execFileSync('git', ['-C', repoRoot, ...args], {encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe']})
+  const policy = loadReleasePolicy(repoRoot)
 
   // 1. 8-point version & contract lockstep check + public audit
   const consistency = verifyReleaseConsistency({repoRoot, checkWorktreeAudit: true})
@@ -108,14 +228,30 @@ export async function runFullReleaseSync({
     err.consistency = consistency
     throw err
   }
+  const promoStatus = computeOssPromotionStatus({repoRoot, ossTargetRoot, cadenceVersions: policy.ossCadenceVersions})
   if (checkOnly) {
-    return {ok: true, mode: 'check_only', consistency}
+    return {ok: true, mode: 'check_only', consistency, ossPromotion: promoStatus}
   }
 
   // 2. Ensure dev repository working tree is completely clean (no forgotten uncommitted files)
   const dirty = git(['status', '--porcelain']).trim()
   if (dirty) {
-    throw new Error(`开发主仓存在未提交改动，请先完成 git commit 后再运行 release:sync：\n${dirty}`)
+    throw new Error(`开发主仓存在未提交改动，请先完成 git commit 后再运行同步：\n${dirty}`)
+  }
+
+  // 2a. If promoting to OSS Production repo, enforce cadence + full local preflight test & build gate FIRST!
+  let preflight = null
+  if (promoteOss) {
+    if (!promoStatus.cadenceMet && !forceCadence) {
+      throw new Error(
+        `开源生产仓晋级门禁拦截：当前开发仓 v${promoStatus.devVersion} 领先开源生产仓 v${promoStatus.ossVersion} 共 ${promoStatus.versionsAhead} 个版本，` +
+        `未满稳定晋级步长（${promoStatus.cadenceVersions} 个版本）。日常迭代仅需运行 npm --prefix hub run release:sync；` +
+        `若属重大/紧急修复确需提前晋级生产仓，请验证无误后显式附加 --force-cadence。`
+      )
+    }
+    if (policy.requirePreFlightTests && !skipPreflightTests) {
+      preflight = runOssProductionPreflight({repoRoot, buildAndroid: buildAndroidApk})
+    }
   }
 
   // 2b. Ensure local Android OTA debug APK matches current versionCode/versionName when Android toolchain is available
@@ -159,13 +295,36 @@ export async function runFullReleaseSync({
     }
   }
 
-  // 4. Sync read-only OSS mirror repository, enforce pre-commit guard, audit full history & push if remote bound
-  const ossSync = syncOssRepository({
-    sourceRoot: repoRoot,
-    targetRoot: ossTargetRoot,
-    commit: true,
-    pushRemote: pushOss
-  })
+  // 4. Production OSS repository is ONLY synced when promoteOss === true (keeps OSS strictly as verified stable production!)
+  let ossSyncOut = {
+    status: 'deferred_dev_only',
+    devVersion: promoStatus.devVersion,
+    ossVersion: promoStatus.ossVersion,
+    versionsAhead: promoStatus.versionsAhead,
+    cadenceVersions: promoStatus.cadenceVersions,
+    readyForPromotion: promoStatus.cadenceMet,
+    detail: promoStatus.cadenceMet
+      ? `已累计 ${promoStatus.versionsAhead ?? promoStatus.cadenceVersions}/${promoStatus.cadenceVersions} 个版本，本地验证稳定后可执行 npm --prefix hub run release:promote-oss 晋级同步开源生产仓`
+      : `开发主仓已保持最新（领先开源生产仓 ${promoStatus.versionsAhead ?? 0}/${promoStatus.cadenceVersions} 个版本，暂不同步开源生产仓）`
+  }
+  if (promoteOss) {
+    const ossSync = syncOssRepository({
+      sourceRoot: repoRoot,
+      targetRoot: ossTargetRoot,
+      commit: true,
+      pushRemote: pushOss
+    })
+    ossSyncOut = {
+      status: 'promoted',
+      targetRoot: ossSync.targetRoot,
+      ossHead: ossSync.ossHead,
+      filesCount: ossSync.filesCount,
+      readonlyHookInstalled: ossSync.readonlyHookInstalled,
+      ossPush: ossSync.ossPush,
+      auditOk: ossSync.audit.ok,
+      preflight
+    }
+  }
 
   // 5. Smoothly reload local running Hub if needed so local runtime matches origin/main & oss mirror
   let hubReload = {status: 'skipped'}
@@ -204,18 +363,12 @@ export async function runFullReleaseSync({
 
   return {
     ok: true,
+    mode: promoteOss ? 'promote_oss_production' : 'dev_sync',
     version: consistency.version,
     androidVersionCode: consistency.androidVersionCode,
     androidApk,
     devPush,
-    ossSync: {
-      targetRoot: ossSync.targetRoot,
-      ossHead: ossSync.ossHead,
-      filesCount: ossSync.filesCount,
-      readonlyHookInstalled: ossSync.readonlyHookInstalled,
-      ossPush: ossSync.ossPush,
-      auditOk: ossSync.audit.ok
-    },
+    ossSync: ossSyncOut,
     hubReload
   }
 }
@@ -224,6 +377,9 @@ const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPat
 if (isMain) {
   const argv = process.argv.slice(2)
   const checkOnly = argv.includes('--check')
+  const promoteOss = argv.includes('--promote-oss')
+  const forceCadence = argv.includes('--force-cadence')
+  const skipPreflightTests = argv.includes('--skip-preflight-tests')
   const noPushDev = argv.includes('--no-push-dev')
   const noPushOss = argv.includes('--no-push-oss')
   const noReload = argv.includes('--no-reload')
@@ -233,6 +389,9 @@ if (isMain) {
 
   runFullReleaseSync({
     checkOnly,
+    promoteOss,
+    forceCadence,
+    skipPreflightTests,
     buildAndroidApk: !noApk,
     pushDev: !noPushDev,
     pushOss: !noPushOss,

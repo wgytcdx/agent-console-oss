@@ -308,7 +308,7 @@ exit 0
 test('双盲支持自定义角色组合（Codex + Claude）且超 21000 字 Git 变更自动切换只读 Worktree 审查',async t=>{
   const repo=fs.mkdtempSync(path.join(os.tmpdir(),'phase2-repo-'))
   t.after(()=>fs.rmSync(repo,{recursive:true,force:true}))
-  execFileSync('/usr/bin/git',['init',repo])
+  execFileSync('/usr/bin/git',['init','-b','main',repo])
   execFileSync('/usr/bin/git',['-C',repo,'config','user.email','test@example.com'])
   execFileSync('/usr/bin/git',['-C',repo,'config','user.name','Test'])
   fs.writeFileSync(path.join(repo,'index.js'),'export const v = 1\n')

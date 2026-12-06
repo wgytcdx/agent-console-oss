@@ -59,7 +59,7 @@ jobs:
           if [ -n "$SDKMANAGER" ] && [ -x "$SDKMANAGER" ]; then
             yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
           fi
-      - name: Run Android unit tests
+      - name: Run Android unit tests and assemble Debug APK
         working-directory: android
-        run: ./gradlew :app:testDebugUnitTest --no-daemon
+        run: ./gradlew :app:testDebugUnitTest :app:assembleDebug --no-daemon
 

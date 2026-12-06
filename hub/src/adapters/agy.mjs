@@ -58,7 +58,100 @@ export function agyAvailable(executable=agyBinary) {
 
 const LEGACY_AUTH_UNSUPPORTED_RE=/unexpected argument ["']?auth["']?|unknown (?:sub)?command ["']?auth["']?|unrecognized (?:sub)?command ["']?auth["']?|invalid subcommand ["']?auth["']?|no such subcommand/i
 const MODERN_PROBE_UNSUPPORTED_RE=/unknown flag|unexpected argument|not available in print mode|invalid option|unrecognized option/i
-const UNAUTHENTICATED_RE=/authentication required|not logged in(?:to antigravity)?|logged out|signed out|unauthenticated|silent auth failed|session expired|token expired|token has been expired or revoked|\bexpired\b|please (?:log|sign) in|gemini_api_key.*not set/i
+const UNAUTHENTICATED_RE=/authentication required|not logged in(?:to antigravity)?|logged out|signed out|unauthenticated|silent auth failed|session expired|token expired|token has been expired or revoked|\bexpired\b|please (?:log|sign) in|gemini_api_key.*not set|opening browser|open.*browser.*oauth|authorization url|waiting for.*oauth|lsopen/i
+const INTERACTIVE_OAUTH_LOG_RE=/open(?:ing)?\s+(?:url|browser)|browser.*oauth|authorization\s+url|visit\s+https?:\/\/|waiting\s+for\s+(?:oauth|auth|browser|callback)|listening\s+on.*callback|_LSOpenURLs/i
+const MAC_SANDBOX_EXEC='/usr/bin/sandbox-exec'
+const MAC_DENY_LSOPEN_PROFILE='(version 1)(allow default)(deny lsopen)'
+
+let cachedNoBrowserShimDir=null
+
+export function ensureNoBrowserShimDir() {
+  if(process.platform==='win32') return null
+  if(cachedNoBrowserShimDir && fs.existsSync(cachedNoBrowserShimDir)) return cachedNoBrowserShimDir
+  try {
+    const dir=path.join(os.tmpdir(),`ac-agy-nobrowser-${process.uid ? process.uid() : 'u'}`)
+    fs.mkdirSync(dir,{recursive:true,mode:0o700})
+    const script='#!/bin/sh\nexit 1\n'
+    for(const bin of ['open','xdg-open','sensible-browser','x-www-browser','gnome-open','kde-open','wslview']) {
+      const target=path.join(dir,bin)
+      if(!fs.existsSync(target)) {
+        fs.writeFileSync(target,script,{mode:0o700})
+        try {fs.chmodSync(target,0o700)} catch {}
+      }
+    }
+    cachedNoBrowserShimDir=dir
+    return dir
+  } catch {
+    return null
+  }
+}
+
+export function isAgyProbeSuppressedEnv(env=process.env) {
+  return Boolean(
+    env?.HUB_UI_SMOKE==='1' ||
+    env?.AGENT_CONSOLE_DISABLE_AGY_PROBE==='1' ||
+    env?.CI==='true' ||
+    env?.GITHUB_ACTIONS==='true'
+  )
+}
+
+export function hasLocalAgyAuthStore(homeDir=os.homedir(),platform=process.platform,env=process.env) {
+  if(!homeDir || typeof homeDir!=='string') return false
+  const candidates=[
+    path.join(homeDir,'.gemini','antigravity-cli'),
+    path.join(homeDir,'.config','antigravity'),
+    ...(platform==='win32' && env?.APPDATA ? [path.join(env.APPDATA,'Antigravity'),path.join(env.APPDATA,'antigravity-cli')] : [])
+  ]
+  return candidates.some(dir=>{
+    try {return fs.statSync(dir).isDirectory()} catch {return false}
+  })
+}
+
+export function buildNoBrowserAgyEnv({
+  homeDir=os.homedir(),
+  tmpDir=os.tmpdir(),
+  pathEntries=['/opt/homebrew/bin','/usr/local/bin','/usr/bin','/bin','/usr/sbin','/sbin'],
+  proxy,
+  extraEnv={}
+}={}) {
+  const shimDir=ensureNoBrowserShimDir()
+  const sep=process.platform==='win32' ? ';' : ':'
+  const mergedPath=[...(shimDir ? [shimDir] : []),...pathEntries.filter(Boolean)].join(sep)
+  return {
+    HOME:homeDir,
+    TMPDIR:tmpDir,
+    PATH:mergedPath,
+    LANG:'en_US.UTF-8',
+    TERM:'dumb',
+    CI:'1',
+    NO_BROWSER:'1',
+    OAUTH_NO_BROWSER:'1',
+    AGY_NO_BROWSER:'1',
+    GEMINI_CLI_NO_BROWSER:'1',
+    CLAUDE_CODE_OAUTH_NO_BROWSER:'1',
+    BROWSER:process.platform==='win32' ? 'cmd.exe /d /s /c exit 1' : '/usr/bin/false',
+    DISPLAY:'',
+    WAYLAND_DISPLAY:'',
+    ...systemProxyEnv(proxy),
+    ...extraEnv
+  }
+}
+
+export function wrapAgyCommandNoBrowser(executable,args,{
+  platform=process.platform,
+  sandboxExecPath=MAC_SANDBOX_EXEC
+}={}) {
+  if(platform==='darwin' && sandboxExecPath) {
+    try {
+      fs.accessSync(sandboxExecPath,fs.constants.X_OK)
+      return {
+        command:sandboxExecPath,
+        args:['-p',MAC_DENY_LSOPEN_PROFILE,executable,...args]
+      }
+    } catch {}
+  }
+  return {command:executable,args}
+}
 
 function isProbeTimeout(error,combinedText='') {
   if(!error) return false
@@ -376,9 +469,12 @@ export function createAgyAuthHealth({
   legacyTimeoutMs=4000,
   modernTimeoutMs=20000,
   proxy,
-  accessCheck
+  accessCheck,
+  env=process.env,
+  homeDir=os.homedir()
 }={}) {
-  const checkBinary=typeof accessCheck==='function' ? accessCheck : (probe===execFile ? agyAvailable : null)
+  const isDefaultRealProbe=probe===execFile
+  const checkBinary=typeof accessCheck==='function' ? accessCheck : (isDefaultRealProbe ? agyAvailable : null)
   let current=buildAgyAuthStatus('unprobed',{expectedAccount:account,executable})
   let expires=0
   let inflight=null
@@ -393,8 +489,22 @@ export function createAgyAuthHealth({
       return Promise.resolve(current)
     }
 
+    // Layer 1 & 2: Never spawn real agy binary in UI smoke / CI environments or isolated HOME without local agy-cli auth dir
+    // (prevents agy v1.5.25+ from triggering interactive browser OAuth when unauthenticated)
+    if(isDefaultRealProbe && isAgyProbeSuppressedEnv(env)) {
+      current=buildAgyAuthStatus('unauthenticated',{expectedAccount:account,executable,method:'suppressed-env'})
+      expires=Date.now()+ttlMs
+      return Promise.resolve(current)
+    }
+
     if(checkBinary && !checkBinary(executable)) {
       current=buildAgyAuthStatus('cli_missing',{expectedAccount:account,executable})
+      expires=Date.now()+ttlMs
+      return Promise.resolve(current)
+    }
+
+    if(isDefaultRealProbe && !hasLocalAgyAuthStore(homeDir,process.platform,env)) {
+      current=buildAgyAuthStatus('unauthenticated',{expectedAccount:account,executable,method:'missing-local-auth-dir'})
       expires=Date.now()+ttlMs
       return Promise.resolve(current)
     }
@@ -409,10 +519,15 @@ export function createAgyAuthHealth({
       resolveInflight(nextStatus)
     }
 
+    const legacyEnv=buildNoBrowserAgyEnv({homeDir,proxy})
+    const wrapped1=isDefaultRealProbe
+      ? wrapAgyCommandNoBrowser(executable,['auth','status'])
+      : {command:executable,args:['auth','status']}
+
     const child1=probe(
-      executable,
-      ['auth','status'],
-      {timeout:legacyTimeoutMs,maxBuffer:64*1024,killSignal:'SIGKILL'},
+      wrapped1.command,
+      wrapped1.args,
+      {env:legacyEnv,timeout:legacyTimeoutMs,maxBuffer:64*1024,killSignal:'SIGKILL'},
       (err1,stdout1='',stderr1='')=>{
         const combined1=`${stdout1 || ''}\n${stderr1 || ''}\n${err1?.message || ''}`
         if(!err1 || !LEGACY_AUTH_UNSUPPORTED_RE.test(combined1)) {
@@ -421,6 +536,7 @@ export function createAgyAuthHealth({
         }
 
         // Fallback to Antigravity CLI v1.5+ non-interactive, zero-token, read-only `/usage` JSON + `--log-file` probe
+        // Protected by Layer 3 (no-browser env + open/xdg-open shim) + Layer 4 (macOS Seatbelt deny lsopen + OAuth log abort)
         let tmpDir=null
         let logFile=path.join(os.tmpdir(),`agy-auth-probe-${process.pid}-${Date.now()}.log`)
         try {
@@ -428,7 +544,13 @@ export function createAgyAuthHealth({
           logFile=path.join(tmpDir,'cli.log')
         } catch {}
 
+        let abortedInteractiveOauth=false
+        let oauthWatchTimer=null
         const cleanupTmp=()=>{
+          if(oauthWatchTimer) {
+            clearInterval(oauthWatchTimer)
+            oauthWatchTimer=null
+          }
           if(tmpDir) {
             try {fs.rmSync(tmpDir,{recursive:true,force:true})} catch {}
           } else {
@@ -436,17 +558,20 @@ export function createAgyAuthHealth({
           }
         }
 
-        const env={
-          HOME:os.homedir(),
-          TMPDIR:tmpDir || os.tmpdir(),
-          PATH:'/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin',
-          LANG:'en_US.UTF-8',
-          ...systemProxyEnv(proxy)
-        }
+        const probeEnv=buildNoBrowserAgyEnv({
+          homeDir,
+          tmpDir:tmpDir || os.tmpdir(),
+          proxy
+        })
+        const rawUsageArgs=['-p','/usage','--output-format','json','--log-file',logFile]
+        const wrapped2=isDefaultRealProbe
+          ? wrapAgyCommandNoBrowser(executable,rawUsageArgs)
+          : {command:executable,args:rawUsageArgs}
+
         const child2=probe(
-          executable,
-          ['-p','/usage','--output-format','json','--log-file',logFile],
-          {cwd:tmpDir || os.tmpdir(),env,timeout:modernTimeoutMs,maxBuffer:256*1024,killSignal:'SIGKILL'},
+          wrapped2.command,
+          wrapped2.args,
+          {cwd:tmpDir || os.tmpdir(),env:probeEnv,timeout:modernTimeoutMs,maxBuffer:256*1024,killSignal:'SIGKILL'},
           (err2,stdout2='',stderr2='')=>{
             let logText=''
             try {
@@ -467,9 +592,27 @@ export function createAgyAuthHealth({
             } catch {} finally {
               cleanupTmp()
             }
+            if(abortedInteractiveOauth || INTERACTIVE_OAUTH_LOG_RE.test(`${logText}\n${stderr2 || ''}`)) {
+              settle(buildAgyAuthStatus('unauthenticated',{expectedAccount:account,executable,method:'print-usage'}))
+              return
+            }
             settle(classifyModernUsageProbe(err2,stdout2,stderr2,logText,{account,executable}))
           }
         )
+        if(child2 && typeof child2.kill==='function') {
+          oauthWatchTimer=setInterval(()=>{
+            try {
+              if(!fs.existsSync(logFile)) return
+              const txt=fs.readFileSync(logFile,'utf8')
+              if(INTERACTIVE_OAUTH_LOG_RE.test(txt)) {
+                abortedInteractiveOauth=true
+                clearInterval(oauthWatchTimer)
+                oauthWatchTimer=null
+                try {child2.kill('SIGKILL')} catch {}
+              }
+            } catch {}
+          },200)
+        }
         child2?.stdin?.end()
       }
     )
@@ -953,17 +1096,19 @@ export async function agyRun({task,cwd,workspace,brief,route,signal,log=()=>{},c
         ...(jdkHome && fs.existsSync(path.join(jdkHome,'bin')) ? [path.join(jdkHome,'bin')] : []),
         '/opt/homebrew/bin','/usr/local/bin','/usr/bin','/bin','/usr/sbin','/sbin'
       ]
-      const child=spawn(executable,args,{
+      const runCmd=wrapAgyCommandNoBrowser(executable,args)
+      const child=spawn(runCmd.command,runCmd.args,{
         cwd:runCwd,
-        env:{
-          HOME:os.homedir(),
-          TMPDIR:tmpDir,
-          PATH:pathParts.join(':'),
-          LANG:'en_US.UTF-8',
-          ...(jdkHome ? {JAVA_HOME:jdkHome} : {}),
-          ...(androidSdk ? {ANDROID_HOME:androidSdk,ANDROID_SDK_ROOT:androidSdk} : {}),
-          ...systemProxyEnv(proxy)
-        },
+        env:buildNoBrowserAgyEnv({
+          homeDir:os.homedir(),
+          tmpDir,
+          pathEntries:pathParts,
+          proxy,
+          extraEnv:{
+            ...(jdkHome ? {JAVA_HOME:jdkHome} : {}),
+            ...(androidSdk ? {ANDROID_HOME:androidSdk,ANDROID_SDK_ROOT:androidSdk} : {})
+          }
+        }),
         detached:true,
         stdio:['ignore','pipe','pipe']
       })

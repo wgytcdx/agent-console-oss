@@ -79,7 +79,7 @@ test('checks：改动非空与空交付门禁同判定（真实 worktree）', t 
   t.after(() => fs.rmSync(base, {recursive: true, force: true}))
   const repo = path.join(base, 'repo')
   fs.mkdirSync(repo)
-  git(repo, 'init', '-q')
+  git(repo, 'init', '-q', '-b', 'main')
   git(repo, 'config', 'user.email', 't@t')
   git(repo, 'config', 'user.name', 't')
   fs.writeFileSync(path.join(repo, 'a.txt'), 'hello\n')

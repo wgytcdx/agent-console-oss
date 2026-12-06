@@ -1,18 +1,18 @@
 # Agent Console
 
-[![Version](https://img.shields.io/badge/version-v0.13.5-10b981)](./android/app/build.gradle.kts)
+[![Version](https://img.shields.io/badge/version-v0.13.6-10b981)](./android/app/build.gradle.kts)
+[![CI](https://github.com/wgytcdx/agent-console-oss/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/wgytcdx/agent-console-oss/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-MIT-blue)](./LICENSE)
 [![Runtime](https://img.shields.io/badge/Hub-Node.js%2022%20%2B%20SQLite%20WAL-2563eb)](./hub)
 [![Android](https://img.shields.io/badge/Android-Jetpack%20Compose%20(minSdk%2026)-3ddc84)](./android)
 [![Zero Deps](https://img.shields.io/badge/dependencies-0%20npm%20packages-64748b)](./hub/src)
-[![Tests](https://img.shields.io/badge/tests-Node%2022%20CI-10b981)](./.github/workflows/ci.yml)
 [![LINUX DO](https://img.shields.io/badge/Community-LINUX%20DO-ffb000)](https://linux.do)
 
 [简体中文](./README.md) | **English**
 
 A zero-dependency local orchestration hub and multi-client console (Web + Windows Worker + Android) for parallel coding agents, rolling quota window guards, isolated Git worktrees, and delivery verification.
 
-[Screenshots](docs/product-showcase.md) · [Deployment Topology](#deployment-topology) · [Core Capabilities](#core-capabilities) · [Architecture](#architecture) · [Quick Start](#quick-start) · [Directory & Docs](#directory--documentation) · [License & Acknowledgements](#license--acknowledgements) · [Changelog](#changelog)
+[Screenshots](docs/product-showcase.md) · [Comparison](#comparison-with-similar-tools) · [Deployment Topology](#deployment-topology) · [Core Capabilities](#core-capabilities) · [Architecture](#architecture) · [Quick Start](#quick-start) · [Directory & Docs](#directory--documentation) · [License & Acknowledgements](#license--acknowledgements) · [Changelog](#changelog)
 
 ---
 
@@ -35,6 +35,19 @@ Running multiple AI coding CLIs and APIs (Codex, Claude, Gemini, etc.) across ma
 | ![Git Worktree Diff](docs/images/showcase/02-worktree-code-diff.webp) | ![Visual Evaluation](docs/images/showcase/03-visual-arena-qa.webp) |
 | **Subscription Windows & Usage Accounting** | **Onboarding & Custom Agent Registry** |
 | ![Quota Board](docs/images/showcase/05-quotas-and-ledger.webp) | ![Onboarding & Plugins](docs/images/showcase/08-onboarding-plugins.webp) |
+
+---
+
+## Comparison with Similar Tools
+
+If you mainly need a lightweight terminal switcher for local CLI sessions, `claude-squad` is fast and direct; if you prefer an interactive browser kanban board on a single workstation, `vibe-kanban` offers an intuitive ticket workflow. **Agent Console** focuses on **preventing subscription window exhaustion, enforcing hard delivery & review gates before merge, and coordinating tasks across desktop and mobile devices**:
+
+| Dimension | Agent Console | vibe-kanban | claude-squad |
+| :--- | :--- | :--- | :--- |
+| **Quota Window Control** | **Built-in `5h / 7d` rolling window guards (`<20%` auto-queue protection), 48h expiring pack targeting, daily `429` route quarantine, and Node × Agent token accounting** | No built-in subscription window guards; hits upstream CLI rate limits directly | No built-in quota tracking or window queueing |
+| **Delivery & Review Gates** | **Empty-diff rejection (`delivery_requires_diff`), optional A/B blind planning & synthesis, up to 2 rounds of read-only diff review + 3rd-party arbiter, and pre-merge worktree unit test gate** | Visual Git worktree diffs and manual merge actions; no built-in blind planning or automated review gate | Isolates branches and terminal panes; tests and code review are run manually |
+| **Local Hub & Dependencies** | **Node.js 22 with 0 third-party npm packages** + built-in `node:sqlite` WAL audit ledger + zero-build native ESM Web UI | Rust backend + React frontend bundle (distributed via `npx`) | Go binary + requires local `tmux` |
+| **Multi-Device & Remote Nodes** | **macOS Hub + resident Windows worker (`win-worker`) + native Jetpack Compose Android client** + dual-transport MCP (`stdio` / `HTTP`) | Single-machine local Web UI (exposes MCP for ticket creation; no cross-OS worker node or native mobile client) | Single-machine terminal TUI |
 
 ---
 
@@ -107,11 +120,24 @@ All peripheral integrations are optional. **A minimal setup requires only Node.j
 | **Optional** | **Magpie Gateway (`:3425`)** | No | Uses local SQLite quota ledger and MCP/Direct API when absent |
 | **Optional** | **Tailscale / `win-worker` / Android** | No | Binds to `127.0.0.1:42861` by default; enable cross-device mesh on demand |
 
-### 2. Local Setup (3 Steps)
+### 2. One-Command Reproducible Task (No Magpie / Feishu / Android / API Key)
+
+With only **Node.js `>= 22.13` and Git** installed, you can run a self-contained end-to-end task (`blind A/B plan → empty-diff rejection → isolated Git Worktree fix → read-only diff review → worktree test gate & merge to main`) in ~3 seconds inside a temporary directory without configuring any gateway, webhook, or API key:
 
 ```bash
-# 1. Clone and initialize 0600 private config (re-run `npm --prefix hub run doctor` anytime)
 git clone https://github.com/wgytcdx/agent-console-oss.git && cd agent-console-oss
+
+# Run the 5-step verified delivery loop in an isolated temp workspace (~3s)
+npm --prefix hub run demo
+
+# Keep the temporary Hub open to inspect the lineage tree, DAG, and Git Diff in your browser:
+npm --prefix hub run demo -- --keep-open
+```
+
+### 3. Persistent Local Setup (3 Steps)
+
+```bash
+# 1. Initialize 0600 private config (re-run `npm --prefix hub run doctor` anytime)
 npm --prefix hub run setup
 
 # 2. Start the Hub (listens on http://127.0.0.1:42861; pair once with the token in hub/config.json)
@@ -121,7 +147,7 @@ npm --prefix hub start
 claude mcp add agent-console -- "$PWD/hub/scripts/node22" "$PWD/hub/scripts/mcp-server.mjs"
 ```
 
-### 3. Agent Self-Onboarding Prompt
+### 4. Agent Self-Onboarding Prompt
 
 ```markdown
 Please initialize and connect to my local Agent Console repository (`<local-clone-path>`):
@@ -131,7 +157,7 @@ Please initialize and connect to my local Agent Console repository (`<local-clon
 4. Connect to `./hub/scripts/node22 ./hub/scripts/mcp-server.mjs` (or `POST http://127.0.0.1:42861/mcp`), call `console_onboarding_status`, and optionally register yourself via `plugin_manage` (do not print plaintext tokens or API keys).
 ```
 
-### 4. Test & Build
+### 5. Test & Build
 
 ```bash
 # Run Hub unit, E2E, and release-consistency tests (isolated temp SQLite database)
@@ -187,6 +213,9 @@ agent-console/
 
 > Only the 5 most recent releases are listed below; see `git log` for full history.
 
+- **v0.13.6** *(2026-12-07)*
+  - Added a zero-dependency reproducible walkthrough (`npm --prefix hub run demo`), introduced gated stable promotion from dev to the public OSS repo, and fixed Linux CI default Git branch assumptions with a live CI status badge.
+  - Added 4-layer browser OAuth popup protection for Antigravity CLI probes and headless runs (smoke/empty-HOME short-circuits, no-browser shims, and macOS `lsopen` sandbox denial).
 - **v0.13.5** *(2026-12-06)*
   - Added repository binding and switching for existing tasks, plus mid-run repository access approval without opening outbound network access.
   - Updated isolated sandbox read permissions for local dependencies and JDK / Android build toolchains so tests and builds run directly inside worktrees.
@@ -196,5 +225,3 @@ agent-console/
   - Added follow-up / derived task shortcuts across Android task details and media previews, automatically carrying over dependencies and repository settings.
 - **v0.13.2** *(2026-12-06)*
   - Fixed Windows worker CLI compatibility, headless session permissions, and Tailscale cold-start reconnection, along with clearer setup checks.
-- **v0.13.1** *(2026-12-06)*
-  - Unified UI icons and concise labels, fixed mobile header layout and quota card wrapping, and refined bilingual documentation.

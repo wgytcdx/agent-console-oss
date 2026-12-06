@@ -19,18 +19,18 @@
      7) `README.md`（顶部 `version-vX.Y.Z` 徽章 + 底部 `## Changelog` 新增 `1–3` 条精炼更新要点）
      8) `TASK_LIFECYCLE.md`（顶部 `**当前代码基线**：\`vX.Y.Z\``）
 
-3. **标准一键收尾与双仓同步命令（杜绝人工多步遗漏）**：
-   - 每次在 `agent-console` 完成编码、通过测试并完成本地 `git commit` 后，**统一执行一条收尾命令**：
+3. **「开发主仓实时迭代 ↔ 开源生产仓稳定版门禁晋级」双阶段发布规范**：
+   - **定位区分**：`agent-console` 为**日常高频迭代主仓**（保持最新）；`../agent-console-oss` 等同于**对外生产环境（Production）**，严禁把未充分验证的中间开发提交直接推向开源仓。
+   - **日常开发收尾命令（仅同步私有开发仓 + 热重载本机 Hub，不动开源仓）**：
      ```bash
      npm --prefix hub run release:sync
      ```
-   - 该命令（[`hub/scripts/release-sync.mjs`](./hub/scripts/release-sync.mjs)）将按固定顺序自动闭环以下全部动作，零遗漏：
-     1) 校验 8 处版本号/契约文档一致性与工作区公开隐私/密钥审计（`release:check`）；
-     2) 校验 `agent-console` 工作区无遗漏未提交文件；
-     3) 将 `agent-console` 主干推送至私有远端 `origin/main`；
-     4) 调用 [`oss-sync.mjs`](./hub/scripts/oss-sync.mjs) 增量同步 `../agent-console-oss`（过滤 `.ossignore`、注入 MIT 原创几何图标、刷新只读 `pre-commit` 钩子、执行全量 Git 历史隐私/密钥审计，若已绑定公开 `origin` 则自动推送）；
-     5) 检测本机运行中的 Hub（`:42861`），若落后于新提交则自动触发 `drain_restart` 平滑热重载。
-   - **工作台自迭代自动联动**：通过控制台自身派单合入 `agent-console` 的任务，[`hub/src/self-iterate.mjs`](./hub/src/self-iterate.mjs) 在推送 `origin/main` 后亦会自动同步 `../agent-console-oss`。
+     该命令自动完成：① 8 处版本与工作区隐私校验（`release:check`）；② 按需重编对齐版本码的本机 Android OTA APK；③ 推送私有远端 `agent-console` `origin/main`；④ 平滑热重载本机 Hub（`:42861`）；⑤ 输出当前领先开源生产仓的版本数（默认满 `3` 个版本提示可晋级，配置见 [`hub/release-policy.json`](./hub/release-policy.json)）。工作台自迭代（[`hub/src/self-iterate.mjs`](./hub/src/self-iterate.mjs)）同样仅推送私有开发仓，不直接写开源仓。
+   - **开源生产仓稳定版晋级命令（默认累计满 3 个小版本且本地全套门禁通过后执行）**：
+     ```bash
+     npm --prefix hub run release:promote-oss
+     ```
+     该命令强制先在本地跑通全套生产门禁（`init.defaultBranch=master` 兼容模式下的 `hub` 单测、`win-worker` 单测、`smoke-gate` 冒烟 + 页面实测、Android 单测与 APK 构建），全绿后才调用 [`oss-sync.mjs`](./hub/scripts/oss-sync.mjs) 同步 `../agent-console-oss`、执行全量 Git 历史与提交作者隐私审计并推送公开远端（若遇生产紧急修复需不满 3 版提前晋级，须本地验证无误后显式传 `npm --prefix hub run release:promote-oss -- --force-cadence`）。
 
 ---
 
@@ -52,6 +52,7 @@
    - 提交前运行测试与门禁校验（`npm --prefix hub test`、`npm --prefix hub run smoke`；涉及 Android 改动时同步运行 `./gradlew :app:testDebugUnitTest :app:assembleDebug --no-daemon`），核对 `git status` 与 `git diff --stat`。
    - 仅暂存本轮任务涉及的受控文件，严禁将私密配置（`hub/config.json`）、本地 SQLite 数据库或运行日志纳入版本库；源码与非 `.md` 文件中严禁写入匹配真实密钥前缀（如长串 `sk-...`）或真实个人系统路径的字符串。
 2. **硬性一致性约束**：
-   - **任何代码或配置调整一旦更新/热重载至本机运行中的 Hub，必须同步推送 `origin/main` 并同步 `../agent-console-oss`**（直接执行 `npm --prefix hub run release:sync` 即可一次完成），严禁出现本机运行态、私有开发仓与开源镜像仓三者脱节。
+   - **日常迭代**：本机运行中的 Hub 与私有开发仓 `origin/main` 必须保持实时同步（执行 `npm --prefix hub run release:sync` 一次完成）。
+   - **生产开源晋级**：开源生产仓 `../agent-console-oss` 仅在累计满稳定步长（默认 `3` 个版本）且本地全量测试、冒烟与 Android 构建验证无误后，通过 `npm --prefix hub run release:promote-oss` 晋级发布并配套上传对应版本 APK。
 3. **安全边界**：
    - 仅执行常规快进推送（`git push`），除非用户单次明确指示，否则严禁使用 `--force`、`--force-with-lease`、`--amend` 或 `--no-verify`。

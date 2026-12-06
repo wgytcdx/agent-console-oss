@@ -43,7 +43,7 @@ test('emptyDeliveryBlock：真实 worktree 零改动拦截、未提交与已提�
   t.after(() => fs.rmSync(base, {recursive: true, force: true}))
   const repo = path.join(base, 'repo')
   fs.mkdirSync(repo)
-  git(repo, 'init', '-q')
+  git(repo, 'init', '-q', '-b', 'main')
   git(repo, 'config', 'user.email', 't@t')
   git(repo, 'config', 'user.name', 't')
   fs.writeFileSync(path.join(repo, 'a.txt'), 'hello\n')

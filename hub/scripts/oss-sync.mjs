@@ -63,11 +63,10 @@ function renderOssReleaseDoc(version, sourceSha) {
 
 1. **同源单代码库**：核心中枢（\`hub/\`）、Android 客户端（\`android/\`）与 Windows 执行端（\`win-worker/\`）在开发版与开源发布版之间保持 100% 同一套架构源码，私有账号、网关与高权限宿主透传全部收敛至本地 \`.gitignore\` 隔离的 \`hub/config.json\` 与 \`hub/data/quota-policy.json\`。
 2. **路线 B 免网关开箱即用**：未安装私有 Magpie 网关时，只需配置 \`OPENAI_API_KEY\`（及可选 \`OPENAI_BASE_URL\` / \`OPENAI_MODEL\`）或填写 \`hub/config.json\` 的 \`directProvider\`，即可直接运行「隔离 Git Worktree 编码 → 只读二审 → 单测门禁自动落仓」全闭环。
-3. **一键增量同步与门禁审计**：在开发仓完成迭代后执行以下命令，即可自动过滤内部草稿（\`.ossignore\`）、写入自生 MIT 几何通道图标并完成公开历史全量合规校验：
+3. **「开发实时迭代 ↔ 开源生产门禁晋级」两阶段发布**：日常开发迭代仅执行 \`npm --prefix hub run release:sync\` 同步私有开发主仓；默认累计满 3 个稳定小版本并在本地通过全量单测、\`smoke-gate\` 与 Android 构建校验后，再执行以下命令晋级同步至开源生产仓并完成全量历史隐私校验：
 
 \`\`\`sh
-./hub/scripts/node22 hub/scripts/oss-sync.mjs --target ../agent-console-oss
-./hub/scripts/node22 hub/scripts/audit-public-history.mjs --repo ../agent-console-oss
+npm --prefix hub run release:promote-oss
 \`\`\`
 
 ## 当前发布基线状态

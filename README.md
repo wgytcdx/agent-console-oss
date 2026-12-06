@@ -1,18 +1,18 @@
 # Agent Console
 
-[![Version](https://img.shields.io/badge/version-v0.13.5-10b981)](./android/app/build.gradle.kts)
+[![Version](https://img.shields.io/badge/version-v0.13.6-10b981)](./android/app/build.gradle.kts)
+[![CI](https://github.com/wgytcdx/agent-console-oss/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/wgytcdx/agent-console-oss/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-MIT-blue)](./LICENSE)
 [![Runtime](https://img.shields.io/badge/Hub-Node.js%2022%20%2B%20SQLite%20WAL-2563eb)](./hub)
 [![Android](https://img.shields.io/badge/Android-Jetpack%20Compose%20(minSdk%2026)-3ddc84)](./android)
 [![Zero Deps](https://img.shields.io/badge/dependencies-0%20npm%20packages-64748b)](./hub/src)
-[![Tests](https://img.shields.io/badge/tests-Node%2022%20CI-10b981)](./.github/workflows/ci.yml)
 [![LINUX DO](https://img.shields.io/badge/Community-LINUX%20DO-ffb000)](https://linux.do)
 
 **简体中文** | [English](./README.en.md)
 
 面向多智能体并行开发、订阅额度窗口控制与交付物核验的本地调度中枢与多端控制台（Web + Windows Worker + Android）。
 
-[界面图集](docs/product-showcase.md) · [协同拓扑](#协同拓扑) · [核心能力](#核心能力) · [系统架构](#系统架构) · [快速开始](#快速开始) · [目录与文档](#目录与文档) · [许可与致谢](#许可与致谢) · [Changelog](#changelog)
+[界面图集](docs/product-showcase.md) · [同类对比](#与同类工具对比) · [协同拓扑](#协同拓扑) · [核心能力](#核心能力) · [系统架构](#系统架构) · [快速开始](#快速开始) · [目录与文档](#目录与文档) · [许可与致谢](#许可与致谢) · [Changelog](#changelog)
 
 ---
 
@@ -35,6 +35,19 @@
 | ![Git Worktree Diff](docs/images/showcase/02-worktree-code-diff.webp) | ![多通道图像评估](docs/images/showcase/03-visual-arena-qa.webp) |
 | **订阅窗口监控与用量统计** | **接入向导与自定义执行器管理** |
 | ![订阅额度看板](docs/images/showcase/05-quotas-and-ledger.webp) | ![接入与插件面板](docs/images/showcase/08-onboarding-plugins.webp) |
+
+---
+
+## 与同类工具对比
+
+如果你主要需要在单机终端里切换多个 CLI 会话，`claude-squad` 更轻快；如果你侧重在本地浏览器里以敏捷看板管理编码工单，`vibe-kanban` 开箱体验直观。**Agent Console** 则聚焦于解决**多账号订阅窗口易超限、异步代理空交差、以及跨机器与手机随身验收**这三个工程痛点：
+
+| 对比维度 | Agent Console | vibe-kanban | claude-squad |
+| :--- | :--- | :--- | :--- |
+| **配额窗口控制** | **内置 `5h / 7d` 周期窗口门禁（`<20%` 自动排队保护）、48h 临期额度定向消耗、`429` 单日避让切换与双维 Token 台账** | 无内置订阅周期门禁，超限后由底层 CLI 报错中止 | 无内置配额感知与窗口排队控制 |
+| **交付与审查门禁** | **零改动硬拦截（`delivery_requires_diff`）、可选 A/B 双盲独立方案汇总、最多 2 轮只读代码审查 + 第三方裁判、合入前自动单测门禁** | 提供可视化 Git Worktree Diff 与手动合并操作，无内置双盲方案或自动二审门禁 | 仅管理隔离分支与终端会话，测试与代码审查需人工在终端执行 |
+| **本地 Hub 与运行时依赖** | **Node.js 22 零第三方 npm 依赖** + 内置 `node:sqlite` WAL 审计账本 + 原生 ESM Web 界面（免构建、无需 `npm install`） | Rust 后端 + React 前端构建产物（通过 `npx` 分发） | Go 二进制 + 强依赖本机 `tmux` 终端复用器 |
+| **多端与跨机节点** | **macOS 主节点 + Windows 常驻执行节点（`win-worker`） + Android 原生客户端** + 双传输 MCP 服务（`stdio` / `HTTP`） | 单机本地 Web 界面（支持暴露 MCP 创建工单，无跨系统构建节点或原生移动端） | 单机本地终端 TUI |
 
 ---
 
@@ -107,14 +120,36 @@
 | **可选** | **Magpie 网关 (`:3425`)** | 否 | 未安装时使用本地 SQLite 配额表与直连/MCP 模式 |
 | **可选** | **Tailscale / `win-worker` / Android** | 否 | 默认仅监听 `127.0.0.1:42861`；跨设备访问与 Windows 节点按需启用 |
 
-### 2. 本地启动（3 步）
+### 2. 一键复跑最小闭环任务（无需 Magpie / 飞书 / Android / API Key）
+
+只需本机装有 **Node.js `>= 22.13` 与 Git**，克隆后无需配置任何网关、通知或大模型密钥，即可在隔离临时目录中跑通一次完整的「双盲方案 → 虚假零改动拦截 → 隔离 Git Worktree 修复 → 只读审查 → 单测门禁自动合入 `main`」闭环：
 
 ```bash
-# 1. 克隆仓库并初始化 0600 配置文件（可随时运行 npm --prefix hub run doctor 复检）
 git clone https://github.com/wgytcdx/agent-console-oss.git && cd agent-console-oss
+
+# 自动走完 5 步交付门禁闭环并打印验证结果（约 3 秒，不影响本机任何现有配置）
+npm --prefix hub run demo
+
+# 若希望保留演示现场并在浏览器中查看血缘树、协作图与真实 Git Diff，可附加 --keep-open：
+npm --prefix hub run demo -- --keep-open
+```
+
+预期终端输出：
+```text
+[1/5] 配额与服务自检通过: SQLite 本地账本就绪（配额条目 7 项，免外部网关）
+[2/5] 已创建任务 #ef0337dd: 开启「双盲独立方案 + 强产物门禁 + 只读代码二审」
+[3/5] 交付门禁验证通过: 零代码改动的虚假交单已被硬拦截（状态退回「已分派」，主分支 main 保持干净）
+[4/5] 隔离 Worktree 编码与只读二审通过: 状态进入「待验收」（0 阻断项，精确记账 1840 tokens）
+[5/5] 验收合入闭环完成: 隔离分支单测门禁通过并合入 main (1e769ee -> fab56eb)
+```
+
+### 3. 常规本地启动（3 步）
+
+```bash
+# 1. 初始化 0600 配置文件（可随时运行 npm --prefix hub run doctor 复检）
 npm --prefix hub run setup
 
-# 2. 启动 Hub（默认监听 http://127.0.0.1:42861，首次打开输入 hub/config.json 中的 token 配对）
+# 2. 启动常驻 Hub（默认监听 http://127.0.0.1:42861，首次打开输入 hub/config.json 中的 token 配对）
 npm --prefix hub start
 
 # 3. 按需将内置 MCP 服务（支持 stdio 与 POST /mcp）挂载到你的编程智能体
@@ -123,7 +158,7 @@ claude mcp add agent-console -- "$PWD/hub/scripts/node22" "$PWD/hub/scripts/mcp-
 
 打开 Web 界面后，点击右上角「接入与插件」可查看环境自检结果、复制 Cursor / Codex / HTTP MCP 配置片段，或在线注册自定义执行器。
 
-### 3. 智能体自助接入提示词
+### 4. 智能体自助接入提示词
 
 也可将以下内容直接发送给本地智能体（Claude Code / Codex / Cursor / Antigravity 等）自动完成初始化：
 
@@ -135,7 +170,7 @@ claude mcp add agent-console -- "$PWD/hub/scripts/node22" "$PWD/hub/scripts/mcp-
 4. 连接 `./hub/scripts/node22 ./hub/scripts/mcp-server.mjs`（或 `POST http://127.0.0.1:42861/mcp`），调用 `console_onboarding_status` 汇报状态，并按需用 `plugin_manage` 注册执行器（请勿在对话中输出明文 Token 或 API Key）。
 ```
 
-### 4. 测试与构建
+### 5. 测试与构建
 
 ```bash
 # 运行 Hub 单元、集成与一致性测试（使用独立临时 SQLite，不影响本地数据）
@@ -191,6 +226,9 @@ agent-console/
 
 > 仅保留最近 5 个版本摘要，更早记录可通过 `git log` 查看。
 
+- **v0.13.6**（2026-12-07）
+  - 新增免外部依赖的一键可复跑闭环演示（`npm --prefix hub run demo`），建立开发仓与开源生产仓稳定版门禁晋级机制，并修复 Linux CI 默认 Git 分支测试兼容与实时 CI 徽章。
+  - 为 Antigravity CLI 探针与无头执行补齐四层防浏览器自动弹窗保护（测试/空目录短路、禁浏览器环境垫片与 macOS `lsopen` 权限拦截）。
 - **v0.13.5**（2026-12-06）
   - 支持对已创建的任务补充绑定或切换 Git 仓库，并支持执行中途申请挂载仓库权限后继续运行。
   - 完善隔离沙箱对本地依赖目录及 JDK / Android 构建工具链的只读访问权限，支持在隔离工作树内直接运行测试与构建。
@@ -200,5 +238,3 @@ agent-console/
   - Android 端任务详情与图片预览页新增「据此新建 / 衍生任务」快捷入口，自动带入前置任务与仓库配置。
 - **v0.13.2**（2026-12-06）
   - 修复 Windows 执行节点下各智能体 CLI 的版本适配、无头会话权限与内网冷启动重连问题，完善环境自检提示。
-- **v0.13.1**（2026-12-06）
-  - 统一界面线性图标与精简文案，修复移动端顶栏挤压和配额卡片百分比折行问题，完善中英双语文档。

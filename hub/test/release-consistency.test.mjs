@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import {fileURLToPath} from 'node:url'
-import {verifyReleaseConsistency} from '../scripts/release-sync.mjs'
+import {computeOssPromotionStatus, runFullReleaseSync, verifyReleaseConsistency} from '../scripts/release-sync.mjs'
 import {installOssReadonlyHook} from '../scripts/oss-sync.mjs'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -81,5 +81,45 @@ test('OSS mirror read-only pre-commit hook blocks accidental manual commits whil
     assert.equal(allowed.status, 0, allowed.stderr)
   } finally {
     fs.rmSync(tmp, {recursive: true, force: true})
+  }
+})
+
+test('Dev vs OSS Production cadence gate: release:sync defers OSS by default and enforces cadence on promote', async () => {
+  const tmpOss = fs.mkdtempSync(path.join(os.tmpdir(), 'oss-cadence-test-'))
+  try {
+    fs.mkdirSync(path.join(tmpOss, 'hub'), {recursive: true})
+    const devVer = JSON.parse(fs.readFileSync(path.join(repoRoot, 'hub/package.json'), 'utf8')).version
+    const [maj, min, pat] = devVer.split('.').map(Number)
+
+    // Case 1: OSS is only 1 patch behind -> cadenceMet is false when cadenceVersions=3
+    const laggingBy1 = `${maj}.${min}.${Math.max(0, pat - 1)}`
+    fs.writeFileSync(path.join(tmpOss, 'hub/package.json'), JSON.stringify({version: laggingBy1}))
+    const st1 = computeOssPromotionStatus({repoRoot, ossTargetRoot: tmpOss, cadenceVersions: 3})
+    if (pat >= 1) {
+      assert.equal(st1.versionsAhead, 1)
+      assert.equal(st1.cadenceMet, false)
+      await assert.rejects(
+        () => runFullReleaseSync({
+          repoRoot,
+          ossTargetRoot: tmpOss,
+          promoteOss: true,
+          forceCadence: false,
+          skipPreflightTests: true,
+          buildAndroidApk: false,
+          pushDev: false,
+          pushOss: false,
+          reloadHub: false
+        }),
+        /未满稳定晋级步长/
+      )
+    }
+
+    // Case 2: OSS is 3 patches behind -> cadenceMet is true
+    const laggingBy3 = pat >= 3 ? `${maj}.${min}.${pat - 3}` : `${maj}.${Math.max(0, min - 1)}.0`
+    fs.writeFileSync(path.join(tmpOss, 'hub/package.json'), JSON.stringify({version: laggingBy3}))
+    const st3 = computeOssPromotionStatus({repoRoot, ossTargetRoot: tmpOss, cadenceVersions: 3})
+    assert.equal(st3.cadenceMet, true)
+  } finally {
+    fs.rmSync(tmpOss, {recursive: true, force: true})
   }
 })

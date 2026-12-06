@@ -7,7 +7,6 @@ import {execFile,execFileSync} from 'node:child_process'
 import {promisify} from 'node:util'
 import {fileURLToPath} from 'node:url'
 import {fail,now,root as defaultHubRoot} from './config.mjs'
-import {syncOssRepository} from '../scripts/oss-sync.mjs'
 import {redact} from './dispatch.mjs'
 import {isIgnoredArtifactPath} from './ledger.mjs'
 
@@ -1689,24 +1688,14 @@ export function runTaskReleasePipeline(ledger,dispatcher,taskId,{
         registerPackagedDeliverables(ledger,dispatcher,hubRoot,taskId,buildRes.packaged)
       }
 
-      // Step 3: Push to GitHub remote if bound to a real repository (+ auto-sync sibling OSS mirror for agent_console!)
+      // Step 3: Push to private dev GitHub remote ONLY (production OSS mirror is promoted strictly via release:promote-oss!)
       let pushRes={status:'skipped',detail:'工作区内嵌副本，不直接推送主远端'}
       let ossSyncSummary=null
       if(repoDir && autoPush) {
         patchTaskReleaseSpec(ledger,dispatcher,taskId,{stage:'push',build_summary:buildRes.summary,packaged_files:buildRes.packaged,installed_app:buildRes.installedApp})
         pushRes=await pushRepoOrigin(repoDir,{branch,execRunner})
         if(kind==='agent_console' && pushRes.status!=='failed') {
-          const siblingOss=process.env.AGENT_CONSOLE_OSS_DIR
-            ? path.resolve(process.env.AGENT_CONSOLE_OSS_DIR)
-            : path.resolve(repoDir,'..','agent-console-oss')
-          if(fs.existsSync(path.join(siblingOss,'.git'))) {
-            try {
-              const ossRes=syncOssRepository({sourceRoot:repoDir,targetRoot:siblingOss,commit:true,pushRemote:true})
-              ossSyncSummary=`OSS 镜像已同步 (${ossRes.ossHead || 'HEAD'})`
-            } catch(ossErr) {
-              ossSyncSummary=`OSS 镜像同步告警：${String(ossErr?.message || ossErr).slice(0,120)}`
-            }
-          }
+          ossSyncSummary='仅推送私有开发仓（开源生产仓满稳定步长并经全门禁校验后由 release:promote-oss 晋级同步）'
         }
       } else if(!autoPush) {
         pushRes={status:'skipped',detail:'已按参数跳过远端推送'}

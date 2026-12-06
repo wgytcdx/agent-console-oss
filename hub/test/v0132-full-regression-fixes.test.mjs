@@ -358,7 +358,8 @@ test('v0.13.2 #6: Win Worker MSIX Codex auto-discovery, modern agy 1.5.20+ auth/
     const bareOrigin=path.join(tmp,'origin.git')
     const cloneRoot=path.join(tmp,'clone-repo')
     const cloneWorkerRoot=path.join(cloneRoot,'win-worker')
-    execFileSync('/usr/bin/git',['init','--bare',bareOrigin],{stdio:'ignore'})
+    execFileSync('/usr/bin/git',['init','--bare','-b','main',bareOrigin],{stdio:'ignore'})
+    execFileSync('/usr/bin/git',['-C',bareOrigin,'symbolic-ref','HEAD','refs/heads/main'],{stdio:'ignore'})
     execFileSync('/usr/bin/git',['init','-b','main',cloneRoot],{stdio:'ignore'})
     execFileSync('/usr/bin/git',['-C',cloneRoot,'config','user.name','Test'],{stdio:'ignore'})
     execFileSync('/usr/bin/git',['-C',cloneRoot,'config','user.email','test@example.local'],{stdio:'ignore'})
@@ -371,7 +372,7 @@ test('v0.13.2 #6: Win Worker MSIX Codex auto-discovery, modern agy 1.5.20+ auth/
 
     // Advance origin/main from a second checkout
     const pusher=path.join(tmp,'pusher')
-    execFileSync('/usr/bin/git',['clone',bareOrigin,pusher],{stdio:'ignore'})
+    execFileSync('/usr/bin/git',['clone','-b','main',bareOrigin,pusher],{stdio:'ignore'})
     execFileSync('/usr/bin/git',['-C',pusher,'config','user.name','Test'],{stdio:'ignore'})
     execFileSync('/usr/bin/git',['-C',pusher,'config','user.email','test@example.local'],{stdio:'ignore'})
     fs.writeFileSync(path.join(pusher,'README.md'),'v2\n')

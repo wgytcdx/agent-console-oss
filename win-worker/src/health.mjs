@@ -88,12 +88,25 @@ export async function probeWinAgyAuth(agyBinary,expectedAccount,{
     }
   }
 
-  // Modern agy 1.5.20+ fallback: zero-token /usage probe with temporary log file
+  // Modern agy 1.5.20+ fallback: zero-token /usage probe with temporary log file and strict no-browser env
+  if(execProbe===defaultExecProbe && (process.env.HUB_UI_SMOKE==='1' || process.env.AGENT_CONSOLE_DISABLE_AGY_PROBE==='1')) {
+    return remember({ok:false,method:'suppressed-env',account:null,detail:`测试/冒烟环境已禁用真实 agy 认证探针`})
+  }
+  const noBrowserEnv={
+    ...process.env,
+    CI:'1',
+    NO_BROWSER:'1',
+    OAUTH_NO_BROWSER:'1',
+    AGY_NO_BROWSER:'1',
+    GEMINI_CLI_NO_BROWSER:'1',
+    BROWSER:process.platform==='win32' ? 'cmd.exe /d /s /c exit 1' : '/usr/bin/false',
+    DISPLAY:''
+  }
   const tmpLog=path.join(os.tmpdir(),`win-agy-probe-${randomUUID()}.log`)
   try {
     let modernStdout='', modernStderr=''
     try {
-      const res=await execProbe(agyBinary,['-p','/usage','--output-format','json','--log-file',tmpLog],{timeout:12000})
+      const res=await execProbe(agyBinary,['-p','/usage','--output-format','json','--log-file',tmpLog],{timeout:12000,env:noBrowserEnv})
       modernStdout=String(res?.stdout || '')
       modernStderr=String(res?.stderr || '')
     } catch(err) {

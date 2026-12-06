@@ -7,7 +7,14 @@ import {promisify} from 'node:util'
 import {isExpiredOrInvalidQuotaRow,pruneExpiredBatches,rankRows} from './quota-tiers.mjs'
 import {loadQuotaPolicy} from './quota-policy.mjs'
 import {systemProxyEnv} from './config.mjs'
-import {agyModels,agyBinary as defaultAgyBinary} from './adapters/agy.mjs'
+import {
+  agyModels,
+  agyBinary as defaultAgyBinary,
+  buildNoBrowserAgyEnv,
+  hasLocalAgyAuthStore,
+  isAgyProbeSuppressedEnv,
+  wrapAgyCommandNoBrowser
+} from './adapters/agy.mjs'
 import {probeProviders,readLocalAuthHints,reloginCommandFor,translateVendorError} from './provider-probe.mjs'
 
 export const ANTIGRAVITY_BOARD_MODELS=['Gemini 4 Carbon','Claude Opus 5.5']
@@ -518,7 +525,7 @@ export class MagpieSource {
     this.binary=binary
     this.magpieEnabled=options.magpieEnabled!==false && process.env.AGENT_CONSOLE_MAGPIE_ENABLED!=='0'
     this.gatewayUrl=typeof options.gatewayUrl==='string' ? options.gatewayUrl.trim() : ''
-    const defaultRuntime=directory===defaultMagpieDir && binary===magpieBinary
+    const defaultRuntime=directory===defaultMagpieDir && binary===magpieBinary && !isAgyProbeSuppressedEnv(process.env)
     this.useGatewayHttp=this.magpieEnabled && (options.useGatewayHttp ?? defaultRuntime)
     this.agyPowertoolsDir=options.agyPowertoolsDir!==undefined ? options.agyPowertoolsDir : (defaultRuntime ? defaultAgyPowertoolsDir : null)
     this.agyBinary=options.agyBinary!==undefined ? options.agyBinary : (defaultRuntime ? defaultAgyBinary : null)
@@ -571,13 +578,19 @@ export class MagpieSource {
     }
   }
   async fetchAgyCliQuota() {
+    if(isAgyProbeSuppressedEnv(process.env)) return null
     if(!this.agyBinary || !fs.existsSync(this.agyBinary)) return null
+    if(!hasLocalAgyAuthStore(os.homedir(),process.platform,process.env)) return null
     const acct=this.resolveAgyAccount()
     if(!acct) return null
     try {
-      const {stdout}=await exec(this.agyBinary,['-p','/usage','--output-format','json'],{
-        timeout:12000,maxBuffer:2*1024*1024,
-        env:{...process.env,...systemProxyEnv(this.agyProxy)}
+      const wrapped=wrapAgyCommandNoBrowser(this.agyBinary,['-p','/usage','--output-format','json'])
+      const {stdout}=await exec(wrapped.command,wrapped.args,{
+        timeout:8000,maxBuffer:2*1024*1024,
+        env:{
+          ...process.env,
+          ...buildNoBrowserAgyEnv({homeDir:os.homedir(),proxy:this.agyProxy})
+        }
       })
       const parsed=parseAgyCliUsageOutput(stdout,{account:acct,plan:this.agyPlan,readAt:new Date().toISOString()})
       if(parsed) this.agyCliQuota=parsed

@@ -6,7 +6,13 @@ import path from 'node:path'
 import {Ledger} from '../src/ledger.mjs'
 import {Dispatcher} from '../src/dispatch.mjs'
 import {Collaboration} from '../src/collaboration.mjs'
-import {createAgyAuthHealth} from '../src/adapters/agy.mjs'
+import {
+  buildNoBrowserAgyEnv,
+  createAgyAuthHealth,
+  hasLocalAgyAuthStore,
+  isAgyProbeSuppressedEnv,
+  wrapAgyCommandNoBrowser
+} from '../src/adapters/agy.mjs'
 
 const MODERN_USAGE_SUCCESS_JSON=JSON.stringify({
   status:'SUCCESS',
@@ -444,4 +450,86 @@ test('TTL 缓存刷新与双盲子任务单路恢复：Codex 已完成时仅重�
   assert.equal(ledger.task(codexJobMeta.id).status,'待验收')
   assert.equal(ledger.task(geminiJobMeta.id).status,'待验收')
   assert.equal(collaboration.view(parent.id).next_guide?.action_key,'merge')
+})
+
+test('agy v1.5.25+ 防浏览器弹窗保护：HUB_UI_SMOKE / 空 HOME 短路、禁浏览器环境变量垫片、macOS Seatbelt deny lsopen 与交互式 OAuth 即时中止',async t=>{
+  assert.equal(isAgyProbeSuppressedEnv({HUB_UI_SMOKE:'1'}),true)
+  assert.equal(isAgyProbeSuppressedEnv({AGENT_CONSOLE_DISABLE_AGY_PROBE:'1'}),true)
+  assert.equal(isAgyProbeSuppressedEnv({CI:'true'}),true)
+  assert.equal(isAgyProbeSuppressedEnv({}),false)
+
+  const emptyHome=fs.mkdtempSync(path.join(os.tmpdir(),'ac-agy-empty-home-'))
+  t.after(()=>fs.rmSync(emptyHome,{recursive:true,force:true}))
+  assert.equal(hasLocalAgyAuthStore(emptyHome,'darwin',{}),false)
+
+  // Default real probe short-circuits immediately in HUB_UI_SMOKE=1 or isolated empty HOME without spawning agy
+  const smokeHealth=createAgyAuthHealth({
+    executable:'/usr/bin/true',
+    account:'fixture-account',
+    env:{HUB_UI_SMOKE:'1'},
+    homeDir:emptyHome
+  })
+  const smokeStatus=await smokeHealth.refresh({force:true})
+  assert.equal(smokeStatus.ready,false)
+  assert.equal(smokeStatus.state,'unauthenticated')
+  assert.equal(smokeStatus.method,'suppressed-env')
+
+  const emptyHomeHealth=createAgyAuthHealth({
+    executable:'/usr/bin/true',
+    account:'fixture-account',
+    env:{},
+    homeDir:emptyHome
+  })
+  const emptyStatus=await emptyHomeHealth.refresh({force:true})
+  assert.equal(emptyStatus.ready,false)
+  assert.equal(emptyStatus.state,'unauthenticated')
+  assert.equal(emptyStatus.method,'missing-local-auth-dir')
+
+  // No-browser env injects BROWSER=/usr/bin/false, NO_BROWSER=1, OAUTH_NO_BROWSER=1, and exit-1 open/xdg-open shim
+  const nbEnv=buildNoBrowserAgyEnv({homeDir:emptyHome})
+  assert.equal(nbEnv.NO_BROWSER,'1')
+  assert.equal(nbEnv.OAUTH_NO_BROWSER,'1')
+  assert.equal(nbEnv.AGY_NO_BROWSER,'1')
+  if(process.platform!=='win32') {
+    assert.equal(nbEnv.BROWSER,'/usr/bin/false')
+    const firstPathDir=nbEnv.PATH.split(':')[0]
+    assert.equal(fs.existsSync(path.join(firstPathDir,'open')),true)
+    assert.equal(fs.existsSync(path.join(firstPathDir,'xdg-open')),true)
+  }
+
+  // macOS Seatbelt wrapper enforces (deny lsopen) when /usr/bin/sandbox-exec is available
+  if(process.platform==='darwin' && fs.existsSync('/usr/bin/sandbox-exec')) {
+    const wrapped=wrapAgyCommandNoBrowser('/mock/agy',['-p','/usage'])
+    assert.equal(wrapped.command,'/usr/bin/sandbox-exec')
+    assert.deepEqual(wrapped.args.slice(0,3),['-p','(version 1)(allow default)(deny lsopen)','/mock/agy'])
+  }
+
+  // Interactive OAuth log output is immediately killed & classified as unauthenticated (not probe_timeout!)
+  let killed=false
+  const oauthPopupHealth=createAgyAuthHealth({
+    executable:'/mock/agy',
+    account:'fixture-account',
+    accessCheck:()=>true,
+    probe:(_bin,args,opts,cb)=>{
+      assert.equal(opts.env.NO_BROWSER,'1')
+      if(args[0]==='auth') return cb(makeLegacyUnsupportedErr(),'','Error: unexpected argument "auth"')
+      const logFile=getLogFileArg(args)
+      fs.writeFileSync(logFile,'I1207 00:48:00.000000 100 oauth.go:88] Opening browser for OAuth authorization URL\n')
+      return {
+        stdin:{end(){}},
+        kill(){
+          killed=true
+          const err=new Error('SIGKILL')
+          err.killed=true
+          err.signal='SIGKILL'
+          cb(err,'','')
+        }
+      }
+    }
+  })
+  const oauthStatus=await oauthPopupHealth.refresh({force:true})
+  assert.equal(killed,true,'检测到交互式浏览器 OAuth 日志时须立即终止探针子进程')
+  assert.equal(oauthStatus.ready,false)
+  assert.equal(oauthStatus.state,'unauthenticated')
+  assert.equal(oauthStatus.code,'AGY_AUTH_UNREADY')
 })
