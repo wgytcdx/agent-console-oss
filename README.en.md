@@ -1,6 +1,6 @@
 # Agent Console
 
-[![Version](https://img.shields.io/badge/version-v0.13.2-10b981)](./android/app/build.gradle.kts)
+[![Version](https://img.shields.io/badge/version-v0.13.3-10b981)](./android/app/build.gradle.kts)
 [![License](https://img.shields.io/badge/license-MIT-blue)](./LICENSE)
 [![Runtime](https://img.shields.io/badge/Hub-Node.js%2022%20%2B%20SQLite%20WAL-2563eb)](./hub)
 [![Android](https://img.shields.io/badge/Android-Jetpack%20Compose%20(minSdk%2026)-3ddc84)](./android)
@@ -213,6 +213,9 @@ agent-console/
 
 > Only the 5 most recent releases are listed below; see `git log` for full history.
 
+- **v0.13.3 — Android Derive / Follow-up Task Parity (Android Build 57)** *(2026-12-06)*
+  - Added one-tap derive/follow-up actions across Android task detail, media gallery toolbar, photo cards, and fullscreen lightbox, prefilling `depends_on`, title, repository, execution node, media target, and prior review conclusion.
+  - Added an inline linked-dependency indicator with one-tap unlink and automatic expansion of pipeline options in the Android task composer.
 - **v0.13.2 — Full-Link Connectivity Regression & Cross-Node Fixes (Web & Android Build 56)** *(2026-12-06)*
   - Restored Windows Worker executor parity: dynamic `OpenAI.Codex_*` MSIX version discovery across Store updates, modern `agy 1.5.20+` `/usage` auth & `-p` stream-json execution, `DSH 0.2` `--profile headless` session/overlay setup, Tailscale DERP cold-start TCP retry, and `/worker/self-update`.
   - Fixed `daily-quarantine` cursor ring-eviction re-counting when daily error rows exceed 500; hardened `launchd` CLI detection in onboarding/`doctor`, MCP parameter aliases, title truncation cleanup, and automatic Android OTA debug APK rebuilds during `release:sync`.
@@ -223,5 +226,3 @@ agent-console/
   - Desaturated status colors across Web and Android: routine states use subtle dots + muted labels, healthy quota bars stay neutral gray (`<30%` amber, `<10%` red), and nested colored borders were replaced with clean dividers and linear SVG icons.
 - **v0.12.7 — Desktop & Mobile Layout Fixes (Web & Android Build 53)** *(2026-12-05)*
   - Fixed `.aligned-card` `subgrid` overlap caused by `contain: layout`, narrow task-detail toolbar wrapping, composer textarea padding, and 360dp Android bottom toolbar clipping.
-- **v0.12.6 — Android Mobile UX Adjustments (Android Build 52)** *(2026-12-05)*
-  - Enabled multi-line wrapping on the composer toolbar, replaced flat model dropdowns with grouped/searchable dialogs, and compacted the home pending-action strip.

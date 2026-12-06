@@ -100,9 +100,10 @@ test('v0.13.2 #2: onboarding detects fallback CLI paths under stripped launchd P
     assert.equal(nodeComp.enabled,true)
     assert.match(nodeComp.status,/Win 节点: 已在线 \(win-box\)/)
 
+    const expectedPkgVer=JSON.parse(fs.readFileSync(new URL('../package.json',import.meta.url),'utf8')).version
     const textReport=formatOnboardingTextReport(report,{cfgPath:'hub/config.json'})
     assert.doesNotMatch(textReport,/v0\.12\.1/)
-    assert.match(textReport,/v0\.13\.2/)
+    assert.ok(textReport.includes(`v${expectedPkgVer}`),'setup banner must match hub/package.json version')
   } finally {
     process.env.PATH=origPath
     fs.rmSync(tmp,{recursive:true,force:true})

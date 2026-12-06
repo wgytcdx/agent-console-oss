@@ -426,6 +426,17 @@ private fun Console(
         draftStore.clear()
         expiringDraft = null
     }
+    fun openDeriveComposer(sourceTask: JSONObject, artifact: String? = null, includeConclusion: Boolean = artifact.isNullOrBlank()) {
+        expiringDraft = null
+        composerDraft = buildDerivedComposerDraft(
+            sourceTask = sourceTask,
+            artifact = artifact,
+            includeConclusion = includeConclusion,
+            baseDraft = composerDraft
+        )
+        draftStore.save(composerDraft)
+        creating = true
+    }
     fun notify(message: String) { scope.launch { notices.showSnackbar(message) } }
     fun back() {
         when {
@@ -637,7 +648,10 @@ private fun Console(
                                 preview = { name -> hub.obj("/tasks/$id/artifact?name=" + Uri.encode(name)) },
                                 hub = hub,
                                 archives = archives,
-                                onRefreshDetail = { taskRefresh.trySend(Unit) }
+                                onRefreshDetail = { taskRefresh.trySend(Unit) },
+                                onDeriveTask = { srcTask, artifact, includeConclusion ->
+                                    openDeriveComposer(srcTask, artifact, includeConclusion)
+                                }
                             ) { action, body ->
                                 act {
                                     detailBundleCache.remove(id)

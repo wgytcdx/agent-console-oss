@@ -549,4 +549,49 @@ class FeatureTest {
         assertEquals("下一步：死信重投", formatWaitingHint("manual", null, listOf("requeue")))
         assertEquals("管理员", agentLabel("admin"))
     }
+
+    @Test fun deriveComposerPrefillsDependsOnTitleRepoConclusionAndMediaTarget() {
+        // 1) Code / general task "据此新建任务": carries depends_on, repository, execution_node, assignee, and conclusion
+        val codeDraft = buildDerivedComposerDraftFromFields(
+            taskIdRaw = "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+            rawTitle = "后续：实现日志面板筛选",
+            taskType = "general",
+            rawAssigneeInput = "codex",
+            rawLeadInput = "whale",
+            rawRepository = "/Users/example/demo-project",
+            rawExecutionNode = "win",
+            reviewNote = "第一阶段筛选已合入，下一步补齐导出。",
+            rawDescription = "初始需求说明",
+            includeConclusion = true
+        )
+        assertEquals("a1b2c3d4-e5f6-7890-abcd-ef1234567890", codeDraft.dependsOn)
+        assertEquals("后续：实现日志面板筛选", codeDraft.title)
+        assertEquals("/Users/example/demo-project", codeDraft.repository)
+        assertEquals("win", codeDraft.executionNode)
+        assertEquals("codex", codeDraft.assignee)
+        assertEquals("", codeDraft.imageTargetKey)
+        assertTrue(codeDraft.description.contains("基于前置任务 #a1b2c3d4「后续：实现日志面板筛选」继续。"))
+        assertTrue(codeDraft.description.contains("第一阶段筛选已合入，下一步补齐导出。"))
+        assertTrue(codeDraft.hasContent)
+
+        // 2) Single image card "衍生": binds depends_on to sourceTaskId, references artifact, and keeps image target
+        val mediaDraft = buildDerivedComposerDraftFromFields(
+            taskIdRaw = "99887766-5544-3322-1100-aabbccddeeff",
+            rawTitle = "生成极简几何图标",
+            taskType = "image",
+            rawAssigneeInput = "gemini",
+            rawLeadInput = "gemini",
+            targetAssetId = "google-pro-nano",
+            specImageCount = 2,
+            artifact = "outputs/gen-02.png",
+            includeConclusion = false
+        )
+        assertEquals("99887766-5544-3322-1100-aabbccddeeff", mediaDraft.dependsOn)
+        assertEquals("衍生：生成极简几何图标", mediaDraft.title)
+        assertEquals("gemini-image", mediaDraft.imageTargetKey)
+        assertEquals("gemini", mediaDraft.assignee)
+        assertEquals("", mediaDraft.repository)
+        assertEquals(2, mediaDraft.imageCount)
+        assertEquals("基于前置任务 #998877 产物 outputs/gen-02.png 继续衍生优化：", mediaDraft.description)
+    }
 }

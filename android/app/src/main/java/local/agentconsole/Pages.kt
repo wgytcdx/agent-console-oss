@@ -428,6 +428,7 @@ fun Detail(t: JSONObject, all: List<JSONObject>, events: List<JSONObject>, outpu
            enabled: Boolean, hasGrok: Boolean, collaboration: JSONObject?, select: (String) -> Unit,
            preview: suspend (String) -> JSONObject, hub: Hub? = null,
            archives: List<JSONObject> = emptyList(), onRefreshDetail: () -> Unit = {},
+           onDeriveTask: (sourceTask: JSONObject, artifact: String?, includeConclusion: Boolean) -> Unit = { _, _, _ -> },
            act: (String, JSONObject) -> Unit) {
     val p = tk.p
     val id = t.getString("id")
@@ -578,6 +579,13 @@ fun Detail(t: JSONObject, all: List<JSONObject>, events: List<JSONObject>, outpu
             enabled = enabled,
             onSelectTask = select,
             onArchiveCompleted = onRefreshDetail,
+            onDeriveFromMedia = { srcTaskId, artifact ->
+                val srcObj = if (srcTaskId == id) t
+                else children.firstOrNull { it.optString("id") == srcTaskId }
+                    ?: all.firstOrNull { it.optString("id") == srcTaskId }
+                    ?: JSONObject().put("id", srcTaskId).put("title", t.optString("title")).put("task_type", t.optString("task_type"))
+                onDeriveTask(srcObj, artifact, false)
+            },
             onReviewDecision = { decision, reviewNote ->
                 if (decision == "approve") approve(reviewNote)
                 else run("review", json("decision" to decision, "note" to reviewNote))
@@ -766,6 +774,17 @@ fun Detail(t: JSONObject, all: List<JSONObject>, events: List<JSONObject>, outpu
             StatusTag("验收意见", Tone.WARN)
             val reviewMd = t.getString("review_note")
             MarkdownView(remember(reviewMd) { parseMarkdown(reviewMd) })
+        }
+        if (status in listOf("已通过", "已完成") && !t.optBoolean("managed_job")) {
+            AppButton(
+                text = "据此新建任务",
+                onClick = { onDeriveTask(t, null, true) },
+                modifier = Modifier.fillMaxWidth(),
+                kind = BtnKind.OUTLINE,
+                enabled = enabled,
+                small = true,
+                icon = UiIcons.Repeat
+            )
         }
     }
     if (children.isNotEmpty()) Panel {

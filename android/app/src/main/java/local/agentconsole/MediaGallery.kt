@@ -412,6 +412,7 @@ internal fun MediaGalleryPanel(
     enabled: Boolean,
     onSelectTask: (String) -> Unit,
     onArchiveCompleted: () -> Unit,
+    onDeriveFromMedia: (sourceTaskId: String, artifact: String?) -> Unit = { _, _ -> },
     onReviewDecision: (String, String) -> Unit
 ) {
     val t = tk
@@ -621,6 +622,16 @@ internal fun MediaGalleryPanel(
             )
         }
 
+        AppButton(
+            text = "以此任务继续衍生",
+            onClick = { onDeriveFromMedia(taskId, null) },
+            modifier = Modifier.fillMaxWidth(),
+            kind = BtnKind.OUTLINE,
+            enabled = enabled,
+            small = true,
+            icon = UiIcons.Repeat
+        )
+
         if (!feedback.isNullOrBlank()) {
             Text(
                 feedback!!,
@@ -801,8 +812,10 @@ internal fun MediaGalleryPanel(
                                 indexLabel = "#%02d".format(cIdx + rIdx * 2 + 1),
                                 hub = hub,
                                 selected = isSelected,
+                                enabled = enabled,
                                 modifier = Modifier.weight(1f),
                                 onOpenLightbox = { lightboxIndex = globalIndex },
+                                onDerivePhoto = { onDeriveFromMedia(photo.sourceTaskId, photo.artifact) },
                                 onToggleSelect = {
                                     selectedKeys = if (isSelected) selectedKeys - photo.selectionKey
                                     else selectedKeys + photo.selectionKey
@@ -823,8 +836,13 @@ internal fun MediaGalleryPanel(
             initialIndex = openIdx.coerceIn(0, allPhotos.lastIndex),
             hub = hub,
             selectedKeys = selectedKeys.toSet(),
+            enabled = enabled,
             onToggleSelect = { key ->
                 selectedKeys = if (key in selectedKeys) selectedKeys - key else selectedKeys + key
+            },
+            onDerivePhoto = { photo ->
+                lightboxIndex = null
+                onDeriveFromMedia(photo.sourceTaskId, photo.artifact)
             },
             onDismiss = { lightboxIndex = null }
         )
@@ -921,8 +939,10 @@ private fun PhotoThumbCard(
     indexLabel: String,
     hub: Hub,
     selected: Boolean,
+    enabled: Boolean = true,
     modifier: Modifier = Modifier,
     onOpenLightbox: () -> Unit,
+    onDerivePhoto: () -> Unit = {},
     onToggleSelect: () -> Unit
 ) {
     val t = tk
@@ -992,23 +1012,41 @@ private fun PhotoThumbCard(
             EvalScoreSmallLine(photo.eval, maxLines = 2)
 
             Row(
-                Modifier.fillMaxWidth()
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(if (selected) tk.selectedBg else p.surface)
-                    .clickable(onClick = onToggleSelect)
-                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
-                Mono(indexLabel, color = p.muted, size = 11.sp)
-                Text(
-                    if (selected) "☑ 已选" else "☐ 选片",
-                    color = p.text,
-                    fontSize = 12.sp,
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                    maxLines = 1,
-                    softWrap = false
-                )
+                Row(
+                    Modifier.weight(1f)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(if (selected) tk.selectedBg else p.surface)
+                        .clickable(onClick = onToggleSelect)
+                        .padding(horizontal = 7.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Mono(indexLabel, color = p.muted, size = 11.sp)
+                    Text(
+                        if (selected) "☑ 已选" else "☐ 选片",
+                        color = p.text,
+                        fontSize = 11.5.sp,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+                Box(
+                    Modifier.clip(RoundedCornerShape(6.dp))
+                        .background(p.surface)
+                        .clickable(enabled = enabled, onClick = onDerivePhoto)
+                        .padding(horizontal = 7.dp, vertical = 5.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                        InlineIcon(UiIcons.Repeat, p.muted, 12.dp)
+                        Text("衍生", color = p.text, fontSize = 11.5.sp, maxLines = 1, softWrap = false)
+                    }
+                }
             }
         }
     }
@@ -1020,7 +1058,9 @@ private fun LightboxPagerDialog(
     initialIndex: Int,
     hub: Hub,
     selectedKeys: Set<String>,
+    enabled: Boolean = true,
     onToggleSelect: (String) -> Unit,
+    onDerivePhoto: (GalleryPhoto) -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val p = tk.p
@@ -1257,6 +1297,26 @@ private fun LightboxPagerDialog(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f)
                             )
+                            Box(
+                                Modifier.clip(RoundedCornerShape(8.dp))
+                                    .background(Color(0x990F172A))
+                                    .border(1.dp, Color(0x40FFFFFF), RoundedCornerShape(8.dp))
+                                    .clickable(enabled = enabled) { onDerivePhoto(currentPhoto) }
+                                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    InlineIcon(UiIcons.Repeat, Color(0xFFF8FAFC), 13.dp)
+                                    Text(
+                                        "衍生",
+                                        color = Color(0xFFF8FAFC),
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
                             Box(
                                 Modifier.clip(RoundedCornerShape(8.dp))
                                     .background(if (isSelected) Color(0xFFF1F1F3) else Color(0x990F172A))

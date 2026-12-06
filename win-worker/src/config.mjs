@@ -5,7 +5,7 @@ import {execFileSync} from 'node:child_process'
 import {timingSafeEqual} from 'node:crypto'
 import {fileURLToPath} from 'node:url'
 
-export const WORKER_VERSION='0.13.2'
+export const WORKER_VERSION='0.13.3'
 export const DEFAULT_WORKER_ROOT=path.resolve(process.env.WIN_WORKER_HOME || fileURLToPath(new URL('../',import.meta.url)))
 const TAILSCALE_IPV4_RE=/^100\.(?:6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.\d{1,3}\.\d{1,3}$/
 

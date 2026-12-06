@@ -1,6 +1,6 @@
 # Agent Console
 
-[![Version](https://img.shields.io/badge/version-v0.13.2-10b981)](./android/app/build.gradle.kts)
+[![Version](https://img.shields.io/badge/version-v0.13.3-10b981)](./android/app/build.gradle.kts)
 [![License](https://img.shields.io/badge/license-MIT-blue)](./LICENSE)
 [![Runtime](https://img.shields.io/badge/Hub-Node.js%2022%20%2B%20SQLite%20WAL-2563eb)](./hub)
 [![Android](https://img.shields.io/badge/Android-Jetpack%20Compose%20(minSdk%2026)-3ddc84)](./android)
@@ -219,6 +219,9 @@ agent-console/
 
 > 仅保留最近 5 个版本摘要，更早记录可通过 `git log` 查看。
 
+- **v0.13.3 Android 端「据此新建 / 衍生」能力对齐（Android Build 57）**（2026-12-06）
+  - 在 Android 原生客户端任务详情页、媒体选片工具栏、单张图片卡片与全屏灯箱四处补齐一键「据此新建任务 / 衍生」入口，自动带入 `depends_on` 前置依赖、标题、目标仓库、执行节点、生图通道与前置结论摘要。
+  - 新建任务弹窗支持展示已关联前置任务提示条与一键取消关联，自动展开更多选项并确保衍生前置任务始终出现在依赖下拉列表。
 - **v0.13.2 全链路连通回归与跨节点修复（Web & Android Build 56）**（2026-12-06）
   - 修复 Win 节点三路执行器断链：支持 Microsoft Store `OpenAI.Codex_*` MSIX 自动更新动态寻址、对齐新版 `agy 1.5.20+` 登录探针与 `-p` 无头执行、补齐 `DSH 0.2` `--profile headless` 会话与网关配置，并为 Tailscale DERP 冷启动探活增加单次重连与 `/worker/self-update` 接口。
   - 修复 `daily-quarantine` 单日超 500 条异常记录时的游标环形驱逐重复累加问题；加固 `launchd` 精简 `PATH` 下的 CLI 自检与 `setup --check` 实时探活、MCP 参数别名兼容、标题整理截断收尾及 `release:sync` 安卓 OTA 安装包自动对齐编译。
@@ -230,5 +233,3 @@ agent-console/
   - 去除验收、流水线与交付面板嵌套彩色边框，统一使用线性 SVG 图标与等宽数字，同步对齐 Android 端调色板与组件样式。
 - **v0.12.7 双端布局修复（Web & Android Build 53）**（2026-12-05）
   - 修复 `.aligned-card` 受 `contain: layout` 影响导致的 `subgrid` 失效叠压，调整窄屏详情操作栏换行、新建任务输入框内边距与 Android 360dp 底部按钮布局。
-- **v0.12.6 Android 交互与布局优化（Android Build 52）**（2026-12-05）
-  - 新建任务工具栏改为自动换行并限制长模型名宽度，模型选择器改为按渠道分组可筛选弹窗，收紧首页待处理行动条高度。

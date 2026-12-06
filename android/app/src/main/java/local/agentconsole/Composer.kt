@@ -60,7 +60,140 @@ internal data class ComposerDraft(
 ) {
     val hasContent: Boolean
         get() = description.isNotBlank() || title.isNotBlank() || criteria.isNotBlank() ||
-            repository.isNotBlank() || manualModel.isNotBlank() || imageTargetKey.isNotEmpty() || fanoutChannels.isNotEmpty()
+            repository.isNotBlank() || dependsOn.isNotBlank() || manualModel.isNotBlank() ||
+            imageTargetKey.isNotEmpty() || fanoutChannels.isNotEmpty()
+}
+
+internal fun resolveDerivedImageTargetKeyFromFields(
+    taskType: String = "",
+    assignee: String = "",
+    targetAssetId: String = "",
+    executionMode: String = ""
+): String {
+    val isMedia = taskType == "image" || taskType == "video" || assignee == "cloudbase-image" ||
+        targetAssetId.isNotBlank() || executionMode == "alice_browser"
+    if (!isMedia) return ""
+    return when {
+        targetAssetId == "alice-flow-browser" -> "alice-flow-browser"
+        targetAssetId == "alice-gemini-browser" -> "alice-gemini-browser"
+        targetAssetId == "bailian-qwen-mt-image" -> "bailian-qwen-mt-image"
+        targetAssetId == "bailian-qwen-image-21" -> "bailian-qwen-image-21"
+        assignee == "gemini" || targetAssetId == "google-pro-nano" -> "gemini-image"
+        assignee == "alice" -> "alice-gpu"
+        else -> "cloudbase-hy-image"
+    }
+}
+
+internal fun buildDerivedComposerDraftFromFields(
+    taskIdRaw: String,
+    rawTitle: String = "",
+    taskType: String = "",
+    rawAssigneeInput: String = "",
+    rawLeadInput: String = "",
+    rawRepository: String = "",
+    rawExecutionNode: String = "",
+    reviewNote: String = "",
+    rawDescription: String = "",
+    targetAssetId: String = "",
+    executionMode: String = "",
+    specImageCount: Int? = null,
+    artifact: String? = null,
+    includeConclusion: Boolean = artifact.isNullOrBlank(),
+    baseDraft: ComposerDraft = ComposerDraft()
+): ComposerDraft {
+    val taskId = taskIdRaw.trim()
+    if (taskId.isEmpty()) return baseDraft
+    val titleTrimmed = rawTitle.trim()
+    val cleanBaseTitle = titleTrimmed.removePrefix("后续：").removePrefix("衍生：").trim()
+    val baseImageKey = resolveDerivedImageTargetKeyFromFields(
+        taskType = taskType,
+        assignee = rawAssigneeInput,
+        targetAssetId = targetAssetId,
+        executionMode = executionMode
+    )
+    val imageKey = if (!artifact.isNullOrBlank() && (isImageArtifactName(artifact) || isVideoArtifactName(artifact))) {
+        baseImageKey.ifEmpty { "cloudbase-hy-image" }
+    } else {
+        baseImageKey
+    }
+    val isMediaDerive = imageKey.isNotEmpty()
+    val matchedTarget = androidImageTargets.firstOrNull { it.key == imageKey }
+    val rawAssignee = rawAssigneeInput.let { if (it == "dsh") "whale" else it }
+    val safeAssignee = when {
+        matchedTarget != null -> matchedTarget.assignee
+        rawAssignee in composerAgents.keys -> rawAssignee
+        else -> "whale"
+    }
+    val rawLead = rawLeadInput.let { if (it == "dsh") "whale" else it }
+    val safeLead = when {
+        matchedTarget != null -> matchedTarget.lead
+        rawLead in composerAgents.keys -> rawLead
+        else -> "whale"
+    }
+    val repo = if (isMediaDerive) "" else rawRepository.takeIf { it != "null" }.orEmpty().trim()
+    val execNode = if (isMediaDerive) "mac" else rawExecutionNode.takeIf { it == "win" || it == "mac" } ?: "mac"
+    val nextTitle = when {
+        !artifact.isNullOrBlank() -> if (cleanBaseTitle.isNotEmpty()) "衍生：$cleanBaseTitle" else ""
+        includeConclusion -> if (cleanBaseTitle.isNotEmpty()) "后续：$cleanBaseTitle" else ""
+        cleanBaseTitle.isNotEmpty() -> "衍生：$cleanBaseTitle"
+        else -> ""
+    }
+    val conclusion = if (includeConclusion) {
+        val rev = reviewNote.takeIf { it != "null" }.orEmpty().trim()
+        val desc = rawDescription.takeIf { it != "null" }.orEmpty().trim().take(1200)
+        rev.ifEmpty { desc }
+    } else ""
+    val nextDesc = when {
+        !artifact.isNullOrBlank() -> "基于前置任务 #${taskId.take(6)} 产物 $artifact 继续衍生优化："
+        includeConclusion -> buildString {
+            append("基于前置任务 #${taskId.take(8)}「${titleTrimmed.ifEmpty { "前置任务" }}」继续。")
+            if (conclusion.isNotEmpty()) {
+                append("\n\n前置任务结论\n\n")
+                append(conclusion)
+            }
+        }
+        else -> "基于前置任务 #${taskId.take(8)}「${titleTrimmed.ifEmpty { "衍生任务" }}」继续衍生优化："
+    }
+    return ComposerDraft(
+        title = nextTitle,
+        description = nextDesc,
+        assignee = safeAssignee,
+        lead = safeLead,
+        executionNode = execNode,
+        repository = repo,
+        dependsOn = taskId,
+        imageTargetKey = imageKey,
+        presetTaskType = if (taskType == "video" || (!artifact.isNullOrBlank() && isVideoArtifactName(artifact))) "video" else "image",
+        imageCount = specImageCount?.takeIf { it in 1..20 } ?: 4,
+        startNow = true
+    )
+}
+
+internal fun buildDerivedComposerDraft(
+    sourceTask: JSONObject,
+    artifact: String? = null,
+    includeConclusion: Boolean = artifact.isNullOrBlank(),
+    baseDraft: ComposerDraft = ComposerDraft()
+): ComposerDraft {
+    val spec = sourceTask.optJSONObject("spec")
+    val specCount = if (spec != null && spec.has("count") && !spec.isNull("count")) spec.optInt("count", 4) else null
+    return buildDerivedComposerDraftFromFields(
+        taskIdRaw = sourceTask.optString("id"),
+        rawTitle = sourceTask.optString("title"),
+        taskType = sourceTask.optString("task_type"),
+        rawAssigneeInput = sourceTask.optString("assignee"),
+        rawLeadInput = sourceTask.optString("lead"),
+        rawRepository = if (sourceTask.isNull("repository")) "" else sourceTask.optString("repository"),
+        rawExecutionNode = if (sourceTask.isNull("execution_node")) "" else sourceTask.optString("execution_node"),
+        reviewNote = if (sourceTask.isNull("review_note")) "" else sourceTask.optString("review_note"),
+        rawDescription = if (sourceTask.isNull("description")) "" else sourceTask.optString("description"),
+        targetAssetId = spec?.optString("target_asset_id").orEmpty(),
+        executionMode = spec?.optString("execution_mode").orEmpty(),
+        specImageCount = specCount,
+        artifact = artifact,
+        includeConclusion = includeConclusion,
+        baseDraft = baseDraft
+    )
 }
 
 internal class ComposerDraftStore(context: Context) {
@@ -524,9 +657,10 @@ internal fun NewTask(
     val selectedPresetId = draft.selectedPresetId
     var repoQuery by rememberSaveable { mutableStateOf("") }
     var repoOpen by rememberSaveable { mutableStateOf(false) }
-    var more by rememberSaveable { mutableStateOf(false) }
+    var more by rememberSaveable { mutableStateOf(dependsOn.isNotBlank()) }
     var sending by remember { mutableStateOf(false) }
     LaunchedEffect(enabled) { if (enabled) sending = false }
+    LaunchedEffect(dependsOn) { if (dependsOn.isNotBlank()) more = true }
 
     val defaultProj = remember(projects) {
         projects.firstOrNull { it.optString("name") == "agent-console" } ?: projects.firstOrNull()
@@ -889,6 +1023,43 @@ internal fun NewTask(
             }
         }
     }
+    if (dependsOn.isNotBlank()) {
+        val linkedTitle = tasks.firstOrNull { it.optString("id") == dependsOn }?.optString("title").orEmpty()
+        Row(
+            Modifier.fillMaxWidth()
+                .clip(tk.shapeSm)
+                .background(p.surface2)
+                .border(1.dp, p.border, tk.shapeSm)
+                .padding(horizontal = 10.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            InlineIcon(UiIcons.Repeat, p.accent, 14.dp)
+            Text(
+                buildString {
+                    append("已关联前置 #${dependsOn.take(6)}")
+                    if (linkedTitle.isNotBlank()) append(" · $linkedTitle")
+                },
+                color = p.text,
+                fontSize = 12.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Text(
+                "取消关联",
+                color = p.muted,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier
+                    .clip(tk.shapeSm)
+                    .clickable { onDraftChange(draft.copy(dependsOn = "")) }
+                    .padding(horizontal = 6.dp, vertical = 2.dp)
+            )
+        }
+    }
     AnimatedVisibility(more) {
         Panel {
             Heading("更多与流水线选项")
@@ -898,18 +1069,28 @@ internal fun NewTask(
                     Muted("负责人"); ToolChip("${agentLabel(lead)} ▾", true, open, leading = { AgentAvatar(lead) })
                 }
             }
-            if (tasks.isNotEmpty()) {
+            if (tasks.isNotEmpty() || dependsOn.isNotBlank()) {
                 var depMenu by remember { mutableStateOf(false) }
                 val depTitle = tasks.firstOrNull { it.optString("id") == dependsOn }?.optString("title")
+                val depOptions = remember(tasks, dependsOn) {
+                    val base = tasks.filter { !it.optBoolean("managed_job") }.take(25).toMutableList()
+                    if (dependsOn.isNotBlank() && base.none { it.optString("id") == dependsOn }) {
+                        val extra = tasks.firstOrNull { it.optString("id") == dependsOn }
+                            ?: JSONObject().put("id", dependsOn).put("title", "衍生前置任务")
+                        base.add(0, extra)
+                    }
+                    base
+                }
                 Box {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Muted("前置任务")
-                        ToolChip(depTitle?.let { "#${dependsOn.take(6)} · ${it.take(12)} ▾" } ?: "无前置依赖 ▾",
+                        ToolChip(depTitle?.let { "#${dependsOn.take(6)} · ${it.take(12)} ▾" }
+                            ?: (if (dependsOn.isNotBlank()) "#${dependsOn.take(6)} · 衍生前置任务 ▾" else "无前置依赖 ▾"),
                             dependsOn.isNotBlank(), { depMenu = true })
                     }
                     DropdownMenu(depMenu, { depMenu = false }, containerColor = p.surface2, shape = tk.shapeSm) {
                         DropdownMenuItem(text = { Text("无前置依赖", color = p.muted) }, onClick = { onDraftChange(draft.copy(dependsOn = "")); depMenu = false })
-                        for (item in tasks.take(25)) {
+                        for (item in depOptions) {
                             val tid = item.optString("id")
                             DropdownMenuItem(
                                 text = { Text("#${tid.take(6)} · ${item.optString("title")}", color = p.text, fontWeight = if (tid == dependsOn) FontWeight.SemiBold else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis) },
