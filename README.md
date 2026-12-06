@@ -26,6 +26,7 @@
 
 ## 界面预览（[完整 10 幕图集 →](docs/product-showcase.md)）
 
+![演示](docs/images/demo.gif)
 ![工作台任务与审查视图](docs/images/showcase/01-workbench-collab.webp)
 
 | 隔离 Git Worktree 与代码 Diff 审查 | 多通道图像生成评估与选片 |
