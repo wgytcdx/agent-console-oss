@@ -27,7 +27,9 @@ function localTitle(task,raw,seq) {
   const verb=categories.find(([name])=>name===category)?.[2] || '实现'
   if(!core) core=task.description?.trim().split(/[。！？\n]/,1)[0] || '任务目标'
   if(!/^(添加|增加|新增|实现|开发|调整|支持|修复|排查|解决|优化|调研|分析|对比|评估|研究|配置|编写|部署|生成|绘制|制作|更新|检查|整理|重构|迁移|验证|自动|接入|构建|导出|测试)/.test(core)) core=verb+core
-  return units(`${category}·${seq}${core}`).slice(0,26).join('').trimEnd()
+  const sliced=units(`${category}·${seq}${core}`).slice(0,26).join('').trimEnd()
+  const trimmed=sliced.replace(/(?:里面的|中的|上的|下的|不太|非常|十分|比较|稍微|正在|已经|的|地|得|和|与|及|或|并|且)$/,'').trimEnd()
+  return standard(trimmed) ? trimmed : sliced
 }
 
 // 推荐结果已通过 DSH 准入与健康检查，再核对固定模型名单和该账号的零现金依据。

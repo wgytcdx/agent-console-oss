@@ -9,13 +9,28 @@ export function defaultApkDir(hubRoot=defaultRoot) {
   return path.resolve(hubRoot,'..','android','app','build','outputs','apk','debug')
 }
 
-function readGitLatestNote(repoRoot) {
+function readGitLatestNote(repoRoot,expectedVersion='') {
   try {
     const msgFile=path.join(repoRoot,'.git','COMMIT_EDITMSG')
-    if(!fs.existsSync(msgFile)) return null
-    const out=fs.readFileSync(msgFile,'utf8')
-      .split('\n').filter(line=>!line.startsWith('#')).join('\n').trim()
-    return out ? out.slice(0,600) : null
+    if(fs.existsSync(msgFile)) {
+      const out=fs.readFileSync(msgFile,'utf8')
+        .split('\n').filter(line=>!line.startsWith('#')).join('\n').trim()
+      if(out) {
+        const verTag=out.match(/\bv(\d+\.\d+\.\d+)\b/)?.[1] || ''
+        if(!verTag || !expectedVersion || verTag===expectedVersion) {
+          return out.slice(0,600)
+        }
+      }
+    }
+    if(expectedVersion) {
+      const readmeFile=path.join(repoRoot,'README.md')
+      if(fs.existsSync(readmeFile)) {
+        const readme=fs.readFileSync(readmeFile,'utf8')
+        const line=readme.split('\n').find(l=>l.trim().startsWith(`- **v${expectedVersion}`))
+        if(line) return line.trim().replace(/^-\s*\*\*/,'').replace(/\*\*/g,'').slice(0,600)
+      }
+    }
+    return null
   } catch {
     return null
   }
@@ -60,7 +75,7 @@ export function resolveAndroidRelease({hubRoot=defaultRoot,apkDir=null}={}) {
   if(fs.existsSync(notesFile)) {
     try {notes=fs.readFileSync(notesFile,'utf8').trim().slice(0,600)} catch {}
   }
-  if(!notes) notes=readGitLatestNote(path.resolve(hubRoot,'..'))
+  if(!notes) notes=readGitLatestNote(path.resolve(hubRoot,'..'),versionName)
 
   const value={
     version_code:versionCode,

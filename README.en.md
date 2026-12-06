@@ -1,6 +1,6 @@
 # Agent Console
 
-[![Version](https://img.shields.io/badge/version-v0.13.1-10b981)](./android/app/build.gradle.kts)
+[![Version](https://img.shields.io/badge/version-v0.13.2-10b981)](./android/app/build.gradle.kts)
 [![License](https://img.shields.io/badge/license-MIT-blue)](./LICENSE)
 [![Runtime](https://img.shields.io/badge/Hub-Node.js%2022%20%2B%20SQLite%20WAL-2563eb)](./hub)
 [![Android](https://img.shields.io/badge/Android-Jetpack%20Compose%20(minSdk%2026)-3ddc84)](./android)
@@ -213,6 +213,9 @@ agent-console/
 
 > Only the 5 most recent releases are listed below; see `git log` for full history.
 
+- **v0.13.2 — Full-Link Connectivity Regression & Cross-Node Fixes (Web & Android Build 56)** *(2026-12-06)*
+  - Restored Windows Worker executor parity: dynamic `OpenAI.Codex_*` MSIX version discovery across Store updates, modern `agy 1.5.20+` `/usage` auth & `-p` stream-json execution, `DSH 0.2` `--profile headless` session/overlay setup, Tailscale DERP cold-start TCP retry, and `/worker/self-update`.
+  - Fixed `daily-quarantine` cursor ring-eviction re-counting when daily error rows exceed 500; hardened `launchd` CLI detection in onboarding/`doctor`, MCP parameter aliases, title truncation cleanup, and automatic Android OTA debug APK rebuilds during `release:sync`.
 - **v0.13.1 — UI Label & Documentation Refinement (Web & Android Build 55)** *(2026-12-06)*
   - Removed residual decorative emojis from `dashboard.js` source in favor of `:icon:` SVG tokens; shortened verbose navigation and section headings.
   - Fixed narrow mobile top-bar title squeezing and `2x2` quota window percentage/timestamp wrapping; tightened bilingual documentation and trimmed the changelog.
@@ -222,5 +225,3 @@ agent-console/
   - Fixed `.aligned-card` `subgrid` overlap caused by `contain: layout`, narrow task-detail toolbar wrapping, composer textarea padding, and 360dp Android bottom toolbar clipping.
 - **v0.12.6 — Android Mobile UX Adjustments (Android Build 52)** *(2026-12-05)*
   - Enabled multi-line wrapping on the composer toolbar, replaced flat model dropdowns with grouped/searchable dialogs, and compacted the home pending-action strip.
-- **v0.12.5 — Cross-Environment CLI Resolution & CI Audit Gates (Web & Android Build 51)** *(2026-12-05)*
-  - Switched Node/CLI lookup to dynamic cross-version resolution (`PATH`, `nvm`, `Homebrew`, `volta`), isolated clean-`HOME` unit tests, and added `win-worker` + `release:check` gates in GitHub Actions.

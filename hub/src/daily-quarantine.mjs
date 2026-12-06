@@ -30,9 +30,16 @@ export function ensureQuarantineTable(db) {
     CREATE TABLE IF NOT EXISTS model_daily_quarantine_cursor (
       day TEXT PRIMARY KEY,
       last_event_id INTEGER NOT NULL DEFAULT 0,
+      last_usage_ms INTEGER NOT NULL DEFAULT 0,
       seen_usage_keys TEXT NOT NULL DEFAULT '[]'
     );
   `)
+  try {
+    const cols=db.prepare("PRAGMA table_info('model_daily_quarantine_cursor')").all()
+    if(!cols.some(c=>c.name==='last_usage_ms')) {
+      db.exec('ALTER TABLE model_daily_quarantine_cursor ADD COLUMN last_usage_ms INTEGER NOT NULL DEFAULT 0')
+    }
+  } catch {}
 }
 
 const SKIP_PROVIDERS=new Set(['auto','grok','cloudbase',''])
@@ -84,27 +91,45 @@ export function recordRouteFailure(db,{provider,model=null,status=null,detail=''
   return modRes || provRes
 }
 
+const USAGE_WATERMARK_OVERLAP_MS=60*1000
+
 export function syncTodayQuarantineFromHistory(db,{usage=[],logsDir=null,now=new Date()}={}) {
   ensureQuarantineTable(db)
   const day=shanghaiDay(now)
-  let cursor=db.prepare('SELECT last_event_id,seen_usage_keys FROM model_daily_quarantine_cursor WHERE day=?').get(day)
+  const cursor=db.prepare('SELECT last_event_id,last_usage_ms,seen_usage_keys FROM model_daily_quarantine_cursor WHERE day=?').get(day)
   let lastEventId=cursor?.last_event_id || 0
-  let seenSet
-  try {seenSet=new Set(JSON.parse(cursor?.seen_usage_keys || '[]'))} catch {seenSet=new Set()}
+  let lastUsageMs=Number(cursor?.last_usage_ms || 0)
+  let rawSeen=[]
+  try {rawSeen=JSON.parse(cursor?.seen_usage_keys || '[]')} catch {rawSeen=[]}
+  // Support both legacy string keys and {k, ms} entries so upgrades never re-count existing rows
+  const seenMap=new Map()
+  for(const item of Array.isArray(rawSeen) ? rawSeen : []) {
+    if(typeof item==='string' && item) seenMap.set(item,lastUsageMs)
+    else if(item && typeof item==='object' && typeof item.k==='string') seenMap.set(item.k,Number(item.ms || 0))
+  }
   let dirty=false
 
-  // 1) Scan today's Magpie usage rows for 429 or >=500 errors
+  // 1) Scan today's Magpie usage rows in chronological order with monotonic watermark (prevents >500-row ring eviction re-counting)
   if(Array.isArray(usage) && usage.length) {
+    const candidates=[]
     for(const row of usage) {
       if(!row?.provider || SKIP_PROVIDERS.has(row.provider) || !row.ts) continue
       const rowDate=new Date(row.ts)
-      if(Number.isNaN(+rowDate) || shanghaiDay(rowDate)!==day) continue
+      const rowMs=+rowDate
+      if(Number.isNaN(rowMs) || shanghaiDay(rowDate)!==day) continue
       const isErr=row.status===429 || (Number.isInteger(row.status) && row.status>=500) ||
         (row.err && isRateLimitSignal(row.status,row.err))
       if(!isErr) continue
+      candidates.push({row,rowDate,rowMs})
+    }
+    candidates.sort((a,b)=>a.rowMs-b.rowMs)
+    const minAcceptMs=lastUsageMs>0 ? (lastUsageMs-USAGE_WATERMARK_OVERLAP_MS) : 0
+    for(const {row,rowDate,rowMs} of candidates) {
+      if(lastUsageMs>0 && rowMs<minAcceptMs) continue
       const uKey=`${row.requestId || ''}:${row.ts}:${row.provider}/${row.model || ''}:${row.status}`
-      if(seenSet.has(uKey)) continue
-      seenSet.add(uKey)
+      if(seenMap.has(uKey)) continue
+      seenMap.set(uKey,rowMs)
+      if(rowMs>lastUsageMs) lastUsageMs=rowMs
       dirty=true
       recordRouteFailure(db,{
         provider:row.provider,
@@ -130,8 +155,8 @@ export function syncTodayQuarantineFromHistory(db,{usage=[],logsDir=null,now=new
             const txt=fs.readFileSync(logFile,'utf8')
             for(const m of txt.matchAll(/主选线路\s+([\w-]+)\/([\w.-]+)\s+上游受限或异常/g)) {
               const failKey=`log:${ev.task_id}:${m[1]}/${m[2]}`
-              if(!seenSet.has(failKey)) {
-                seenSet.add(failKey)
+              if(!seenMap.has(failKey)) {
+                seenMap.set(failKey,Number.MAX_SAFE_INTEGER)
                 recordRouteFailure(db,{provider:m[1],model:m[2],status:429,detail:'上游受限或异常触发自动故障切换',now:evDate})
               }
             }
@@ -142,14 +167,20 @@ export function syncTodayQuarantineFromHistory(db,{usage=[],logsDir=null,now=new
   } catch {}
 
   if(dirty) {
-    const trimmed=[...seenSet].slice(-500)
+    const keepFloorMs=lastUsageMs>0 ? (lastUsageMs-USAGE_WATERMARK_OVERLAP_MS) : 0
+    const retained=[]
+    for(const [k,ms] of seenMap.entries()) {
+      if(k.startsWith('log:') || ms>=keepFloorMs) retained.push({k,ms})
+    }
+    const trimmed=retained.slice(-2000)
     db.prepare(`
-      INSERT INTO model_daily_quarantine_cursor(day,last_event_id,seen_usage_keys)
-      VALUES(?,?,?)
+      INSERT INTO model_daily_quarantine_cursor(day,last_event_id,last_usage_ms,seen_usage_keys)
+      VALUES(?,?,?,?)
       ON CONFLICT(day) DO UPDATE SET
         last_event_id=excluded.last_event_id,
+        last_usage_ms=excluded.last_usage_ms,
         seen_usage_keys=excluded.seen_usage_keys
-    `).run(day,lastEventId,JSON.stringify(trimmed))
+    `).run(day,lastEventId,lastUsageMs,JSON.stringify(trimmed))
   }
 }
 

@@ -1,6 +1,6 @@
 # Agent Console
 
-[![Version](https://img.shields.io/badge/version-v0.13.1-10b981)](./android/app/build.gradle.kts)
+[![Version](https://img.shields.io/badge/version-v0.13.2-10b981)](./android/app/build.gradle.kts)
 [![License](https://img.shields.io/badge/license-MIT-blue)](./LICENSE)
 [![Runtime](https://img.shields.io/badge/Hub-Node.js%2022%20%2B%20SQLite%20WAL-2563eb)](./hub)
 [![Android](https://img.shields.io/badge/Android-Jetpack%20Compose%20(minSdk%2026)-3ddc84)](./android)
@@ -217,6 +217,9 @@ agent-console/
 
 > 仅保留最近 5 个版本摘要，更早记录可通过 `git log` 查看。
 
+- **v0.13.2 全链路连通回归与跨节点修复（Web & Android Build 56）**（2026-12-06）
+  - 修复 Win 节点三路执行器断链：支持 Microsoft Store `OpenAI.Codex_*` MSIX 自动更新动态寻址、对齐新版 `agy 1.5.20+` 登录探针与 `-p` 无头执行、补齐 `DSH 0.2` `--profile headless` 会话与网关配置，并为 Tailscale DERP 冷启动探活增加单次重连与 `/worker/self-update` 接口。
+  - 修复 `daily-quarantine` 单日超 500 条异常记录时的游标环形驱逐重复累加问题；加固 `launchd` 精简 `PATH` 下的 CLI 自检与 `setup --check` 实时探活、MCP 参数别名兼容、标题整理截断收尾及 `release:sync` 安卓 OTA 安装包自动对齐编译。
 - **v0.13.1 界面细节与文档收敛（Web & Android Build 55）**（2026-12-06）
   - 清理 `dashboard.js` 源码内残留装饰 emoji，统一改为 `:icon:` 线性 SVG 标识；精简主导航与各板块冗长复合标题。
   - 修复窄屏顶栏标题挤压与草稿后缀占位问题，加固额度卡片 `2×2` 子网格单行布局防止百分比与时间折行；重写中英双语文档并精简历史变更记录。
@@ -227,5 +230,3 @@ agent-console/
   - 修复 `.aligned-card` 受 `contain: layout` 影响导致的 `subgrid` 失效叠压，调整窄屏详情操作栏换行、新建任务输入框内边距与 Android 360dp 底部按钮布局。
 - **v0.12.6 Android 交互与布局优化（Android Build 52）**（2026-12-05）
   - 新建任务工具栏改为自动换行并限制长模型名宽度，模型选择器改为按渠道分组可筛选弹窗，收紧首页待处理行动条高度。
-- **v0.12.5 跨环境兼容与 CI 审计门禁（Web & Android Build 51）**（2026-12-05）
-  - 移除固定 Node 补丁目录假设，改为跨版本 `PATH` / `nvm` / `Homebrew` / `volta` 动态探测，补齐无配置 `HOME` 环境单测隔离与 GitHub Actions `release:check` 门禁。

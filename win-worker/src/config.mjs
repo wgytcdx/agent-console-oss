@@ -1,10 +1,11 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import {execFileSync} from 'node:child_process'
 import {timingSafeEqual} from 'node:crypto'
 import {fileURLToPath} from 'node:url'
 
-export const WORKER_VERSION='0.13.1'
+export const WORKER_VERSION='0.13.2'
 export const DEFAULT_WORKER_ROOT=path.resolve(process.env.WIN_WORKER_HOME || fileURLToPath(new URL('../',import.meta.url)))
 const TAILSCALE_IPV4_RE=/^100\.(?:6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.\d{1,3}\.\d{1,3}$/
 
@@ -32,6 +33,68 @@ export function isExplicitBundledCliPath(binPath) {
   const isWinAbs=/^[A-Za-z]:[\\/]/.test(trimmed) || /^\\\\[^\\]+\\[^\\]+/.test(trimmed)
   const isPosixAbs=trimmed.startsWith('/')
   return isWinAbs || isPosixAbs
+}
+
+let appxCodexCache={at:0,resolved:''}
+
+/**
+ * Resolves the active bundled Codex CLI executable when Microsoft Store auto-updates
+ * `C:\Program Files\WindowsApps\OpenAI.Codex_<version>_x64__<pub>\app\resources\codex.exe`.
+ * Preserves the strict absolute bundled path requirement (never falls back to bare PATH).
+ */
+export function resolveBundledWinCodexBinary(configuredPath,{
+  platform=process.platform,
+  existsFn=p=>Boolean(p && fs.existsSync(p)),
+  readdirFn=dir=>fs.readdirSync(dir),
+  execFileSyncFn=execFileSync,
+  cacheTtlMs=30000
+}={}) {
+  const raw=typeof configuredPath==='string' ? configuredPath.trim() : ''
+  if(!raw || !isExplicitBundledCliPath(raw)) return raw
+  if(existsFn(raw)) return raw
+
+  const winAppsMatch=raw.match(/^([A-Za-z]:[\\/].*?[\\/]WindowsApps)[\\/]OpenAI\.Codex_[^\\/]+[\\/](.+)$/i) ||
+    raw.match(/^(\/.*\/WindowsApps)\/OpenAI\.Codex_[^/]+\/(.+)$/i)
+  if(!winAppsMatch) return raw
+
+  const [,windowsAppsDir,relInsidePkg]=winAppsMatch
+  const sep=raw.includes('\\') ? '\\' : '/'
+  const joinPkg=(pkgDir,rel)=>pkgDir.replace(/[\\/]+$/,'')+sep+rel.replace(/[\\/]+/g,sep)
+
+  // 1) Try scanning WindowsApps directory entries sorted descending by version
+  try {
+    const entries=readdirFn(windowsAppsDir)
+      .filter(name=>/^OpenAI\.Codex_/i.test(String(name)))
+      .sort((a,b)=>String(b).localeCompare(String(a),undefined,{numeric:true,sensitivity:'base'}))
+    for(const dirName of entries) {
+      const candidate=joinPkg(windowsAppsDir+sep+dirName,relInsidePkg)
+      if(isExplicitBundledCliPath(candidate) && existsFn(candidate)) return candidate
+    }
+  } catch {}
+
+  // 2) On Windows 10/11, standard users lack ListDirectory ACL on C:\Program Files\WindowsApps,
+  //    so query Get-AppxPackage InstallLocation via PowerShell and verify explicit bundled binary existence.
+  if(platform==='win32') {
+    const nowMs=Date.now()
+    if(cacheTtlMs>0 && appxCodexCache.resolved && nowMs-appxCodexCache.at<cacheTtlMs && existsFn(appxCodexCache.resolved)) {
+      return appxCodexCache.resolved
+    }
+    try {
+      const installLoc=String(execFileSyncFn('powershell.exe',[
+        '-NoProfile','-NonInteractive','-Command',
+        "Get-AppxPackage -Name 'OpenAI.Codex*' | Sort-Object Version -Descending | Select-Object -First 1 -ExpandProperty InstallLocation"
+      ],{encoding:'utf8',timeout:4000,stdio:['ignore','pipe','ignore'],windowsHide:true}) || '').trim().split(/\r?\n/)[0]?.trim()
+      if(installLoc) {
+        const candidate=joinPkg(installLoc,relInsidePkg)
+        if(isExplicitBundledCliPath(candidate) && existsFn(candidate)) {
+          appxCodexCache={at:nowMs,resolved:candidate}
+          return candidate
+        }
+      }
+    } catch {}
+  }
+
+  return raw
 }
 
 export function safeEqual(expectedText,suppliedText) {
@@ -105,7 +168,7 @@ export function normalizeWorkerConfig(raw={},workerRoot=DEFAULT_WORKER_ROOT) {
     agyBinary:typeof raw.agyBinary==='string' ? raw.agyBinary.trim() : '',
     agyAccount:typeof raw.agyAccount==='string' && raw.agyAccount.trim() ? raw.agyAccount.trim() : '',
     agyPlan:typeof raw.agyPlan==='string' && raw.agyPlan.trim() ? raw.agyPlan.trim() : 'pro',
-    codexBinary:typeof raw.codexBinary==='string' ? raw.codexBinary.trim() : '',
+    codexBinary:resolveBundledWinCodexBinary(typeof raw.codexBinary==='string' ? raw.codexBinary.trim() : ''),
     codexPlan:typeof raw.codexPlan==='string' && raw.codexPlan.trim() ? raw.codexPlan.trim() : 'auto',
     codexModel:typeof raw.codexModel==='string' && raw.codexModel.trim() ? raw.codexModel.trim() : 'auto/gpt-6.2-sol',
     dshBinary:typeof raw.dshBinary==='string' ? raw.dshBinary.trim() : '',

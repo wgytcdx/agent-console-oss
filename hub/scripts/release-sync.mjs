@@ -6,6 +6,8 @@ import {fileURLToPath} from 'node:url'
 import {auditPublicRepository} from './audit-public-history.mjs'
 import {syncOssRepository} from './oss-sync.mjs'
 import {callConsoleApi} from './dot-console.mjs'
+import {resolveAndroidRelease} from '../src/app-update.mjs'
+import {buildReleaseEnv, resolveAndroidSdk, resolveJavaHome} from '../src/self-iterate.mjs'
 
 const defaultRepoRoot = path.resolve(fileURLToPath(new URL('../../', import.meta.url)))
 
@@ -92,6 +94,7 @@ export async function runFullReleaseSync({
     ? path.resolve(process.env.AGENT_CONSOLE_OSS_DIR)
     : path.resolve(repoRoot, '..', 'agent-console-oss'),
   checkOnly = false,
+  buildAndroidApk = true,
   pushDev = true,
   pushOss = true,
   reloadHub = true
@@ -113,6 +116,36 @@ export async function runFullReleaseSync({
   const dirty = git(['status', '--porcelain']).trim()
   if (dirty) {
     throw new Error(`开发主仓存在未提交改动，请先完成 git commit 后再运行 release:sync：\n${dirty}`)
+  }
+
+  // 2b. Ensure local Android OTA debug APK matches current versionCode/versionName when Android toolchain is available
+  let androidApk = {status: 'skipped'}
+  if (buildAndroidApk) {
+    const hubRoot = path.join(repoRoot, 'hub')
+    const androidDir = path.join(repoRoot, 'android')
+    const gradlew = path.join(androidDir, 'gradlew')
+    const currentApk = resolveAndroidRelease({hubRoot})
+    if (currentApk && currentApk.version_code === consistency.androidVersionCode && currentApk.version_name === consistency.version) {
+      androidApk = {status: 'already_current', version_code: currentApk.version_code, version_name: currentApk.version_name, file_name: currentApk.file_name}
+    } else if (fs.existsSync(gradlew) && resolveJavaHome() && resolveAndroidSdk()) {
+      execFileSync(gradlew, [':app:assembleDebug', '--no-daemon'], {
+        cwd: androidDir,
+        env: buildReleaseEnv(),
+        stdio: ['ignore', 'pipe', 'pipe'],
+        timeout: 300000
+      })
+      const headMsg = git(['log', '-1', '--pretty=%B']).trim()
+      const apkOutDir = path.join(androidDir, 'app', 'build', 'outputs', 'apk', 'debug')
+      if (fs.existsSync(apkOutDir) && headMsg) {
+        fs.writeFileSync(path.join(apkOutDir, 'release-notes.txt'), headMsg.slice(0, 600) + '\n', 'utf8')
+      }
+      const builtApk = resolveAndroidRelease({hubRoot})
+      androidApk = builtApk
+        ? {status: 'rebuilt', version_code: builtApk.version_code, version_name: builtApk.version_name, file_name: builtApk.file_name}
+        : {status: 'build_ran_metadata_missing'}
+    } else {
+      androidApk = {status: 'toolchain_unavailable'}
+    }
   }
 
   // 3. Push dev repository main -> origin/main so dev remote never lags behind
@@ -173,6 +206,7 @@ export async function runFullReleaseSync({
     ok: true,
     version: consistency.version,
     androidVersionCode: consistency.androidVersionCode,
+    androidApk,
     devPush,
     ossSync: {
       targetRoot: ossSync.targetRoot,
@@ -193,11 +227,13 @@ if (isMain) {
   const noPushDev = argv.includes('--no-push-dev')
   const noPushOss = argv.includes('--no-push-oss')
   const noReload = argv.includes('--no-reload')
+  const noApk = argv.includes('--no-apk')
   const tIdx = argv.indexOf('--target')
   const ossTargetRoot = tIdx >= 0 && argv[tIdx + 1] ? path.resolve(argv[tIdx + 1]) : undefined
 
   runFullReleaseSync({
     checkOnly,
+    buildAndroidApk: !noApk,
     pushDev: !noPushDev,
     pushOss: !noPushOss,
     reloadHub: !noReload,

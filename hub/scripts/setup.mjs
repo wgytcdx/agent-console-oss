@@ -1,13 +1,39 @@
 #!/usr/bin/env node
 import fs from 'node:fs'
+import http from 'node:http'
 import path from 'node:path'
 import {randomBytes} from 'node:crypto'
 import {fileURLToPath} from 'node:url'
 import {privateJson, root as defaultHubRoot} from '../src/config.mjs'
+import {Ledger} from '../src/ledger.mjs'
+import {NodeManager} from '../src/nodes.mjs'
 import {inspectOnboardingStatus} from '../src/onboarding.mjs'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const defaultRepoRoot = path.resolve(__dirname, '..', '..')
+
+function readHubVersion() {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(defaultRepoRoot, 'hub', 'package.json'), 'utf8'))
+    return pkg.version ? `v${pkg.version}` : 'v0.13.2'
+  } catch {
+    return 'v0.13.2'
+  }
+}
+
+function probeLocalMagpie(urlStr = 'http://127.0.0.1:3425') {
+  return new Promise(resolve => {
+    let u
+    try { u = new URL('/v1/models', urlStr) } catch { return resolve(false) }
+    const req = http.request({host: u.hostname, port: Number(u.port) || 3425, path: u.pathname, method: 'GET', timeout: 1200}, res => {
+      res.resume()
+      resolve((res.statusCode || 0) >= 200 && (res.statusCode || 0) < 500)
+    })
+    req.on('timeout', () => { req.destroy(); resolve(false) })
+    req.on('error', () => resolve(false))
+    req.end()
+  })
+}
 
 export function initializeHubWorkspace({hubRoot = defaultHubRoot, port = 42861} = {}) {
   const resolvedHubRoot = path.resolve(hubRoot)
@@ -68,7 +94,7 @@ export function initializeHubWorkspace({hubRoot = defaultHubRoot, port = 42861} 
 export function formatOnboardingTextReport(report, {cfgPath = 'hub/config.json', createdConfig = false} = {}) {
   const lines = []
   lines.push('============================================================')
-  lines.push('  Agent Console · 开箱即用环境自检与接入向导 (v0.12.1)')
+  lines.push(`  Agent Console · 开箱即用环境自检与接入向导 (${readHubVersion()})`)
   lines.push('============================================================')
   if (createdConfig) {
     lines.push(`[✓] 已自动初始化私密配置：${cfgPath} (权限 0600，干净台账模式)`)
@@ -102,7 +128,7 @@ export function formatOnboardingTextReport(report, {cfgPath = 'hub/config.json',
   return lines.join('\n')
 }
 
-function main() {
+async function main() {
   const argv = process.argv.slice(2)
   const isInit = argv.includes('--init')
   const asJson = argv.includes('--json')
@@ -124,18 +150,34 @@ function main() {
     try { cfg = privateJson(cfgPath) } catch {}
   }
 
-  const report = inspectOnboardingStatus({cfg, root: hubRoot, repoRootHint: repoRoot})
-  if (asJson) {
-    console.log(JSON.stringify({...report, created_config: createdConfig, config_path: cfgPath}, null, 2))
-  } else {
-    console.log(formatOnboardingTextReport(report, {cfgPath, createdConfig}))
-  }
-  if (!report.ok && !isInit) {
-    process.exitCode = 1
+  let ledger = null
+  let nodes = null
+  try {
+    const dbFile = path.join(hubRoot, 'data', 'hub.db')
+    if (!isInit && fs.existsSync(dbFile)) {
+      ledger = new Ledger(hubRoot, () => {}, {cfg})
+      nodes = new NodeManager(ledger.db, cfg)
+    }
+    const magpieUrl = cfg?.magpie?.url || 'http://127.0.0.1:3425'
+    const liveMagpie = !isInit ? await probeLocalMagpie(magpieUrl) : false
+    const effectiveCfg = liveMagpie
+      ? {...cfg, magpie: {...(cfg?.magpie || {}), liveConnected: true}}
+      : cfg
+    const report = inspectOnboardingStatus({cfg: effectiveCfg, root: hubRoot, ledger, nodes, repoRootHint: repoRoot})
+    if (asJson) {
+      console.log(JSON.stringify({...report, created_config: createdConfig, config_path: cfgPath}, null, 2))
+    } else {
+      console.log(formatOnboardingTextReport(report, {cfgPath, createdConfig}))
+    }
+    if (!report.ok && !isInit) {
+      process.exitCode = 1
+    }
+  } finally {
+    try { ledger?.db?.close?.() } catch {}
   }
 }
 
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
 if (isMain) {
-  main()
+  void main()
 }

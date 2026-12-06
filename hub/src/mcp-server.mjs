@@ -3,7 +3,7 @@ import {buildAgentPrompts} from './onboarding.mjs'
 
 export const MCP_SERVER_INFO = {
   name: 'agent-console',
-  version: '0.13.1'
+  version: '0.13.2'
 }
 
 export const MCP_TOOLS = [
@@ -399,6 +399,19 @@ function makeInvoker(apiOptions = {}) {
   return opts => callConsoleApi({...apiOptions, ...opts})
 }
 
+function resolveTaskIdArg(args = {}) {
+  return encodeURIComponent(String(args.task_id || args.id || '').trim())
+}
+
+function resolvePluginPayload(args = {}) {
+  if (args.payload && typeof args.payload === 'object' && !Array.isArray(args.payload)) return args.payload
+  for (const key of ['agent', 'account', 'asset']) {
+    if (args[key] && typeof args[key] === 'object' && !Array.isArray(args[key])) return args[key]
+  }
+  const {operation, ...rest} = args
+  return Object.keys(rest).length > 0 ? rest : {}
+}
+
 export async function executeMcpTool(name, args = {}, apiOptions = {}) {
   const invoke = makeInvoker(apiOptions)
 
@@ -408,7 +421,7 @@ export async function executeMcpTool(name, args = {}, apiOptions = {}) {
     }
     case 'plugin_manage': {
       const op = args.operation
-      const p = args.payload || {}
+      const p = resolvePluginPayload(args)
       if (op === 'list') return (await invoke({method: 'GET', path: '/api/plugins'})).data
       if (op === 'upsert_agent') return (await invoke({method: 'POST', path: '/api/plugins/agents', body: p})).data
       if (op === 'remove_agent') return (await invoke({method: 'POST', path: '/api/plugins/agents/delete', body: p})).data
@@ -425,7 +438,7 @@ export async function executeMcpTool(name, args = {}, apiOptions = {}) {
       throw new Error(`未知 plugin_manage operation: ${op}`)
     }
     case 'collab_configure': {
-      const id = encodeURIComponent(String(args.task_id || '').trim())
+      const id = resolveTaskIdArg(args)
       if (!id) throw new Error('task_id 不能为空')
       return (await invoke({
         method: 'POST',
@@ -439,7 +452,7 @@ export async function executeMcpTool(name, args = {}, apiOptions = {}) {
       })).data
     }
     case 'collab_launch': {
-      const id = encodeURIComponent(String(args.task_id || '').trim())
+      const id = resolveTaskIdArg(args)
       if (!id || !args.stage) throw new Error('task_id 与 stage 不能为空')
       return (await invoke({
         method: 'POST',
@@ -451,14 +464,14 @@ export async function executeMcpTool(name, args = {}, apiOptions = {}) {
       })).data
     }
     case 'collab_get_packet': {
-      const id = encodeURIComponent(String(args.task_id || '').trim())
+      const id = resolveTaskIdArg(args)
       if (!id) throw new Error('task_id 不能为空')
       return (await invoke({method: 'GET', path: `/tasks/${id}/collaboration/packet`})).data
     }
     case 'collab_submit_job': {
-      const id = encodeURIComponent(String(args.task_id || '').trim())
+      const id = resolveTaskIdArg(args)
       if (!id) throw new Error('task_id 不能为空')
-      const {task_id, ...rest} = args
+      const {task_id, id: _idAlias, ...rest} = args
       return (await invoke({
         method: 'POST',
         path: `/tasks/${id}/collaboration/submit`,
@@ -466,7 +479,7 @@ export async function executeMcpTool(name, args = {}, apiOptions = {}) {
       })).data
     }
     case 'collab_resolve': {
-      const id = encodeURIComponent(String(args.task_id || '').trim())
+      const id = resolveTaskIdArg(args)
       if (!id) throw new Error('task_id 不能为空')
       if (args.apply_arbiter) {
         return (await invoke({
@@ -482,12 +495,12 @@ export async function executeMcpTool(name, args = {}, apiOptions = {}) {
           action: 'resolve',
           note: args.note || 'MCP 核查确认放行',
           checks: args.checks || '已通过 MCP 复核审查结论与交付变更',
-          approve_now: Boolean(args.approve_now)
+          approve_now: Boolean(args.approve_now ?? args.approve)
         }
       })).data
     }
     case 'task_split': {
-      const id = encodeURIComponent(String(args.task_id || '').trim())
+      const id = resolveTaskIdArg(args)
       if (!id || !Array.isArray(args.children)) throw new Error('task_id 与 children 数组不能为空')
       return (await invoke({
         method: 'POST',
@@ -496,7 +509,7 @@ export async function executeMcpTool(name, args = {}, apiOptions = {}) {
       })).data
     }
     case 'task_claim': {
-      const rawId = String(args.task_id || '').trim()
+      const rawId = String(args.task_id || args.id || '').trim()
       if (rawId) {
         return (await invoke({
           method: 'POST',
@@ -511,16 +524,17 @@ export async function executeMcpTool(name, args = {}, apiOptions = {}) {
       })).data
     }
     case 'task_report_progress': {
-      const id = encodeURIComponent(String(args.task_id || '').trim())
+      const id = resolveTaskIdArg(args)
       if (!id) throw new Error('task_id 不能为空')
+      const summary = args.summary ?? args.message ?? args.detail ?? args.progress
       return (await invoke({
         method: 'POST',
         path: `/tasks/${id}/agent-progress`,
-        body: {summary: args.summary, actor: args.actor}
+        body: {summary, actor: args.actor}
       })).data
     }
     case 'task_ask_question': {
-      const id = encodeURIComponent(String(args.task_id || '').trim())
+      const id = resolveTaskIdArg(args)
       if (!id) throw new Error('task_id 不能为空')
       return (await invoke({
         method: 'POST',
@@ -529,13 +543,16 @@ export async function executeMcpTool(name, args = {}, apiOptions = {}) {
       })).data
     }
     case 'task_submit_result': {
-      const id = encodeURIComponent(String(args.task_id || '').trim())
+      const id = resolveTaskIdArg(args)
       if (!id) throw new Error('task_id 不能为空')
-      const {task_id, ...rest} = args
+      const {task_id, id: _idAlias, reply_markdown, ...rest} = args
       return (await invoke({
         method: 'POST',
         path: `/tasks/${id}/agent-submit`,
-        body: rest
+        body: {
+          ...rest,
+          ...(rest.reply === undefined && reply_markdown !== undefined ? {reply: reply_markdown} : {})
+        }
       })).data
     }
     case 'console_request': {
@@ -580,7 +597,7 @@ export async function executeMcpTool(name, args = {}, apiOptions = {}) {
       return list
     }
     case 'console_get_task': {
-      const id = encodeURIComponent(String(args.task_id || '').trim())
+      const id = resolveTaskIdArg(args)
       if (!id) throw new Error('task_id 不能为空')
       const out = {
         task: (await invoke({method: 'GET', path: `/tasks/${id}`})).data
@@ -603,14 +620,23 @@ export async function executeMcpTool(name, args = {}, apiOptions = {}) {
       return (await invoke({method: 'POST', path: '/tasks', body})).data
     }
     case 'console_task_action': {
-      const id = encodeURIComponent(String(args.task_id || '').trim())
+      const id = resolveTaskIdArg(args)
       const act = String(args.action || '').trim()
       if (!id || !act) throw new Error('task_id 与 action 不能为空')
       const timeoutMs = (act === 'land' || act === 'release') ? 180000 : 30000
+      const rawPayload = (args.payload && typeof args.payload === 'object' && !Array.isArray(args.payload)) ? {...args.payload} : {}
+      if (act === 'answer-question') {
+        if (!rawPayload.decision && typeof rawPayload.approved === 'boolean') {
+          rawPayload.decision = rawPayload.approved ? 'approve' : 'deny'
+        }
+        if (rawPayload.note === undefined && typeof rawPayload.answer === 'string') {
+          rawPayload.note = rawPayload.answer
+        }
+      }
       return (await invoke({
         method: 'POST',
         path: `/tasks/${id}/${act}`,
-        body: args.payload || {},
+        body: rawPayload,
         timeoutMs
       })).data
     }

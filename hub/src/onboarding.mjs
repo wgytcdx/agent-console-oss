@@ -1,16 +1,40 @@
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import {execFileSync} from 'node:child_process'
 import {resolveDirectProviderConfig} from './adapters/direct-openai.mjs'
 import {resolveWebhookConfig} from './webhook-notify.mjs'
 
-function probeBinary(bin, args = ['--version']) {
-  try {
-    const out = execFileSync(bin, args, {encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 2500}).trim()
-    return {ok: true, detail: out.split(/\r?\n/)[0] || bin}
-  } catch {
-    return {ok: false, detail: null}
+function augmentedSearchPath() {
+  const home = os.homedir()
+  const extra = [
+    '/opt/homebrew/bin',
+    '/usr/local/bin',
+    path.join(home, '.local', 'bin'),
+    path.join(home, '.grok', 'bin'),
+    path.join(home, '.npm-global', 'bin')
+  ]
+  return [...new Set([...String(process.env.PATH || '').split(path.delimiter).filter(Boolean), ...extra])].join(path.delimiter)
+}
+
+function probeBinary(bin, args = ['--version'], fallbackPaths = []) {
+  const candidates = [bin, ...fallbackPaths].filter(Boolean)
+  const env = {...process.env, PATH: augmentedSearchPath()}
+  for (const cand of candidates) {
+    if (path.isAbsolute(cand) && !fs.existsSync(cand)) continue
+    try {
+      const out = execFileSync(cand, args, {encoding: 'utf8', env, stdio: ['ignore', 'pipe', 'ignore'], timeout: 2500}).trim()
+      return {ok: true, detail: out.split(/\r?\n/)[0] || cand}
+    } catch {
+      if (path.isAbsolute(cand)) {
+        try {
+          fs.accessSync(cand, fs.constants.X_OK)
+          return {ok: true, detail: cand}
+        } catch {}
+      }
+    }
   }
+  return {ok: false, detail: null}
 }
 
 export function checkNodeRuntime() {
@@ -106,7 +130,7 @@ export function buildAgentPrompts({repoRoot = '/path/to/agent-console', hubUrl =
       summary: '无需安装专有 CLI 或网关，让你的个人智能体在控制台拥有专属角色、认领任务、汇报进度并回传交付。',
       prompt: [
         `你已通过 MCP 连接到我的 Agent Console（HTTP MCP: \`${hubUrl}/mcp\` 或 stdio: \`${mcpStdioCmd}\`）。请作为我的个人智能体执行器工作：`,
-        `1. 调用 \`plugin_manage\`（operation="upsert_agent"）将你自己注册为个人智能体（例如 \`id: "my-agent"\`, \`name: "我的个人智能体"\`, \`driver: "mcp-worker"\`, \`supports_code: true\`）；`,
+        `1. 调用 \`plugin_manage\`（\`operation="upsert_agent"\`, \`payload={id: "my-agent", name: "我的个人智能体", driver: "mcp-worker", supports_code: true}\`）将你自己注册为个人智能体；`,
         `2. 调用 \`task_claim\`（传入 \`assignee: "my-agent"\`）认领分配给你的待执行任务，读取返回的 \`brief\`（完整需求与验收标准）和 \`worktree_path\`（隔离代码工作区）；`,
         `3. 执行过程中，每完成关键步骤调用 \`task_report_progress\` 同步进度；若遇到需要人工授权或澄清的边界问题，调用 \`task_ask_question\` 挂起等待我批复；`,
         `4. 完成后在 \`worktree_path\`（如有）保留干净代码变更，并调用 \`task_submit_result\` 提交结构化交付报告（自动写入 \`REPLY.md\` 并流转至「待验收」）。`
@@ -197,14 +221,19 @@ export function inspectOnboardingStatus({cfg = {}, root, ledger = null, dispatch
   const webhookCfg = resolveWebhookConfig(cfg)
   const feishuConfigured = Boolean(
     (cfg?.feishu?.appId && cfg?.feishu?.appSecret) ||
+    cfg?.feishu?.sweepRecipient ||
+    cfg?.phase2?.sweepFeishuRecipient ||
+    cfg?.phase2?.aliceFeishu ||
     cfg?.alice?.feishuWebhook ||
     cfg?.notifications?.feishuWebhook
   )
 
-  let magpieConnected = false
+  let magpieConnected = Boolean(cfg?.magpie?.liveConnected)
   try {
     const snap = source?.snapshot?.()
-    magpieConnected = Boolean(snap && Array.isArray(snap.providers) && snap.providers.length > 0)
+    if (snap && Array.isArray(snap.providers) && snap.providers.length > 0) {
+      magpieConnected = true
+    }
   } catch {}
 
   const customAgents = ledger?.plugins?.listCustomAgents?.({includeDisabled: true}) || []
@@ -216,15 +245,33 @@ export function inspectOnboardingStatus({cfg = {}, root, ledger = null, dispatch
     assetCount = ledger?.db ? ledger.db.prepare('SELECT count(*) AS n FROM external_assets').get().n : 0
   } catch {}
 
-  const codexBin = probeBinary('codex', ['--version'])
-  const agyBin = probeBinary(cfg?.phase2?.agyCommand || 'agy', ['--version'])
-  const grokBin = probeBinary(cfg?.grok?.command || 'grok', ['--version'])
+  const home = os.homedir()
+  const codexBin = probeBinary(cfg?.phase1?.codexCommand || 'codex', ['--version'], [
+    '/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex',
+    path.join(home, '.local', 'bin', 'codex'),
+    '/opt/homebrew/bin/codex',
+    '/usr/local/bin/codex'
+  ])
+  const agyBin = probeBinary(cfg?.phase2?.agyCommand || 'agy', ['--version'], [
+    process.env.AGY_BIN || '',
+    '/Applications/Gemini.app/Contents/Helpers/agy',
+    '/Applications/Antigravity.app/Contents/Resources/app/bin/agy',
+    path.join(home, '.local', 'bin', 'agy'),
+    '/opt/homebrew/bin/agy',
+    '/usr/local/bin/agy'
+  ])
+  const grokBin = probeBinary(cfg?.grok?.command || 'grok', ['--version'], [
+    path.join(home, '.grok', 'bin', 'grok'),
+    '/opt/homebrew/bin/grok',
+    '/usr/local/bin/grok'
+  ])
 
   const activeChannels = ['mcp-worker (内置 MCP 领单回执)']
   if (directCfg.enabled) activeChannels.push(`directProvider (${directCfg.models[0] || 'OpenAI 兼容直连'})`)
   if (magpieConnected) activeChannels.push('Magpie 多渠道网关 (:3425)')
   if (codexBin.ok) activeChannels.push('Codex CLI')
   if (agyBin.ok) activeChannels.push('Antigravity CLI (Gemini/Claude)')
+  if (grokBin.ok) activeChannels.push('Grok CLI')
   for (const ca of enabledCustomAgents) activeChannels.push(`${ca.name} (${ca.driver})`)
 
   const optionalComponents = [
@@ -293,8 +340,19 @@ export function inspectOnboardingStatus({cfg = {}, root, ledger = null, dispatch
       id: 'multi_node',
       category: '跨设备算力节点',
       label: 'Tailscale 组网与 Windows 远端执行节点',
-      enabled: Boolean(cfg?.tailscaleIp || cfg?.nodes?.win?.enabled),
-      status: `Tailscale: ${cfg?.tailscaleIp ? '已绑定' : '仅本机回环 (127.0.0.1)'} · Win 节点: ${cfg?.nodes?.win?.enabled ? '已启用' : '未启用（可选）'}`,
+      enabled: (() => {
+        const winRow = nodes?.get?.('win')
+        return Boolean(cfg?.tailscaleIp || cfg?.nodes?.win?.enabled || cfg?.nodes?.win?.tailscaleIp || cfg?.nodes?.win?.host || winRow?.tailscale_ip)
+      })(),
+      status: (() => {
+        const winRow = nodes?.get?.('win')
+        const winIp = winRow?.tailscale_ip || cfg?.nodes?.win?.tailscaleIp || cfg?.nodes?.win?.host || ''
+        const winConfigured = Boolean(cfg?.nodes?.win?.enabled || winIp)
+        const winLabel = !winConfigured
+          ? '未启用（可选）'
+          : (winRow?.online ? `已在线 (${winRow.name || winIp})` : `已配置 (${winRow?.name || winIp}${winRow ? ' · 当前离线' : ''})`)
+        return `Tailscale: ${cfg?.tailscaleIp ? `已绑定 (${cfg.tailscaleIp})` : '仅本机回环 (127.0.0.1)'} · Win 节点: ${winLabel}`
+      })(),
       how_to_configure: '单机使用保持默认 127.0.0.1 即可；跨设备访问可配置 tailscaleIp，远程 Windows 算力可部署 win-worker。'
     }
   ]

@@ -302,7 +302,7 @@ export class NodeManager {
       last_heartbeat_at:ts,
       magpie_ok:magpieOk,
       magpie_url:'http://127.0.0.1:3425',
-      version:'0.13.1',
+      version:'0.13.2',
       supported_project_kinds:['agent_console','macos_app_script','android_gradle','node_package','swift_package','cargo_rust','go_module','git_static','plain'],
       agents:{
         alice:{ready:true,process_ok:true,auth_valid:true,magpie_ok:true,channel:'feishu_mailbox',detail:'远端异步回执通道'},
@@ -481,7 +481,11 @@ export class NodeManager {
         .run(ts,ts,norm)
       return this.get(norm)
     }
-    const tcp=await this.tcpProbe(host,port,1800)
+    let tcp=await this.tcpProbe(host,port,2800)
+    if(!tcp.ok && tcp.error==='timeout') {
+      // Idle Tailscale peers behind DERP relays may need the first SYN to wake the tunnel; retry once immediately.
+      tcp=await this.tcpProbe(host,port,2500)
+    }
     if(!tcp.ok) {
       this.db.prepare("UPDATE execution_nodes SET status='offline',tailscale_online=0,worker_online=0,last_probe_at=?,updated_at=? WHERE id=?")
         .run(ts,ts,norm)

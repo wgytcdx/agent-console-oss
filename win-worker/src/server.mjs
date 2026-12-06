@@ -7,6 +7,8 @@ import {collectWorkerHealth} from './health.mjs'
 import {checkDeliverableGate,collectRepoArtifacts,prepareTaskWorkspace,readDeliverablePayloads,scanDirRel,workspacePaths} from './workspace.mjs'
 import {installRemoteRepository} from './repository-sync.mjs'
 import {parseTokensHint,runWinAgentTask} from './executors.mjs'
+import {buildWinGitArgs,buildWinGitPushEnv} from './git-credentials.mjs'
+import {execFileWinSafe} from './proc.mjs'
 import {getActiveWinReleases,runWinReleasePipeline} from './release.mjs'
 
 async function readJsonBody(req,maxBytes=4*1024*1024) {
@@ -469,6 +471,29 @@ export class WinWorkerServer {
         ...(this.releaseExecRunner ? {execRunner:this.releaseExecRunner} : {})
       })
       return {status:200,body:resRel}
+    }
+    if(url.pathname==='/worker/self-update' && req.method==='POST') {
+      const data=await readJsonBody(req,64*1024)
+      if(this.activeJobs.size>0 || getActiveWinReleases().length>0) {
+        return {status:409,body:{ok:false,error:'Win Worker 当前存在在途任务或活跃发布，暂不执行热更新',code:'worker_busy'}}
+      }
+      const repoRoot=path.resolve(this.cfg.workerRoot,'..')
+      if(!fs.existsSync(path.join(repoRoot,'.git'))) {
+        return {status:400,body:{ok:false,error:`Win Worker 父目录不是 Git 仓库: ${repoRoot}`,code:'not_git_repo'}}
+      }
+      const gitEnv=buildWinGitPushEnv(process.env,{store:this.cfg.gitCredentials?.store || 'wincredman'})
+      const runGit=args=>execFileWinSafe(this.cfg.gitBinary,buildWinGitArgs(repoRoot,args),{cwd:repoRoot,env:gitEnv,timeout:45000})
+      const oldHead=String((await runGit(['rev-parse','--short','HEAD'])).stdout || '').trim()
+      await runGit(['pull','--ff-only','origin','main'])
+      const newHead=String((await runGit(['rev-parse','--short','HEAD'])).stdout || '').trim()
+      const restarting=Boolean((oldHead && newHead && oldHead!==newHead) || data.force_restart===true)
+      if(restarting && data.exit_process!==false) {
+        const timer=setTimeout(()=>{
+          void this.stop().finally(()=>process.exit(0))
+        },250)
+        timer.unref?.()
+      }
+      return {status:200,body:{ok:true,old_head:oldHead,new_head:newHead,updated:oldHead!==newHead,restarting}}
     }
     return {status:404,body:{error:'Win 执行端接口不存在',code:'not_found'}}
   }
