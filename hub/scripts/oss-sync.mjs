@@ -150,6 +150,38 @@ export function syncOssRepository({
   }
   installOssReadonlyHook(targetRoot)
 
+  // If pushing to remote origin/main, fetch & integrate any remote-only baseline commits forward-only so push stays fast-forward
+  if (pushRemote && commit) {
+    let hasOrigin = false
+    try { hasOrigin = Boolean(gitDst(['remote', 'get-url', 'origin']).trim()) } catch {}
+    if (hasOrigin) {
+      try {
+        gitDst(['fetch', 'origin', 'main'])
+        let remoteIsAncestor = false
+        try {
+          gitDst(['merge-base', '--is-ancestor', 'origin/main', 'HEAD'])
+          remoteIsAncestor = true
+        } catch {}
+        if (!remoteIsAncestor) {
+          let localIsAncestor = false
+          try {
+            gitDst(['merge-base', '--is-ancestor', 'HEAD', 'origin/main'])
+            localIsAncestor = true
+          } catch {}
+          if (localIsAncestor) {
+            gitDst(['merge', '--ff-only', 'origin/main'], {AGENT_CONSOLE_OSS_SYNC: '1'})
+          } else {
+            gitDst([
+              '-c', 'user.name=wgytcdx',
+              '-c', 'user.email=wgytcdx@users.noreply.github.com',
+              'merge', '-s', 'ours', '--no-edit', 'origin/main'
+            ], {AGENT_CONSOLE_OSS_SYNC: '1'})
+          }
+        }
+      } catch {}
+    }
+  }
+
   // Clean stale files in target that were removed or added to .ossignore
   const desiredSet = new Set(trackedFiles)
   const walkClean = cur => {
