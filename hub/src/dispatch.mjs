@@ -4046,12 +4046,27 @@ export class Dispatcher {
             answered_at:ts
           }
         : null
+      const reqRepoRaw=typeof data?.repository==='string' && data.repository.trim()
+        ? data.repository.trim()
+        : (typeof prevQ?.requested_repository==='string' && prevQ.requested_repository.trim() ? prevQ.requested_repository.trim() : '')
+      const isRepoGate=prevQ?.kind==='repository_access' || Boolean(data?.repository)
+      const wantsNetworkInGate=!isRepoGate || (Array.isArray(prevQ?.requested_scope) && prevQ.requested_scope.includes('outbound_network'))
+      let boundRepoPath=null
+      if(decision==='approve' && reqRepoRaw) {
+        if(appliedWhileRunning) fail('任务正在执行中，无法在运行期动态改绑仓库；请等待当前轮结束后再批准绑定仓库',409,'task_running_cancel_first')
+        boundRepoPath=(cur.execution_node || 'mac')==='mac' ? repository(reqRepoRaw) : reqRepoRaw
+        l.setRepository(id,boundRepoPath,actor)
+      }
+      const prevNetApproved=cur.spec?.gate_approval?.approved===true && cur.spec?.gate_approval?.allow_network!==false
       const gateApproval=decision==='approve'
         ? {
             approved:true,
-            allow_network:true,
-            allow_web_search:true,
-            scope:Array.isArray(prevQ?.requested_scope) && prevQ.requested_scope.length ? prevQ.requested_scope : ['outbound_network','web_search'],
+            allow_network:wantsNetworkInGate ? true : prevNetApproved,
+            allow_web_search:wantsNetworkInGate ? true : prevNetApproved,
+            ...(boundRepoPath ? {allow_repository:boundRepoPath} : {}),
+            scope:Array.isArray(prevQ?.requested_scope) && prevQ.requested_scope.length
+              ? prevQ.requested_scope
+              : (isRepoGate ? ['repository_worktree'] : ['outbound_network','web_search']),
             note:cleanNote,
             decided_by:actor,
             decided_at:ts,

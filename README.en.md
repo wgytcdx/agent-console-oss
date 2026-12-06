@@ -1,6 +1,6 @@
 # Agent Console
 
-[![Version](https://img.shields.io/badge/version-v0.13.4-10b981)](./android/app/build.gradle.kts)
+[![Version](https://img.shields.io/badge/version-v0.13.5-10b981)](./android/app/build.gradle.kts)
 [![License](https://img.shields.io/badge/license-MIT-blue)](./LICENSE)
 [![Runtime](https://img.shields.io/badge/Hub-Node.js%2022%20%2B%20SQLite%20WAL-2563eb)](./hub)
 [![Android](https://img.shields.io/badge/Android-Jetpack%20Compose%20(minSdk%2026)-3ddc84)](./android)
@@ -213,6 +213,9 @@ agent-console/
 
 > Only the 5 most recent releases are listed below; see `git log` for full history.
 
+- **v0.13.5 — Post-Creation Repository Binding, `repository_access` Gate & Toolchain Sandbox Grants (Web & Android Build 59)** *(2026-12-06)*
+  - Added `POST /tasks/:id/repository` plus Web/Android task-detail repository pickers to bind or switch Git repositories on existing tasks without recreating them; extended `ask_question` with `repository_access` so unbound coding tasks can request isolated Worktree mounting and auto-resume upon approval without opening outbound network.
+  - Granted isolated `agy` and Seatbelt sandboxes read-only access to linked `node_modules`, local JDK 21, and Android SDK toolchains (plus task workspace & `~/.gradle` dirs) so Hub and Android Gradle tests run cleanly inside isolated Worktrees.
 - **v0.13.4 — Android Task Creation Detail Navigation Fix (Android Build 58)** *(2026-12-06)*
   - Fixed Android `JSONObject.optString("parent_id")` returning literal `"null"` on `null` JSON fields, which caused newly created root tasks to navigate to `detail:null` and hang on the loading state; hardened nullable JSON string helpers across Android.
   - Added 0ms detail cache & task-list hydration from `POST /tasks` responses, decoupled active detail fetching from the `/health` waterfall, and added pull-to-refresh plus error retry fallback on the detail view.
@@ -225,5 +228,3 @@ agent-console/
 - **v0.13.1 — UI Label & Documentation Refinement (Web & Android Build 55)** *(2026-12-06)*
   - Removed residual decorative emojis from `dashboard.js` source in favor of `:icon:` SVG tokens; shortened verbose navigation and section headings.
   - Fixed narrow mobile top-bar title squeezing and `2x2` quota window percentage/timestamp wrapping; tightened bilingual documentation and trimmed the changelog.
-- **v0.13.0 — Quiet Visual Redesign (Web & Android Build 54)** *(2026-12-05)*
-  - Desaturated status colors across Web and Android: routine states use subtle dots + muted labels, healthy quota bars stay neutral gray (`<30%` amber, `<10%` red), and nested colored borders were replaced with clean dividers and linear SVG icons.

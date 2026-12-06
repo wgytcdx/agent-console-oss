@@ -726,6 +726,7 @@ private fun Console(
                                 select = ::openDetail,
                                 preview = { name -> hub.obj("/tasks/$id/artifact?name=" + Uri.encode(name)) },
                                 hub = hub,
+                                projects = projects,
                                 archives = archives,
                                 onRefreshDetail = { detailRefresh.trySend(Unit); taskRefresh.trySend(Unit) },
                                 onDeriveTask = { srcTask, artifact, includeConclusion ->
@@ -751,6 +752,9 @@ private fun Console(
                                     val message = when (action) {
                                         "assign" -> "已切换执行者为 ${agentLabel(effTask.optString("assignee"))}"
                                         "node" -> "已切换执行节点为 ${executionNodeLabel(effTask.nullableString("execution_node"))}"
+                                        "repository" -> effTask.nullableString("repository")
+                                            ?.let { "已绑定仓库：${it.substringAfterLast('/')}" }
+                                            ?: "已清除仓库绑定"
                                         "dispatch", "assign_and_dispatch" -> when {
                                             effTask.nullableString("waiting_on") == "待节点就绪" -> "Win 节点尚未就绪，任务已留 Hub 排队防丢单"
                                             effTask.optString("assignee") == "alice" -> "已投递至远端协同通道，等待回执"
@@ -762,6 +766,7 @@ private fun Console(
                                         "cancel" -> "已终止任务"
                                         "requeue" -> "已清除死信标记，可重新派发"
                                         "answer-question" -> when {
+                                            effTask.optJSONObject("spec")?.optJSONObject("gate_approval")?.nullableString("allow_repository") != null -> "已授权绑定仓库，任务已自动继续执行"
                                             effTask.optJSONObject("spec")?.optJSONObject("gate_approval")?.optBoolean("approved") == true -> "已批准放开门禁，任务已自动继续执行"
                                             effTask.optString("status") == "已打回" -> "已拒绝门禁申请并打回任务"
                                             else -> "已记录不通过门禁，保持离线沙箱继续执行"

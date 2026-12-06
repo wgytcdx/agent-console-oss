@@ -427,6 +427,7 @@ fun TaskList(
 fun Detail(t: JSONObject, all: List<JSONObject>, events: List<JSONObject>, output: JSONObject,
            enabled: Boolean, hasGrok: Boolean, collaboration: JSONObject?, select: (String) -> Unit,
            preview: suspend (String) -> JSONObject, hub: Hub? = null,
+           projects: List<JSONObject> = emptyList(),
            archives: List<JSONObject> = emptyList(), onRefreshDetail: () -> Unit = {},
            onDeriveTask: (sourceTask: JSONObject, artifact: String?, includeConclusion: Boolean) -> Unit = { _, _, _ -> },
            act: (String, JSONObject) -> Unit) {
@@ -807,23 +808,26 @@ fun Detail(t: JSONObject, all: List<JSONObject>, events: List<JSONObject>, outpu
     val pendingQuestion = t.optJSONObject("spec")?.optJSONObject("pending_question")
         ?.takeIf { it.optString("status") == "pending" }
     if (pendingQuestion != null && status == "已分派") {
+        val isRepoGate = pendingQuestion.optString("kind") == "repository_access"
+        val reqRepo = pendingQuestion.nullableString("requested_repository")
         Panel(accent = p.act) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                StatusTag("沙箱门禁确认", Tone.ACT)
+                StatusTag(if (isRepoGate) "仓库挂载确认" else "沙箱门禁确认", Tone.ACT)
                 AgentAvatar(pendingQuestion.optString("asked_by", assigned), size = 20.dp)
                 Spacer(Modifier.weight(1f))
                 pendingQuestion.nullableString("asked_at")?.let { Num(shortTime(it)) }
             }
-            Heading(pendingQuestion.optString("question", "执行者申请放开沙箱外网与检索门禁，是否通过？"))
+            Heading(pendingQuestion.optString("question", if (isRepoGate) "执行者申请绑定目标仓库并挂载隔离 Worktree，是否通过？" else "执行者申请放开沙箱外网与检索门禁，是否通过？"))
             Text(
-                "申请原因：${pendingQuestion.optString("reason", "当前任务涉及外部网络信息检索，默认离线沙箱无法访问外网")}",
+                "申请原因：${pendingQuestion.optString("reason", if (isRepoGate) "当前任务需要修改本地仓库源码，需挂载隔离 Git Worktree" else "当前任务涉及外部网络信息检索，默认离线沙箱无法访问外网")}",
                 color = p.text,
                 fontSize = 13.sp,
                 lineHeight = 19.sp
             )
+            if (reqRepo != null) Mono("目标仓库：$reqRepo", color = p.text, lines = 2)
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                StatusTag("申请外网与检索权限", Tone.INFO)
-                StatusTag("文件写入仍锁定工作区", Tone.OK)
+                StatusTag(if (isRepoGate) "申请挂载隔离 Worktree" else "申请外网与检索权限", Tone.INFO)
+                StatusTag(if (isRepoGate) "主仓保持受保护" else "文件写入仍锁定工作区", Tone.OK)
             }
             Field(gateNote, { gateNote = it }, "补充批注或限定说明（可选）")
             AppButton(
@@ -898,6 +902,48 @@ fun Detail(t: JSONObject, all: List<JSONObject>, events: List<JSONObject>, outpu
                 FilterPill("Win (win-worker)", currentNode == "win", {
                     if (enabled && currentNode != "win") run("node", json("execution_node" to "win"))
                 }, enabled = enabled && winAgentAllowed)
+            }
+            if (!isImageTask && assignee !in listOf("grok", "cloudbase-image")) {
+                var repoMenuOpen by remember { mutableStateOf(false) }
+                val curRepo = t.nullableString("repository").orEmpty()
+                val repoChoices = remember(projects, currentNode) {
+                    projects.filter { proj ->
+                        val pth = proj.nullableString("path")
+                        !pth.isNullOrBlank() && !(currentNode == "win" && proj.has("win_supported") && !proj.optBoolean("win_supported", true))
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("仓库", color = p.muted, fontSize = 13.sp, modifier = Modifier.width(52.dp))
+                    Box {
+                        FilterPill(
+                            if (curRepo.isBlank()) "未绑仓（点选绑定） ▾" else "${curRepo.substringAfterLast('/')} ▾",
+                            curRepo.isNotBlank(),
+                            { if (enabled) repoMenuOpen = true },
+                            enabled = enabled,
+                            icon = UiIcons.Folder
+                        )
+                        DropdownMenu(repoMenuOpen, { repoMenuOpen = false }, containerColor = p.surface2, shape = tk.shapeSm) {
+                            DropdownMenuItem(
+                                text = { Text("不绑定仓库（仅任务工作区）", color = p.muted) },
+                                onClick = {
+                                    repoMenuOpen = false
+                                    if (curRepo.isNotBlank()) run("repository", json("repository" to ""))
+                                }
+                            )
+                            for (proj in repoChoices) {
+                                val pth = proj.optString("path")
+                                val nm = proj.optString("name").ifBlank { pth.substringAfterLast('/') }
+                                DropdownMenuItem(
+                                    text = { Text(nm, color = p.text, fontWeight = if (pth == curRepo) FontWeight.SemiBold else FontWeight.Normal) },
+                                    onClick = {
+                                        repoMenuOpen = false
+                                        if (pth != curRepo) run("repository", json("repository" to pth))
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

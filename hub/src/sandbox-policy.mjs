@@ -16,6 +16,42 @@ function discoverNvmNodePrefixes() {
   }
 }
 
+export function discoverLocalJdkHomes() {
+  const found=[]
+  if(process.env.JAVA_HOME) {
+    const envHome=realIfExists(process.env.JAVA_HOME)
+    if(envHome && fs.existsSync(path.join(envHome,'bin','java'))) found.push(envHome)
+  }
+  const toolsDir=path.join(os.homedir(),'tools')
+  try {
+    if(fs.existsSync(toolsDir)) {
+      const jdks=fs.readdirSync(toolsDir)
+        .filter(n=>/^jdk-/i.test(n))
+        .sort((a,b)=>b.localeCompare(a,undefined,{numeric:true}))
+      for(const j of jdks.slice(0,3)) {
+        for(const cand of [path.join(toolsDir,j,'Contents','Home'),path.join(toolsDir,j)]) {
+          const resolved=realIfExists(cand)
+          if(resolved && fs.existsSync(path.join(resolved,'bin','java'))) {
+            found.push(resolved)
+            break
+          }
+        }
+      }
+    }
+  } catch {}
+  return [...new Set(found)]
+}
+
+export function discoverLocalAndroidSdks(repoPath=null) {
+  const candidates=[
+    process.env.ANDROID_HOME,
+    process.env.ANDROID_SDK_ROOT,
+    path.join(os.homedir(),'Library','Android','sdk'),
+    repoPath ? path.join(repoPath,'android','.toolchain','sdk') : null
+  ]
+  return [...new Set(candidates.map(realIfExists).filter(Boolean))]
+}
+
 const BROWSER_APP_CANDIDATES=[
   '/Applications/Google Chrome.app',
   '/Applications/Chromium.app',
@@ -34,12 +70,16 @@ function realIfExists(p) {
   }
 }
 
-export function resolveNodeToolchainPaths() {
+export function resolveNodeToolchainPaths(repoPath=null) {
   const execPrefix=path.resolve(process.execPath,'../..')
   const nvmPrefixes=discoverNvmNodePrefixes()
+  const jdkHomes=discoverLocalJdkHomes()
+  const androidSdks=discoverLocalAndroidSdks(repoPath)
   const candidates=[
     execPrefix,
     ...nvmPrefixes.slice(0,2),
+    ...jdkHomes,
+    ...androidSdks,
     '/opt/homebrew',
     '/usr/local/bin',
     '/usr/local/lib/node_modules',
@@ -53,11 +93,13 @@ export function resolveNodeToolchainPaths() {
 export function resolveNodeBinDirs() {
   const execBin=path.dirname(process.execPath)
   const nvmBins=discoverNvmNodePrefixes().slice(0,2).map(p=>path.join(p,'bin')).filter(p=>fs.existsSync(p))
+  const jdkBins=discoverLocalJdkHomes().slice(0,1).map(p=>path.join(p,'bin')).filter(p=>fs.existsSync(p))
   const cltBin='/Library/Developer/CommandLineTools/usr/bin'
   return [...new Set([
     fs.existsSync(cltBin) ? cltBin : null,
     fs.existsSync(execBin) ? execBin : null,
     ...nvmBins,
+    ...jdkBins,
     '/opt/homebrew/bin',
     '/usr/local/bin',
     '/usr/bin',
@@ -236,7 +278,7 @@ export function resolveSandboxPolicy(task,{cwd=null,workspace=null,repoPath=null
     if(readOnlyPaths.length>=24) break
   }
 
-  const nodeToolchainPaths=resolveNodeToolchainPaths()
+  const nodeToolchainPaths=resolveNodeToolchainPaths(repoPath || task?.repository)
   const repoNodeModulesPaths=resolveRepoNodeModulesPaths(repoPath || task?.repository)
   const browserAppPaths=allowHeadlessBrowser
     ? [...new Set([

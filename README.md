@@ -1,6 +1,6 @@
 # Agent Console
 
-[![Version](https://img.shields.io/badge/version-v0.13.4-10b981)](./android/app/build.gradle.kts)
+[![Version](https://img.shields.io/badge/version-v0.13.5-10b981)](./android/app/build.gradle.kts)
 [![License](https://img.shields.io/badge/license-MIT-blue)](./LICENSE)
 [![Runtime](https://img.shields.io/badge/Hub-Node.js%2022%20%2B%20SQLite%20WAL-2563eb)](./hub)
 [![Android](https://img.shields.io/badge/Android-Jetpack%20Compose%20(minSdk%2026)-3ddc84)](./android)
@@ -219,6 +219,9 @@ agent-console/
 
 > 仅保留最近 5 个版本摘要，更早记录可通过 `git log` 查看。
 
+- **v0.13.5 已建任务仓库补绑、`repository_access` 门禁与沙箱构建权限放行（Web & Android Build 59）**（2026-12-06）
+  - 新增 `POST /tasks/:id/repository` 与 Web/Android 任务详情页「仓库」一键补绑/切换入口，支持未绑仓任务无需重建即可挂载隔离 Git Worktree；`ask_question` 同步新增 `repository_access` 仓库挂载申请，审批通过即自动绑仓续跑且不额外放开外网。
+  - 为 `agy`（Gemini / Claude）与 Seatbelt 隔离沙箱补齐工作区目录、源仓只读 `node_modules` 软链以及本地 JDK 21 / Android SDK / `~/.gradle` 构建工具链权限，保障隔离 Worktree 内可直接跑通 Hub 与 Android 单测构建。
 - **v0.13.4 Android 端新建任务跳转详情卡加载修复（Android Build 58）**（2026-12-06）
   - 修复 Android `JSONObject.optString("parent_id")` 在值为 `null` 时返回字符串 `"null"` 导致新建任务后跳转至 `detail:null` 并一直停留在「正在加载任务详情…」的缺陷；同步加固全端可空 JSON 字符串解析。
   - 新建任务成功后直接将返回快照写入详情缓存与任务列表实现 0ms 首帧渲染，将详情页拉取从 `/health` 轮询瀑布中解耦，并补齐详情页下拉刷新与加载失败重试入口。
@@ -231,6 +234,3 @@ agent-console/
 - **v0.13.1 界面细节与文档收敛（Web & Android Build 55）**（2026-12-06）
   - 清理 `dashboard.js` 源码内残留装饰 emoji，统一改为 `:icon:` 线性 SVG 标识；精简主导航与各板块冗长复合标题。
   - 修复窄屏顶栏标题挤压与草稿后缀占位问题，加固额度卡片 `2×2` 子网格单行布局防止百分比与时间折行；重写中英双语文档并精简历史变更记录。
-- **v0.13.0 安静版视觉改版（Web & Android Build 54）**（2026-12-05）
-  - 调整 Codex 主题强调色与状态饱和度，常规状态改为圆点加次要文字，仅待处理与错误项保留柔和底色；健康额度条改为中性灰，低于 30% 呈橙色预警。
-  - 去除验收、流水线与交付面板嵌套彩色边框，统一使用线性 SVG 图标与等宽数字，同步对齐 Android 端调色板与组件样式。

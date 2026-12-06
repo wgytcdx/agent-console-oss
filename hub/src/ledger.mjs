@@ -429,6 +429,30 @@ export class Ledger {
     }
     return this.task(id)
   }
+  setRepository(id, rawRepository, actor = 'admin') {
+    const t = this.expect(id,'待拆解','已分派','已打回')
+    if(t.run_id) fail('任务存在进行中的运行，暂不可切换仓库',409)
+    const executionNode = t.execution_node || 'mac'
+    const nextRepo = rawRepository == null || String(rawRepository).trim() === '' ? null : field(rawRepository,'repository')
+    if(nextRepo && !isValidRepositoryPath(nextRepo,executionNode)) {
+      fail(executionNode==='win' ? 'Win 节点 repository 需要绝对路径（POSIX/Windows）或远端 Git URL' : 'repository 需要绝对路径')
+    }
+    if(nextRepo && t.assignee==='grok') {
+      fail('Grok 仅接受文本调研任务，请留空 Git 仓库',400,'grok_text_only')
+    }
+    if(nextRepo && executionNode==='win') {
+      const compat=projectNodeCompatibility(nextRepo)
+      if(!compat.win_supported) fail(compat.win_block_reason || '该工程仅支持在 Mac 节点执行',400,'node_project_incompatible')
+    }
+    if(t.repository!==nextRepo) {
+      this.db.prepare('UPDATE tasks SET repository=?,updated_at=?,status_version=status_version+1 WHERE id=?')
+        .run(nextRepo,now(),id)
+      const prevLabel=t.repository || '未绑仓'
+      const nextLabel=nextRepo || '未绑仓'
+      this.event(id,actor,'绑定仓库',`${prevLabel} -> ${nextLabel}`)
+    }
+    return this.task(id)
+  }
   assign(id, assignee, actor = 'admin', {preserveManualModel = false} = {}) {
     const t = this.expect(id,'待拆解','已分派')
     this.validateAgent(assignee)

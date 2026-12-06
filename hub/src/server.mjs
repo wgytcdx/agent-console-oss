@@ -44,6 +44,7 @@ import {listTaskEvaluations,saveImageEvaluation} from './image-eval.mjs'
 import {clearDailyQuarantine,listTodayQuarantined} from './daily-quarantine.mjs'
 import {buildSecretaryBrief,createRsiProposalTask,generateRsiReport,sendSecretaryBrief} from './rsi.mjs'
 import {publicIdentityLabels} from './identity.mjs'
+import {rejectWorktree,repository as verifyGitRepository} from './worktree.mjs'
 import path from 'node:path'
 
 const STREAMED=Symbol('streamed')
@@ -1680,7 +1681,7 @@ async function route(req,res) {
         }
       }
       const actor=requestActor(req)
-      if(['assign','split','fanout'].includes(action) && collaboration.link(id)) fail('协作任务执行者由 Hub 固定',409)
+      if(['assign','split','fanout','repository'].includes(action) && collaboration.link(id)) fail('协作任务执行者由 Hub 固定',409)
       if(action==='fanout') return fanoutTask(id,data,actor)
       if(action==='collaboration') {
         if(data.action==='configure' || (data.action===undefined && typeof data.blind==='boolean')) return collaboration.configure(id,data)
@@ -1713,15 +1714,50 @@ async function route(req,res) {
         return dispatcher.submitAgentResult(id,{...data,actor:data.actor || requestActor(req,'mcp')})
       }
       if(action==='assign') {
+        const curAssignTask=ledger.task(id)
+        const hasRepoField=data.repository!==undefined
+        const cleanAssignRepo=hasRepoField
+          ? (data.repository == null || String(data.repository).trim()==='' ? null : String(data.repository).trim())
+          : undefined
+        const effNode=data.execution_node ?? data.node ?? curAssignTask.execution_node ?? 'mac'
+        const normalizedAssignRepo=(hasRepoField && cleanAssignRepo && effNode==='mac')
+          ? verifyGitRepository(cleanAssignRepo)
+          : cleanAssignRepo
+        if(hasRepoField && curAssignTask.worktree_path && curAssignTask.repository && curAssignTask.repository!==normalizedAssignRepo) {
+          try {rejectWorktree(curAssignTask,path.join(root,'workspaces',id))} catch {}
+        }
         return dispatcher.view(ledger.tx(()=>{
           if(data.execution_node!==undefined || data.node!==undefined) {
             ledger.setExecutionNode(id,data.execution_node ?? data.node,actor)
+          }
+          if(hasRepoField) {
+            if(curAssignTask.worktree_path && curAssignTask.repository && curAssignTask.repository!==normalizedAssignRepo) {
+              ledger.db.prepare('UPDATE tasks SET worktree_path=NULL WHERE id=?').run(id)
+            }
+            ledger.setRepository(id,normalizedAssignRepo,actor)
           }
           const assigned=ledger.assign(id,data.assignee,actor,{preserveManualModel:data.manual_model!==undefined})
           if(data.manual_model!==undefined) {
             return ledger.setTaskModel(id,data.manual_model,actor,data.manual_provider || '')
           }
           return assigned
+        }))
+      }
+      if(action==='repository') {
+        const curTask=ledger.task(id)
+        const rawRepo=data.repository ?? data.repo ?? ''
+        const cleanRepo=rawRepo == null || String(rawRepo).trim()==='' ? null : String(rawRepo).trim()
+        const normalizedRepo=(cleanRepo && (curTask.execution_node || 'mac')==='mac')
+          ? verifyGitRepository(cleanRepo)
+          : cleanRepo
+        if(curTask.worktree_path && curTask.repository && curTask.repository!==normalizedRepo) {
+          try {rejectWorktree(curTask,path.join(root,'workspaces',id))} catch {}
+        }
+        return dispatcher.view(ledger.tx(()=>{
+          if(curTask.worktree_path && curTask.repository && curTask.repository!==normalizedRepo) {
+            ledger.db.prepare('UPDATE tasks SET worktree_path=NULL WHERE id=?').run(id)
+          }
+          return ledger.setRepository(id,normalizedRepo,actor)
         }))
       }
       if(action==='model') {

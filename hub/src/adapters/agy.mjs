@@ -5,6 +5,12 @@ import {createInterface} from 'node:readline'
 import {execFile,spawn} from 'node:child_process'
 import {taskBudget} from '../task-budget.mjs'
 import {findExecutableInPath,systemProxyEnv} from '../config.mjs'
+import {
+  discoverLocalAndroidSdks,
+  discoverLocalJdkHomes,
+  linkWorktreeNodeModulesReadOnly,
+  resolveRepoNodeModulesPaths
+} from '../sandbox-policy.mjs'
 
 function resolveDefaultAgyBinary() {
   const candidates=[
@@ -871,6 +877,30 @@ export async function agyRun({task,cwd,workspace,brief,route,signal,log=()=>{},c
     const parentRepoGit=!readOnly && !isImageTask && task.repository && fs.existsSync(path.join(task.repository,'.git'))
       ? fs.realpathSync(path.join(task.repository,'.git'))
       : null
+    if(!readOnly && !isImageTask && task.repository && realTarget!==realWorkspace) {
+      linkWorktreeNodeModulesReadOnly(realTarget,task.repository)
+    }
+    const repoNmDirs=!readOnly && !isImageTask && task.repository
+      ? resolveRepoNodeModulesPaths(task.repository)
+      : []
+    const hasGradleProject=!readOnly && !isImageTask && (
+      fs.existsSync(path.join(realTarget,'gradlew')) ||
+      fs.existsSync(path.join(realTarget,'android','gradlew'))
+    )
+    const jdkHome=hasGradleProject ? (discoverLocalJdkHomes()[0] || null) : null
+    const androidSdk=hasGradleProject ? (discoverLocalAndroidSdks(task.repository)[0] || null) : null
+    const gradleUserHome=hasGradleProject ? path.join(os.homedir(),'.gradle') : null
+    if(gradleUserHome) {
+      try {fs.mkdirSync(gradleUserHome,{recursive:true})} catch {}
+    }
+    const extraSandboxDirs=[...new Set([
+      ...(!readOnly && realWorkspace!==runCwd ? [realWorkspace] : []),
+      ...(parentRepoGit ? [parentRepoGit] : []),
+      ...repoNmDirs,
+      ...(jdkHome ? [jdkHome] : []),
+      ...(androidSdk ? [androidSdk] : []),
+      ...(gradleUserHome && fs.existsSync(gradleUserHome) ? [gradleUserHome] : [])
+    ])]
     const imageSuffix=isImageTask
       ? `\n\n## 多模态生图交付要求\n- 目标输出目录：\`${path.join(realWorkspace,'outputs')}\`（输入参考图位于 \`${path.join(realWorkspace,'inputs')}\`）。\n- 请按要求生成 ${Math.max(1,Math.min(20,Number(task.spec?.count)||4))} 张图，并将最终图片文件直接保存或拷贝为 \`${path.join(realWorkspace,'outputs')}/gen-01.png\`（或 \`.jpg\`/\`.webp\`）等序号文件。\n- 严禁使用 \`read_file\` 反复回读已生成的大体积图片文件，生成并拷入 \`outputs/\` 后直接输出简短文字清单即可。`
       : ''
@@ -911,20 +941,27 @@ export async function agyRun({task,cwd,workspace,brief,route,signal,log=()=>{},c
            ...(hasRepoDir?['--add-dir',realTarget]:[]),
            '--output-format','stream-json','--print-timeout','0s']
         : [...(usingResume?['--resume',resumeConvId]:[]),'-p',promptText,'--model',route.model,'--mode','accept-edits','--dangerously-skip-permissions','--sandbox',
-           '--disable-slash-commands','--add-dir',runCwd,...(parentRepoGit?['--add-dir',parentRepoGit]:[]),
+           '--disable-slash-commands','--add-dir',runCwd,...extraSandboxDirs.flatMap(d=>['--add-dir',d]),
            '--output-format','stream-json','--print-timeout','0s']
 
       log(usingResume
         ? `🔄 正在断点续跑 agy 会话 #${resumeConvId.slice(0,8)} (${route.model}，第 ${attempt+1} 轮尝试)`
         : `正在调用 agy (${route.model}，${readOnly?'只读方案':'工作区受控执行'}${hasRepoDir?' · 挂载仓库 '+path.basename(realTarget):''})`)
 
+      const pathParts=[
+        node22Dir,
+        ...(jdkHome && fs.existsSync(path.join(jdkHome,'bin')) ? [path.join(jdkHome,'bin')] : []),
+        '/opt/homebrew/bin','/usr/local/bin','/usr/bin','/bin','/usr/sbin','/sbin'
+      ]
       const child=spawn(executable,args,{
         cwd:runCwd,
         env:{
           HOME:os.homedir(),
           TMPDIR:tmpDir,
-          PATH:`${node22Dir}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin`,
+          PATH:pathParts.join(':'),
           LANG:'en_US.UTF-8',
+          ...(jdkHome ? {JAVA_HOME:jdkHome} : {}),
+          ...(androidSdk ? {ANDROID_HOME:androidSdk,ANDROID_SDK_ROOT:androidSdk} : {}),
           ...systemProxyEnv(proxy)
         },
         detached:true,

@@ -11,22 +11,23 @@ export const SANDBOX_GATE_AGENTS=new Set([
 
 export const QUESTION_FILENAMES=['ASK_QUESTION.json','GATE_REQUEST.json']
 
-const ALLOWED_KINDS=new Set(['network_access','sandbox_gate','gate_approval','external_query'])
+const ALLOWED_KINDS=new Set(['network_access','repository_access','sandbox_gate','gate_approval','external_query'])
 
 function cleanText(val,maxLen=500) {
   if(typeof val!=='string') return ''
   return val.replace(/\0/g,'').trim().slice(0,maxLen)
 }
 
-function normalizeScopes(raw) {
+function normalizeScopes(raw,kind='network_access') {
   if(Array.isArray(raw)) {
     const list=raw.map(x=>cleanText(String(x || ''),60)).filter(Boolean).slice(0,6)
     if(list.length) return list
   }
+  if(kind==='repository_access') return ['repository_worktree']
   return ['outbound_network','web_search']
 }
 
-function normalizeOptions(raw) {
+function normalizeOptions(raw,{kind='network_access',requestedRepository=''}={}) {
   if(Array.isArray(raw) && raw.length>=2) {
     const mapped=raw.map((item,idx)=>{
       if(typeof item==='string') {
@@ -41,6 +42,13 @@ function normalizeOptions(raw) {
       return null
     }).filter(Boolean).slice(0,4)
     if(mapped.length>=2) return mapped
+  }
+  if(kind==='repository_access') {
+    const repoLeaf=requestedRepository ? ` (${path.basename(requestedRepository)})` : ''
+    return [
+      {id:'approve',label:`通过：绑定目标仓库${repoLeaf}并挂载隔离 Worktree 继续执行（推荐）`,recommended:true},
+      {id:'deny',label:'不通过：保持无仓库只读模式继续执行',recommended:false}
+    ]
   }
   return [
     {id:'approve',label:'通过：放开外网与检索门禁并继续执行（推荐）',recommended:true},
@@ -63,30 +71,33 @@ export function buildGateQuestionBrief(task) {
   const ga=task.spec?.gate_approval
   if(ga && typeof ga==='object') {
     if(ga.approved===true) {
-      return [
-        '## 管理员门禁裁决（ask_question 已通过）',
-        '',
-        '- **外网与检索门禁**：已批准放开（允许访问外网、DNS/HTTPS 与在线检索工具；文件系统写入仍严格限制在当前任务工作区与仓库内）',
-        `- **管理员批注**：${cleanText(ga.note,400) || '允许访问外网完成本任务所需的信息检索与核验'}`,
-        '- **执行要求**：请直接利用已放行的联网与检索能力完成真实查询并输出交付结果，切勿再次写入 `ASK_QUESTION.json`。'
-      ].join('\n')
+      const lines=['## 管理员门禁裁决（ask_question 已通过）','']
+      if(ga.allow_repository) {
+        lines.push(`- **仓库挂载授权**：已批准绑定仓库 \`${cleanText(String(ga.allow_repository),300)}\` 并挂载当前隔离 Git Worktree`)
+      }
+      if(ga.allow_network!==false) {
+        lines.push('- **外网与检索门禁**：已批准放开（允许访问外网、DNS/HTTPS 与在线检索工具；文件系统写入仍严格限制在当前任务工作区与仓库内）')
+      }
+      lines.push(`- **管理员批注**：${cleanText(ga.note,400) || (ga.allow_repository && ga.allow_network===false ? '已授权挂载隔离 Git Worktree，请直接在当前隔离工作区完成代码实施与校验' : '允许按已批准门禁范围完成本任务')}`)
+      lines.push('- **执行要求**：请直接利用已放行的权限完成实施、测试与最终交付，切勿再次重复写入同类 `ASK_QUESTION.json`。')
+      return lines.join('\n')
     }
     if(ga.approved===false) {
       return [
         '## 管理员门禁裁决（ask_question 未通过）',
         '',
-        '- **外网与检索门禁**：管理员选择不通过（继续保持默认离线安全沙箱）',
-        `- **管理员批注**：${cleanText(ga.note,400) || '请保持离线安全沙箱，仅基于本地已有代码、文档或离线上下文完成交付，并明确标注离线边界'}`,
-        '- **执行要求**：严禁再次写入 `ASK_QUESTION.json` 重复申请外网门禁，请直接在当前离线沙箱边界内完成最终交付并输出 `REPLY.md`。'
+        '- **沙箱门禁状态**：管理员选择不通过（继续保持当前默认安全沙箱边界）',
+        `- **管理员批注**：${cleanText(ga.note,400) || '请保持当前安全沙箱边界，仅基于本地已有代码、文档或离线上下文完成交付，并明确标注边界'}`,
+        '- **执行要求**：严禁再次写入 `ASK_QUESTION.json` 重复申请门禁，请直接在当前沙箱边界内完成最终交付并输出 `REPLY.md`。'
       ].join('\n')
     }
   }
   if(!SANDBOX_GATE_AGENTS.has(task.assignee || '')) return ''
-  return [
-    '## 沙箱外网门禁与 `ask_question` 申请机制',
+  const lines=[
+    '## 沙箱外网/仓库门禁与 `ask_question` 申请机制',
     '',
     '- 当前默认运行在安全离线沙箱中（禁止访问外网与在线网页检索）。',
-    '- 若本任务可基于本地仓库、已有文件或离线知识完成，请直接正常执行交付，**不要发起任何多余提问**。',
+    '- 若本任务可基于当前工作区、已挂载仓库或离线知识完成，请直接正常执行交付，**不要发起任何多余提问**。',
     '- 若你确认本任务**必须联网检索实时资讯、访问外部网页/API 或查询外部在线文档**才能真实完成（严禁编造外部检索结果）：',
     '  请在当前目录或任务工作区写入 `ASK_QUESTION.json` 文件后立即正常结束本轮运行，由管理员确认是否放开门禁：',
     '```json',
@@ -101,7 +112,14 @@ export function buildGateQuestionBrief(task) {
     '  ]',
     '}',
     '```'
-  ].join('\n')
+  ]
+  if(!task.repository && task.task_type==='general') {
+    lines.push(
+      '- 若本任务当前**未绑定 Git 仓库**（工作区无隔离 `repository/` Worktree），而你核实需求必须修改本机某个 Git 仓库源码（**严禁越界直接修改运行中的主仓库**）：',
+      '  请在工作区写入 `ASK_QUESTION.json`（将 `"kind"` 设为 `"repository_access"`，并填写 `"requested_repository": "<目标仓库绝对路径>"`、`"question"` 与 `"reason"`）后立即结束本轮运行；管理员点击「通过」后 Hub 将自动绑定该仓库、挂载隔离 Git Worktree 并续跑。'
+    )
+  }
+  return lines.join('\n')
 }
 
 function parseCandidateJson(rawText) {
@@ -168,19 +186,25 @@ export function extractPendingGateQuestion({task,workspace,worktreePath=null,rep
     return null
   }
 
+  const kind=ALLOWED_KINDS.has(String(rawObj.kind || '')) ? String(rawObj.kind) : (rawObj.requested_repository ? 'repository_access' : 'network_access')
+  const requestedRepository=cleanText(String(rawObj.requested_repository || rawObj.repository || ''),400)
   const question=cleanText(clean(String(rawObj.question || rawObj.title || '')),240)
-    || '执行者申请放开沙箱外网与检索门禁，是否通过？'
+    || (kind==='repository_access'
+      ? `执行者申请绑定仓库${requestedRepository ? ' '+path.basename(requestedRepository) : ''}并挂载隔离 Worktree，是否通过？`
+      : '执行者申请放开沙箱外网与检索门禁，是否通过？')
   const reason=cleanText(clean(String(rawObj.reason || rawObj.detail || rawObj.why || '')),600)
-    || '当前任务涉及外部信息检索或在线接口访问，默认安全沙箱无法连接外网'
-  const kind=ALLOWED_KINDS.has(String(rawObj.kind || '')) ? String(rawObj.kind) : 'network_access'
+    || (kind==='repository_access'
+      ? '当前任务需要修改目标 Git 仓库代码，需绑定仓库以挂载隔离 Git Worktree'
+      : '当前任务涉及外部信息检索或在线接口访问，默认安全沙箱无法连接外网')
   const normalized={
     id:randomUUID(),
     status:'pending',
     kind,
     question,
     reason,
-    requested_scope:normalizeScopes(rawObj.requested_scope || rawObj.scope),
-    options:normalizeOptions(rawObj.options),
+    ...(requestedRepository ? {requested_repository:requestedRepository} : {}),
+    requested_scope:normalizeScopes(rawObj.requested_scope || rawObj.scope,kind),
+    options:normalizeOptions(rawObj.options,{kind,requestedRepository}),
     asked_by:task?.assignee || 'executor',
     asked_at:now()
   }
@@ -200,15 +224,16 @@ export function extractPendingGateQuestion({task,workspace,worktreePath=null,rep
 
 export function formatQuestionAnswerMarkdown(question,approval) {
   const approved=approval?.approved===true
+  const isRepo=question?.kind==='repository_access' || Boolean(approval?.allow_repository)
   const lines=[
     '# 沙箱门禁问答裁决记录（QUESTION_ANSWER）',
     '',
-    `- **裁决结果**：${approved ? '✓ 通过（允许放开外网与检索门禁）' : '✕ 不通过（保持默认离线安全沙箱）'}`,
+    `- **裁决结果**：${approved ? (isRepo ? `✓ 通过（已授权绑定仓库 ${approval?.allow_repository || question?.requested_repository || ''} 并挂载隔离 Worktree）` : '✓ 通过（允许放开外网与检索门禁）') : '✕ 不通过（保持当前默认安全沙箱）'}`,
     `- **裁决人**：${approval?.decided_by || 'admin'}`,
     `- **裁决时间**：${approval?.decided_at || now()}`,
     ...(question?.question ? [`- **原提问**：${question.question}`] : []),
     ...(question?.reason ? [`- **申请原因**：${question.reason}`] : []),
-    `- **管理员说明**：${approval?.note || (approved ? '同意放开外网与检索能力继续执行任务' : '不同意放开外网，请在离线沙箱范围内完成任务')}`,
+    `- **管理员说明**：${approval?.note || (approved ? (isRepo ? '同意绑定目标仓库并在隔离 Worktree 内继续执行' : '同意放开外网与检索能力继续执行任务') : '不同意放开门禁，请在当前沙箱范围内完成任务')}`,
     ''
   ]
   return lines.join('\n')

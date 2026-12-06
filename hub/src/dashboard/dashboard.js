@@ -6888,10 +6888,13 @@ function renderGateQuestionCard(t,canExec) {
   const scopeTags=make('div',null,'tags')
   scopeTags.append(make('span','申请放开范围：','meta'))
   for(const sc of scopes) {
-    const label=sc==='outbound_network'?'外网访问 (DNS/HTTPS)':sc==='web_search'?'在线网页检索':'受控权限 ('+sc+')'
+    const label=sc==='outbound_network'?'外网访问 (DNS/HTTPS)':sc==='web_search'?'在线网页检索':sc==='repository_worktree'?'挂载隔离 Git Worktree':'受控权限 ('+sc+')'
     scopeTags.append(tag(label,'info'))
   }
-  scopeTags.append(tag('文件写入仍锁定工作区','ok'))
+  if(pq.requested_repository) {
+    scopeTags.append(tag(`目标仓库: ${pq.requested_repository.split('/').pop() || pq.requested_repository}`,'info'))
+  }
+  scopeTags.append(tag(pq.kind==='repository_access'?'主仓保持只读受保护':'文件写入仍锁定工作区','ok'))
   reasonBox.append(scopeTags)
   box.append(reasonBox)
 
@@ -6943,7 +6946,7 @@ function renderGateQuestionCard(t,canExec) {
     note:noteIn.value.trim(),
     auto_dispatch:true
   }),{
-    ok:'已批准放开外网与检索门禁，任务已自动继续执行',
+    ok:pq.kind==='repository_access' ? '已授权绑定目标仓库并自动挂载 Worktree 继续执行' : '已批准放开外网与检索门禁，任务已自动继续执行',
     fail:'门禁放行提交失败'
   })
 
@@ -7453,6 +7456,38 @@ function renderDetailPane({background=false}={}) {
         })
         const actionField=(label,...els)=>{const f=make('div',null,'detail-action-field'); f.append(make('span',label,'meta'),...els); return f}
         leftBar.append(actionField('执行者',assignIconSlot,sel),actionField('节点',nodeSel))
+        if(!isMedia && sel.value!=='grok' && sel.value!=='cloudbase-image') {
+          const repoSel=make('select',null,'field select sm')
+          repoSel.dataset.keep='detail-repo'
+          const emptyOpt=make('option','未绑仓 (仅工作区)'); emptyOpt.value=''
+          repoSel.append(emptyOpt)
+          const curRepo=t.repository || ''
+          const seenRepoPaths=new Set([''])
+          for(const proj of projectsData) {
+            if(!proj?.path || seenRepoPaths.has(proj.path)) continue
+            if((t.execution_node==='win') && proj.win_supported===false) continue
+            seenRepoPaths.add(proj.path)
+            const po=make('option',proj.name || proj.path.split('/').pop() || proj.path)
+            po.value=proj.path
+            repoSel.append(po)
+          }
+          if(curRepo && !seenRepoPaths.has(curRepo)) {
+            const customOpt=make('option',`${curRepo.split('/').pop() || curRepo} (自定义)`)
+            customOpt.value=curRepo
+            repoSel.append(customOpt)
+          }
+          repoSel.value=curRepo
+          repoSel.addEventListener('change',()=>{
+            const nextRepo=repoSel.value
+            if(nextRepo===curRepo) return
+            void runAction(repoSel,()=>taskAction(t.id,'repository',{repository:nextRepo}),{
+              key:`${t.id}:repository`,
+              ok:()=>nextRepo ? `已绑定仓库：${nextRepo.split('/').pop() || nextRepo}` : '已清除仓库绑定',
+              fail:'切换绑定仓库失败'
+            })
+          })
+          leftBar.append(actionField('仓库',repoSel))
+        }
         const mdlSpec=getExecutorModelSpec(sel.value)
         if(mdlSpec && !aliceOnly) {
           const mdlSel=make('select',null,'field select sm')
@@ -7486,7 +7521,7 @@ function renderDetailPane({background=false}={}) {
       const curEffAssignee=sel ? sel.value : t.assignee
       const isMediaTask=t.task_type==='image' || t.task_type==='video'
       if(!isMediaTask && ['codex','whale','dsh','gemini','claude'].includes(curEffAssignee) && t.waiting_on!=='待门禁确认') {
-        const netUnlocked=t.spec?.gate_approval?.approved===true
+        const netUnlocked=t.spec?.gate_approval?.approved===true && t.spec?.gate_approval?.allow_network!==false
         const preGateBtn=make('button',netUnlocked ? ':lock: 收回外网门禁' : ':globe: 预授权外网检索','btn ghost sm'); preGateBtn.type='button'
         bindAction(preGateBtn,`${t.id}:answer-question`,()=>taskAction(t.id,'answer-question',{
           decision:netUnlocked ? 'deny' : 'approve',
