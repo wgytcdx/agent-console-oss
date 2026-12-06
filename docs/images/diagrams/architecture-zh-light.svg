@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 526" width="880" height="526" role="img" aria-label="Agent Console 系统架构">
+  <defs>
+    <marker id="arch-zh-light-arrow-end" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#64748B" />
+    </marker>
+    <marker id="arch-zh-light-arrow-start" viewBox="0 0 10 10" refX="2" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+      <path d="M 9 1.5 L 1.5 5 L 9 8.5 z" fill="#64748B" />
+    </marker>
+  </defs>
+  <rect x="0.5" y="0.5" width="879" height="525" rx="12" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1" />
+  <rect x="24" y="18" width="832" height="104" rx="10" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1" />
+  <text x="42" y="39" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="12" font-weight="600" fill="#475569">客户端接入层</text>
+  <rect x="24" y="180" width="832" height="166" rx="10" fill="#F0F9FF" stroke="#38BDF8" stroke-width="1.2" />
+  <text x="42" y="202" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="12.5" font-weight="600" fill="#0F172A">Agent Console Hub（Node.js 22 · 零第三方 npm 依赖）</text>
+  <rect x="24" y="404" width="832" height="104" rx="10" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1" />
+  <text x="42" y="425" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="12" font-weight="600" fill="#475569">隔离执行与跨机节点层</text>
+  <line x1="168" y1="126" x2="168" y2="176" stroke="#64748B" stroke-width="1.35" marker-start="url(#arch-zh-light-arrow-start)" marker-end="url(#arch-zh-light-arrow-end)" />
+  <rect x="105" y="140" width="127" height="22" rx="11" fill="#F1F5F9" stroke="#CBD5E1" stroke-width="1" />
+  <text x="168" y="155" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="11" font-weight="500" fill="#334155">HTTP / WebSocket</text>
+  <line x1="440" y1="126" x2="440" y2="176" stroke="#64748B" stroke-width="1.35" marker-start="url(#arch-zh-light-arrow-start)" marker-end="url(#arch-zh-light-arrow-end)" />
+  <rect x="367" y="140" width="146" height="22" rx="11" fill="#F1F5F9" stroke="#CBD5E1" stroke-width="1" />
+  <text x="440" y="155" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="11" font-weight="500" fill="#334155">Tailscale HTTP / WS</text>
+  <line x1="712" y1="126" x2="712" y2="176" stroke="#64748B" stroke-width="1.35" marker-start="url(#arch-zh-light-arrow-start)" marker-end="url(#arch-zh-light-arrow-end)" />
+  <rect x="649" y="140" width="127" height="22" rx="11" fill="#F1F5F9" stroke="#CBD5E1" stroke-width="1" />
+  <text x="712" y="155" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="11" font-weight="500" fill="#334155">stdio / HTTP MCP</text>
+  <line x1="168" y1="270" x2="168" y2="288" stroke="#64748B" stroke-width="1.2" stroke-dasharray="3 2" />
+  <line x1="440" y1="270" x2="440" y2="288" stroke="#64748B" stroke-width="1.2" stroke-dasharray="3 2" />
+  <line x1="712" y1="270" x2="712" y2="288" stroke="#64748B" stroke-width="1.2" stroke-dasharray="3 2" />
+  <line x1="168" y1="346" x2="168" y2="400" stroke="#64748B" stroke-width="1.35" marker-end="url(#arch-zh-light-arrow-end)" />
+  <rect x="98" y="364" width="140" height="22" rx="11" fill="#F1F5F9" stroke="#CBD5E1" stroke-width="1" />
+  <text x="168" y="379" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="11" font-weight="500" fill="#334155">Worktree + 隔离沙箱</text>
+  <line x1="440" y1="346" x2="440" y2="400" stroke="#64748B" stroke-width="1.35" marker-end="url(#arch-zh-light-arrow-end)" />
+  <rect x="382" y="364" width="117" height="22" rx="11" fill="#F1F5F9" stroke="#CBD5E1" stroke-width="1" />
+  <text x="440" y="379" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="11" font-weight="500" fill="#334155">HTTPS + IP 校验</text>
+  <line x1="712" y1="350" x2="712" y2="400" stroke="#64748B" stroke-width="1.35" marker-start="url(#arch-zh-light-arrow-start)" marker-end="url(#arch-zh-light-arrow-end)" />
+  <rect x="655" y="364" width="114" height="22" rx="11" fill="#F1F5F9" stroke="#CBD5E1" stroke-width="1" />
+  <text x="712" y="379" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="11" font-weight="500" fill="#334155">HTTP / 信箱协议</text>
+  <rect x="42" y="48" width="252" height="60" rx="8" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.2" />
+  <text x="168" y="73" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="13.5" font-weight="600" fill="#0F172A">Web 控制台</text>
+  <text x="168" y="92" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="11.5" fill="#475569">原生 ESM + WebSocket</text>
+  <rect x="314" y="48" width="252" height="60" rx="8" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.2" />
+  <text x="440" y="73" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="13.5" font-weight="600" fill="#0F172A">Android 客户端</text>
+  <text x="440" y="92" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="11.5" fill="#475569">Jetpack Compose + OTA</text>
+  <rect x="586" y="48" width="252" height="60" rx="8" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.2" />
+  <text x="712" y="73" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="13.5" font-weight="600" fill="#0F172A">MCP 接入端</text>
+  <text x="712" y="92" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="11.5" fill="#475569">Claude · Codex · Cursor</text>
+  <rect x="42" y="212" width="252" height="58" rx="8" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.2" />
+  <text x="168" y="236" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="13.5" font-weight="600" fill="#0F172A">路由与配额门禁</text>
+  <text x="168" y="254" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="11.5" fill="#475569">窗口阈值 · 临期探活 · 限流避让</text>
+  <rect x="314" y="212" width="252" height="58" rx="8" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.2" />
+  <text x="440" y="236" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="13.5" font-weight="600" fill="#0F172A">状态机与协作审查</text>
+  <text x="440" y="254" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="11.5" fill="#475569">双盲方案 · Worktree · 只读二审</text>
+  <rect x="586" y="212" width="252" height="58" rx="8" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.2" />
+  <text x="712" y="236" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="13.5" font-weight="600" fill="#0F172A">媒体校验与构建归档</text>
+  <text x="712" y="254" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="11.5" fill="#475569">文件头校验 · 视觉评分 · 测试合入</text>
+  <rect x="42" y="288" width="796" height="42" rx="7" fill="#EFF6FF" stroke="#93C5FD" stroke-width="1.2" />
+  <text x="440" y="314" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="12" font-weight="600" fill="#0F172A">内置 node:sqlite（WAL 模式） — 任务状态  ·  审计事件流  ·  配额与用量台账  ·  资产索引</text>
+  <rect x="42" y="434" width="252" height="60" rx="8" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.2" />
+  <text x="168" y="459" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="13.5" font-weight="600" fill="#0F172A">代码与文本执行器</text>
+  <text x="168" y="478" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="11.5" fill="#475569">Codex · Claude · Gemini · DSH</text>
+  <rect x="314" y="434" width="252" height="60" rx="8" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.2" />
+  <text x="440" y="459" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="13.5" font-weight="600" fill="#0F172A">多通道图像接口</text>
+  <text x="440" y="478" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="11.5" fill="#475569">混元 · 百炼 · 自定义视觉接口</text>
+  <rect x="586" y="434" width="252" height="60" rx="8" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.2" />
+  <text x="712" y="459" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="13.5" font-weight="600" fill="#0F172A">远端与异步节点</text>
+  <text x="712" y="478" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif" font-size="11.5" fill="#475569">win-worker · 异步信箱协同</text>
+</svg>

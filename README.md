@@ -42,15 +42,11 @@
 
 项目采用模块化设计：**最小环境仅需本机 Node.js 22 与任一智能体即可运行**；多设备或多渠道场景下可按需组合外围模块。
 
-```mermaid
-flowchart TB
-    PA["主控智能体<br/>(拆单 · 跟踪进度 · 预审)"] <-->|"MCP (stdio / HTTP)"| HUB["Agent Console Hub<br/>(状态机 · Git Worktree · SQLite 账本)"]
-    WH["通知渠道 (可选)<br/>(飞书 / Slack / Discord / Webhook)"] <-->|"门禁与异常推送"| HUB
-    GW["配额网关 (可选)<br/>(5h/7d 窗口门禁 · 短期受限 Key)"] <-->|"额度探针与核销"| HUB
-    HUB <-->|"并行派发 · 双盲方案 · 只读审查"| MA["执行器集群<br/>(Codex · Claude · Gemini · DSH · 视觉通道)"]
-    TS["Tailscale 内网 (可选)"] --- DEV["多端访问与执行<br/>macOS 主节点 · Windows 执行节点 · Android 客户端"]
-    DEV <--> HUB
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/diagrams/topology-zh-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/diagrams/topology-zh-light.svg">
+  <img alt="Agent Console 协同拓扑" src="docs/images/diagrams/topology-zh-light.svg" width="100%">
+</picture>
 
 | 组件 | 定位 | 说明 |
 | :--- | :--- | :--- |
@@ -87,35 +83,11 @@ flowchart TB
 
 ## 系统架构
 
-```mermaid
-flowchart LR
-    subgraph Clients["客户端"]
-        Web["Web 控制台<br/>(原生 ESM + WebSocket)"]
-        App["Android 客户端<br/>(Jetpack Compose + OTA)"]
-    end
-
-    subgraph Hub["Agent Console Hub (Node.js 22 · 零第三方依赖)"]
-        Router["路由与配额门禁"]
-        Collab["状态机与协作审查"]
-        Media["媒体校验与归档"]
-        DB[("SQLite WAL<br/>任务 · 事件 · 配额 · 资产")]
-    end
-
-    subgraph Executors["执行层"]
-        CodeAgents["代码与文本执行器<br/>MCP · OpenAI 直连 · Codex · Claude · Gemini · DSH"]
-        ImageAPIs["视觉通道<br/>混元 · 百炼"]
-        RemoteNode["远端节点<br/>win-worker · 异步协同"]
-    end
-
-    Web <-->|"HTTP / WS"| Hub
-    App <-->|"Tailscale HTTP / WS"| Hub
-    Router <--> DB
-    Collab <--> DB
-    Media <--> DB
-    Hub --> CodeAgents
-    Hub --> ImageAPIs
-    Hub <-->|"HTTP / 信箱协议"| RemoteNode
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/diagrams/architecture-zh-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/diagrams/architecture-zh-light.svg">
+  <img alt="Agent Console 系统架构" src="docs/images/diagrams/architecture-zh-light.svg" width="100%">
+</picture>
 
 **任务主状态流**：`待拆解` → `已分派` → `执行中`（支持 `已暂停` / `门禁提问` / `已终止`）→ `待验收`（可选只读代码审查或视觉评分）→ `已通过`（可选自动单测合入与构建发布）或 `已打回`。
 
@@ -219,18 +191,14 @@ agent-console/
 
 > 仅保留最近 5 个版本摘要，更早记录可通过 `git log` 查看。
 
-- **v0.13.5 已建任务仓库补绑、`repository_access` 门禁与沙箱构建权限放行（Web & Android Build 59）**（2026-12-06）
-  - 新增 `POST /tasks/:id/repository` 与 Web/Android 任务详情页「仓库」一键补绑/切换入口，支持未绑仓任务无需重建即可挂载隔离 Git Worktree；`ask_question` 同步新增 `repository_access` 仓库挂载申请，审批通过即自动绑仓续跑且不额外放开外网。
-  - 为 `agy`（Gemini / Claude）与 Seatbelt 隔离沙箱补齐工作区目录、源仓只读 `node_modules` 软链以及本地 JDK 21 / Android SDK / `~/.gradle` 构建工具链权限，保障隔离 Worktree 内可直接跑通 Hub 与 Android 单测构建。
-- **v0.13.4 Android 端新建任务跳转详情卡加载修复（Android Build 58）**（2026-12-06）
-  - 修复 Android `JSONObject.optString("parent_id")` 在值为 `null` 时返回字符串 `"null"` 导致新建任务后跳转至 `detail:null` 并一直停留在「正在加载任务详情…」的缺陷；同步加固全端可空 JSON 字符串解析。
-  - 新建任务成功后直接将返回快照写入详情缓存与任务列表实现 0ms 首帧渲染，将详情页拉取从 `/health` 轮询瀑布中解耦，并补齐详情页下拉刷新与加载失败重试入口。
-- **v0.13.3 Android 端「据此新建 / 衍生」能力对齐（Android Build 57）**（2026-12-06）
-  - 在 Android 原生客户端任务详情页、媒体选片工具栏、单张图片卡片与全屏灯箱四处补齐一键「据此新建任务 / 衍生」入口，自动带入 `depends_on` 前置依赖、标题、目标仓库、执行节点、生图通道与前置结论摘要。
-  - 新建任务弹窗支持展示已关联前置任务提示条与一键取消关联，自动展开更多选项并确保衍生前置任务始终出现在依赖下拉列表。
-- **v0.13.2 全链路连通回归与跨节点修复（Web & Android Build 56）**（2026-12-06）
-  - 修复 Win 节点三路执行器断链：支持 Microsoft Store `OpenAI.Codex_*` MSIX 自动更新动态寻址、对齐新版 `agy 1.5.20+` 登录探针与 `-p` 无头执行、补齐 `DSH 0.2` `--profile headless` 会话与网关配置，并为 Tailscale DERP 冷启动探活增加单次重连与 `/worker/self-update` 接口。
-  - 修复 `daily-quarantine` 单日超 500 条异常记录时的游标环形驱逐重复累加问题；加固 `launchd` 精简 `PATH` 下的 CLI 自检与 `setup --check` 实时探活、MCP 参数别名兼容、标题整理截断收尾及 `release:sync` 安卓 OTA 安装包自动对齐编译。
-- **v0.13.1 界面细节与文档收敛（Web & Android Build 55）**（2026-12-06）
-  - 清理 `dashboard.js` 源码内残留装饰 emoji，统一改为 `:icon:` 线性 SVG 标识；精简主导航与各板块冗长复合标题。
-  - 修复窄屏顶栏标题挤压与草稿后缀占位问题，加固额度卡片 `2×2` 子网格单行布局防止百分比与时间折行；重写中英双语文档并精简历史变更记录。
+- **v0.13.5**（2026-12-06）
+  - 支持对已创建的任务补充绑定或切换 Git 仓库，并支持执行中途申请挂载仓库权限后继续运行。
+  - 完善隔离沙箱对本地依赖目录及 JDK / Android 构建工具链的只读访问权限，支持在隔离工作树内直接运行测试与构建。
+- **v0.13.4**（2026-12-06）
+  - 修复 Android 端新建任务后跳转详情页偶发停留在加载状态的问题，补充详情页下拉刷新与失败重试操作。
+- **v0.13.3**（2026-12-06）
+  - Android 端任务详情与图片预览页新增「据此新建 / 衍生任务」快捷入口，自动带入前置任务与仓库配置。
+- **v0.13.2**（2026-12-06）
+  - 修复 Windows 执行节点下各智能体 CLI 的版本适配、无头会话权限与内网冷启动重连问题，完善环境自检提示。
+- **v0.13.1**（2026-12-06）
+  - 统一界面线性图标与精简文案，修复移动端顶栏挤压和配额卡片百分比折行问题，完善中英双语文档。

@@ -1,6 +1,6 @@
 # Agent Console 界面与工作流图集
 
-本文档展示 `v0.13.1` 实际运行界面（`Node.js 22 + SQLite WAL + 原生 ESM Web 控制台 + Windows 执行端 + Android 客户端`），所有截图均基于隔离测试数据生成。
+本文档展示实际运行界面（`Node.js 22 + SQLite WAL + 原生 ESM Web 控制台 + Windows 执行端 + Android 客户端`），所有截图均基于隔离测试数据生成。
 
 [返回首页](../README.md) · [接入指南](./agent-onboarding.md) · [可插拔架构](./pluggable-architecture.md) · [全流程契约](../TASK_LIFECYCLE.md)
 

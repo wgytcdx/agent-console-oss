@@ -247,6 +247,16 @@ export function auditPublicRepository({repoDir = process.cwd(), worktreeOnly = f
   }
 
   const revisions = run(['rev-list', '--all']).trim().split(/\s+/).filter(Boolean)
+  if (revisions.length > 0) {
+    const metaLines = run(['log', '--all', '--format=%H\t%an <%ae>\t%cn <%ce>']).trim().split('\n').filter(Boolean)
+    for (const row of metaLines) {
+      const [rev, authorMeta = '', committerMeta = ''] = row.split('\t')
+      const combined = `${authorMeta} ${committerMeta}`
+      if (privacyText.test(combined)) {
+        findings.push({revision: rev, type: 'commit-author-privacy', detail: combined})
+      }
+    }
+  }
   const auditedBlobs = new Map()
 
   for (const revision of revisions) {

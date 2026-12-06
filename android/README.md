@@ -11,7 +11,7 @@ Android 8.0（API 26）及以上。通过手机的 Tailscale 连接 Mac Hub。�
 ./gradlew :app:lintDebug
 ```
 
-APK 位于 app/build/outputs/apk/debug/app-debug.apk。Android Studio 可直接打开 android/。本次 Mac 构建把 SDK 存在 android/.toolchain/sdk，本机 local.properties 已指向该目录。JDK 可通过 `export JAVA_HOME="$HOME/tools/jdk-21.0.12.1+1/Contents/Home"` 选用。
+APK 位于 `app/build/outputs/apk/debug/app-debug.apk`，Android Studio 可直接打开 `android/` 目录。构建前请配置 `ANDROID_HOME` 环境变量（或在 `android/local.properties` 中写入 `sdk.dir=/path/to/Android/sdk`），并确保 `JAVA_HOME` 指向 JDK 17 或 JDK 21。
 
 ## 首次使用
 

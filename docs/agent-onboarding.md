@@ -44,8 +44,8 @@
 ### 第 1 步：一键自检并初始化 `0600` 私密配置
 
 ```bash
-git clone <your-repo-url> agent-console
-cd agent-console
+git clone https://github.com/wgytcdx/agent-console-oss.git
+cd agent-console-oss
 
 # 自动校验 Node >= 22.13 / Git，并生成 0600 权限的 hub/config.json（默认开启干净资产台账）
 npm --prefix hub run setup

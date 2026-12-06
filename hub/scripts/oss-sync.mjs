@@ -47,6 +47,8 @@ Hub 与 Win Worker 运行时均为零 npm 依赖。Android 单测仅使用构建
 | \`hub/src/dashboard/favicon.svg\` | 项目内原创 SVG。 | MIT |
 | \`android/app/src/main/res/drawable/console_mark.xml\` | 项目内原创 Android Vector Drawable。 | MIT |
 | \`docs/images/showcase/*.webp\` | 基于虚拟中性夹具数据在本地无头渲染导出的实机界面演示图集（零 EXIF/XMP 元数据与第三方受版权保护素材）。 | MIT |
+| \`docs/images/demo.gif\` | 基于虚拟中性夹具数据在本地录制的实机界面动图演示（不含隐私信息与第三方受版权保护素材）。 | MIT |
+| \`docs/images/diagrams/*.svg\` | 项目内程序化生成的深浅色矢量协同拓扑图与系统架构图。 | MIT |
 
 > 商标声明：文档与界面中提及的 OpenAI、Codex、Anthropic、Claude、Google、Gemini、xAI、Grok、腾讯混元、阿里云百炼、飞书与 Tailscale 等名称仅用于描述兼容通道或协议对接能力，相关商标归各自权利人所有。
 `
@@ -145,9 +147,9 @@ export function syncOssRepository({
   fs.mkdirSync(targetRoot, {recursive: true})
   if (!fs.existsSync(path.join(targetRoot, '.git'))) {
     gitDst(['init', '-b', 'main'])
-    gitDst(['config', 'user.name', 'wgytcdx'])
-    gitDst(['config', 'user.email', 'wgytcdx@users.noreply.github.com'])
   }
+  gitDst(['config', 'user.name', 'wgytcdx'])
+  gitDst(['config', 'user.email', 'wgytcdx@users.noreply.github.com'])
   installOssReadonlyHook(targetRoot)
 
   // If pushing to remote origin/main, fetch & integrate any remote-only baseline commits forward-only so push stays fast-forward

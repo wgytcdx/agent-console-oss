@@ -26,6 +26,8 @@ Running multiple AI coding CLIs and APIs (Codex, Claude, Gemini, etc.) across ma
 
 ## Interface Preview ([Full 10-Scene Gallery →](docs/product-showcase.md))
 
+![Demo](docs/images/demo.gif)
+
 ![Workbench & Review View](docs/images/showcase/01-workbench-collab.webp)
 
 | Isolated Git Worktree & Diff Audit | Multi-Channel Image Evaluation |
@@ -40,15 +42,11 @@ Running multiple AI coding CLIs and APIs (Codex, Claude, Gemini, etc.) across ma
 
 All peripheral integrations are optional. **A minimal setup requires only Node.js 22 and any single MCP/API/CLI agent**, while multi-device setups can add components incrementally.
 
-```mermaid
-flowchart TB
-    PA["Lead Agent<br/>(Task decomposition · Progress tracking)"] <-->|"MCP (stdio / HTTP)"| HUB["Agent Console Hub<br/>(State machine · Git Worktree · SQLite Ledger)"]
-    WH["Notifications (Optional)<br/>(Feishu / Slack / Discord / Webhook)"] <-->|"Gate & failure alerts"| HUB
-    GW["Quota Gateway (Optional)<br/>(5h/7d window guards · Short-lived keys)"] <-->|"Probes & metering"| HUB
-    HUB <-->|"Parallel dispatch · Blind plans · Read-only review"| MA["Execution Agents<br/>(Codex · Claude · Gemini · DSH · Vision APIs)"]
-    TS["Tailscale LAN (Optional)"] --- DEV["Multi-Device Endpoints<br/>macOS Hub · Windows Worker · Android Client"]
-    DEV <--> HUB
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/diagrams/topology-en-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/diagrams/topology-en-light.svg">
+  <img alt="Agent Console Deployment Topology" src="docs/images/diagrams/topology-en-light.svg" width="100%">
+</picture>
 
 | Component | Role | Description |
 | :--- | :--- | :--- |
@@ -85,35 +83,11 @@ flowchart TB
 
 ## Architecture
 
-```mermaid
-flowchart LR
-    subgraph Clients["Clients"]
-        Web["Web Console<br/>(Native ESM + WebSocket)"]
-        App["Android Client<br/>(Jetpack Compose + OTA)"]
-    end
-
-    subgraph Hub["Agent Console Hub (Node.js 22 · 0 npm Dependencies)"]
-        Router["Routing & Quota Guards"]
-        Collab["State Machine & Diff Review"]
-        Media["Media Validation & Archive"]
-        DB[("SQLite WAL<br/>Tasks · Events · Quotas · Assets")]
-    end
-
-    subgraph Executors["Execution Layer"]
-        CodeAgents["Code & Text Executors<br/>MCP · Direct OpenAI · Codex · Claude · Gemini · DSH"]
-        ImageAPIs["Vision Channels<br/>Hunyuan · Bailian"]
-        RemoteNode["Remote Nodes<br/>win-worker · Async Mailbox"]
-    end
-
-    Web <-->|"HTTP / WS"| Hub
-    App <-->|"Tailscale HTTP / WS"| Hub
-    Router <--> DB
-    Collab <--> DB
-    Media <--> DB
-    Hub --> CodeAgents
-    Hub --> ImageAPIs
-    Hub <-->|"HTTP / Mailbox"| RemoteNode
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/diagrams/architecture-en-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/diagrams/architecture-en-light.svg">
+  <img alt="Agent Console Architecture" src="docs/images/diagrams/architecture-en-light.svg" width="100%">
+</picture>
 
 **Primary Task Lifecycle**: `Unassigned` → `Assigned` → `Running` (`Paused` / `Gate Question` / `Cancelled`) → `Review` (optional read-only diff audit or visual scoring) → `Approved` (optional test gate + merge + build) or `Rejected`.
 
@@ -213,18 +187,14 @@ agent-console/
 
 > Only the 5 most recent releases are listed below; see `git log` for full history.
 
-- **v0.13.5 — Post-Creation Repository Binding, `repository_access` Gate & Toolchain Sandbox Grants (Web & Android Build 59)** *(2026-12-06)*
-  - Added `POST /tasks/:id/repository` plus Web/Android task-detail repository pickers to bind or switch Git repositories on existing tasks without recreating them; extended `ask_question` with `repository_access` so unbound coding tasks can request isolated Worktree mounting and auto-resume upon approval without opening outbound network.
-  - Granted isolated `agy` and Seatbelt sandboxes read-only access to linked `node_modules`, local JDK 21, and Android SDK toolchains (plus task workspace & `~/.gradle` dirs) so Hub and Android Gradle tests run cleanly inside isolated Worktrees.
-- **v0.13.4 — Android Task Creation Detail Navigation Fix (Android Build 58)** *(2026-12-06)*
-  - Fixed Android `JSONObject.optString("parent_id")` returning literal `"null"` on `null` JSON fields, which caused newly created root tasks to navigate to `detail:null` and hang on the loading state; hardened nullable JSON string helpers across Android.
-  - Added 0ms detail cache & task-list hydration from `POST /tasks` responses, decoupled active detail fetching from the `/health` waterfall, and added pull-to-refresh plus error retry fallback on the detail view.
-- **v0.13.3 — Android Derive / Follow-up Task Parity (Android Build 57)** *(2026-12-06)*
-  - Added one-tap derive/follow-up actions across Android task detail, media gallery toolbar, photo cards, and fullscreen lightbox, prefilling `depends_on`, title, repository, execution node, media target, and prior review conclusion.
-  - Added an inline linked-dependency indicator with one-tap unlink and automatic expansion of pipeline options in the Android task composer.
-- **v0.13.2 — Full-Link Connectivity Regression & Cross-Node Fixes (Web & Android Build 56)** *(2026-12-06)*
-  - Restored Windows Worker executor parity: dynamic `OpenAI.Codex_*` MSIX version discovery across Store updates, modern `agy 1.5.20+` `/usage` auth & `-p` stream-json execution, `DSH 0.2` `--profile headless` session/overlay setup, Tailscale DERP cold-start TCP retry, and `/worker/self-update`.
-  - Fixed `daily-quarantine` cursor ring-eviction re-counting when daily error rows exceed 500; hardened `launchd` CLI detection in onboarding/`doctor`, MCP parameter aliases, title truncation cleanup, and automatic Android OTA debug APK rebuilds during `release:sync`.
-- **v0.13.1 — UI Label & Documentation Refinement (Web & Android Build 55)** *(2026-12-06)*
-  - Removed residual decorative emojis from `dashboard.js` source in favor of `:icon:` SVG tokens; shortened verbose navigation and section headings.
-  - Fixed narrow mobile top-bar title squeezing and `2x2` quota window percentage/timestamp wrapping; tightened bilingual documentation and trimmed the changelog.
+- **v0.13.5** *(2026-12-06)*
+  - Added repository binding and switching for existing tasks, plus mid-run repository access approval without opening outbound network access.
+  - Updated isolated sandbox read permissions for local dependencies and JDK / Android build toolchains so tests and builds run directly inside worktrees.
+- **v0.13.4** *(2026-12-06)*
+  - Fixed an issue on Android where newly created tasks could stall on the detail loading screen, and added pull-to-refresh and retry controls.
+- **v0.13.3** *(2026-12-06)*
+  - Added follow-up / derived task shortcuts across Android task details and media previews, automatically carrying over dependencies and repository settings.
+- **v0.13.2** *(2026-12-06)*
+  - Fixed Windows worker CLI compatibility, headless session permissions, and Tailscale cold-start reconnection, along with clearer setup checks.
+- **v0.13.1** *(2026-12-06)*
+  - Unified UI icons and concise labels, fixed mobile header layout and quota card wrapping, and refined bilingual documentation.
