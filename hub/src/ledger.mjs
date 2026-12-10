@@ -233,21 +233,53 @@ export class Ledger {
     ensureMediaEvaluations(this.db)
     ensureNodeTables(this.db)
     this.db.exec(`
+      CREATE TABLE IF NOT EXISTS sweep_runs (
+        id TEXT PRIMARY KEY, local_day TEXT NOT NULL, created_at TEXT NOT NULL, items TEXT NOT NULL
+      );
       CREATE INDEX IF NOT EXISTS tasks_created_idx ON tasks(created_at DESC);
       CREATE INDEX IF NOT EXISTS tasks_status_idx ON tasks(status);
+      CREATE INDEX IF NOT EXISTS tasks_dead_letter_idx ON tasks(dead_lettered_at);
       CREATE INDEX IF NOT EXISTS runs_task_idx ON task_runs(task_id, reserved_at);
+      CREATE INDEX IF NOT EXISTS task_runs_reserved_idx ON task_runs(reserved_at DESC);
+      CREATE INDEX IF NOT EXISTS task_runs_state_idx ON task_runs(state);
+      -- ASC index lets SQLite reverse-scan for ORDER BY created_at DESC, rowid DESC without a temp B-tree
+      CREATE INDEX IF NOT EXISTS sweep_runs_created_idx ON sweep_runs(created_at);
+      CREATE INDEX IF NOT EXISTS task_events_ts_idx ON task_events(ts);
     `)
     this._stmtTotalChanges = this.db.prepare('SELECT total_changes() AS c')
     this._stmtDataVersion = this.db.prepare('PRAGMA data_version')
+    this._heartbeatDbWrites = 0
+    Object.defineProperty(this.db, '_recordHeartbeatOnlyWrite', {
+      value: fn => this.recordHeartbeatOnlyWrite(fn),
+      configurable: true,
+      enumerable: false
+    })
     this._stmtListTasks = this.db.prepare('SELECT * FROM tasks ORDER BY created_at DESC,rowid DESC')
     this._listCache = {stamp: '', items: []}
   }
+  get heartbeatDbWrites() {
+    return this._heartbeatDbWrites
+  }
+  recordHeartbeatOnlyWrite(fn) {
+    const before = this._stmtTotalChanges.get().c
+    try {
+      return fn()
+    } finally {
+      try {
+        const after = this._stmtTotalChanges.get().c
+        if (after > before) this._heartbeatDbWrites += (after - before)
+      } catch {}
+    }
+  }
   dbStamp() {
     try {
-      return `${this._stmtTotalChanges.get().c}:${this._stmtDataVersion.get().data_version}`
+      return `${this._stmtTotalChanges.get().c - this._heartbeatDbWrites}:${this._stmtDataVersion.get().data_version}`
     } catch {
       return String(Date.now())
     }
+  }
+  cacheVersion() {
+    return this.dbStamp()
   }
   tx(fn) {
     // 可重入：已在外层事务内时直接执行，提交/回滚与事件广播由最外层负责
@@ -646,7 +678,7 @@ export class Ledger {
       this.task(taskId)
       rows = this.db.prepare('SELECT * FROM task_events WHERE task_id=? ORDER BY id').all(taskId)
     } else if (since) {
-      rows = this.db.prepare('SELECT * FROM task_events WHERE ts>=? ORDER BY id LIMIT ?').all(since, lim)
+      rows = this.db.prepare('SELECT * FROM task_events WHERE ts>=? ORDER BY ts,id LIMIT ?').all(since, lim)
     } else {
       rows = this.db.prepare('SELECT * FROM task_events ORDER BY id DESC LIMIT ?').all(lim).reverse()
     }

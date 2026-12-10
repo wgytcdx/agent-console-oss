@@ -1,12 +1,20 @@
 package local.agentconsole
 
 import android.content.Context
+import android.net.Uri
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.content.contentReceiver
+import androidx.compose.foundation.content.consume
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.horizontalScroll
@@ -29,6 +37,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -37,8 +46,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.core.content.FileProvider
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 
 internal data class ComposerDraft(
     val description: String = "",
@@ -56,12 +71,13 @@ internal data class ComposerDraft(
     val imageTargetKey: String = "",
     val presetTaskType: String = "image",
     val fanoutChannels: List<String> = emptyList(),
-    val selectedPresetId: String? = null
+    val selectedPresetId: String? = null,
+    val attachments: List<StagedAttachment> = emptyList()
 ) {
     val hasContent: Boolean
         get() = description.isNotBlank() || title.isNotBlank() || criteria.isNotBlank() ||
             repository.isNotBlank() || dependsOn.isNotBlank() || manualModel.isNotBlank() ||
-            imageTargetKey.isNotEmpty() || fanoutChannels.isNotEmpty()
+            imageTargetKey.isNotEmpty() || fanoutChannels.isNotEmpty() || attachments.isNotEmpty()
 }
 
 internal fun resolveDerivedImageTargetKeyFromFields(
@@ -197,7 +213,8 @@ internal fun buildDerivedComposerDraft(
 }
 
 internal class ComposerDraftStore(context: Context) {
-    private val prefs = context.getSharedPreferences("composer_draft", Context.MODE_PRIVATE)
+    private val appCtx = context.applicationContext
+    private val prefs = appCtx.getSharedPreferences("composer_draft", Context.MODE_PRIVATE)
 
     fun load(): ComposerDraft = ComposerDraft(
         description = prefs.getString("description", "").orEmpty(),
@@ -215,7 +232,8 @@ internal class ComposerDraftStore(context: Context) {
         imageTargetKey = prefs.getString("imageTargetKey", "").orEmpty(),
         presetTaskType = prefs.getString("presetTaskType", "image") ?: "image",
         fanoutChannels = prefs.getString("fanoutChannels", "").orEmpty().split(',').filter { it.isNotBlank() },
-        selectedPresetId = prefs.getString("selectedPresetId", null)
+        selectedPresetId = prefs.getString("selectedPresetId", null),
+        attachments = deserializeStagedAttachments(prefs.getString("attachmentsJson", "").orEmpty())
     )
 
     fun save(d: ComposerDraft) {
@@ -236,11 +254,13 @@ internal class ComposerDraftStore(context: Context) {
             .putString("presetTaskType", d.presetTaskType)
             .putString("fanoutChannels", d.fanoutChannels.joinToString(","))
             .putString("selectedPresetId", d.selectedPresetId)
+            .putString("attachmentsJson", serializeStagedAttachments(d.attachments))
             .apply()
     }
 
     fun clear() {
         prefs.edit().clear().apply()
+        clearComposerStagedDir(appCtx)
     }
 }
 
@@ -620,7 +640,7 @@ internal fun NewTaskDialog(
 }
 
 /** Agent-style modal composer with persistent draft state across collapse/reopen. */
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 internal fun NewTask(
     enabled: Boolean,
@@ -655,6 +675,46 @@ internal fun NewTask(
     val presetTaskType = draft.presetTaskType
     val fanoutChannels = draft.fanoutChannels
     val selectedPresetId = draft.selectedPresetId
+    val attachments = draft.attachments
+    val ctx = LocalContext.current
+    val ioScope = rememberCoroutineScope()
+    val latestDraft by rememberUpdatedState(draft)
+    val latestOnDraftChange by rememberUpdatedState(onDraftChange)
+    var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
+    var undoRemoved by remember { mutableStateOf<Pair<Int, StagedAttachment>?>(null) }
+    LaunchedEffect(undoRemoved) {
+        if (undoRemoved != null) {
+            delay(4200)
+            undoRemoved = null
+        }
+    }
+
+    fun ingestUrisAsync(uris: List<Uri>, defaultName: String? = null) {
+        if (uris.isEmpty()) return
+        ioScope.launch {
+            val (nextAtts, warn) = withContext(Dispatchers.IO) {
+                stageComposerUris(ctx, uris, latestDraft.attachments, defaultName)
+            }
+            latestOnDraftChange(latestDraft.copy(attachments = nextAtts))
+            if (warn != null) {
+                Toast.makeText(ctx, warn, Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    val albumLauncher = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(20)) { uris ->
+        ingestUrisAsync(uris)
+    }
+    val cameraLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+        val captured = pendingCameraUri
+        pendingCameraUri = null
+        if (ok && captured != null) {
+            ingestUrisAsync(listOf(captured), "拍照_${System.currentTimeMillis() % 100000}.jpg")
+        }
+    }
+    val docsLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        ingestUrisAsync(uris)
+    }
     var repoQuery by rememberSaveable { mutableStateOf("") }
     var repoOpen by rememberSaveable { mutableStateOf(false) }
     var more by rememberSaveable { mutableStateOf(dependsOn.isNotBlank()) }
@@ -835,9 +895,81 @@ internal fun NewTask(
     Column(Modifier.fillMaxWidth().clip(t.shape).background(p.surface).border(if (focused) 1.5.dp else 1.dp, border, t.shape)) {
         Box(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp)) {
             if (description.isEmpty()) Text("描述你要完成的任务…\n例如：选中 agent-console 项目，检查并优化巡检面板展示", color = p.muted, fontSize = 15.sp, lineHeight = 22.sp)
-            BasicTextField(description, { onDraftChange(draft.copy(description = it)) }, Modifier.fillMaxWidth().heightIn(min = 120.dp, max = 320.dp),
-                textStyle = TextStyle(color = p.text, fontSize = 15.sp, lineHeight = 22.sp), cursorBrush = SolidColor(p.text),
-                minLines = 5, maxLines = 16, interactionSource = focus)
+            BasicTextField(
+                value = description,
+                onValueChange = { onDraftChange(draft.copy(description = it)) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 120.dp, max = 320.dp)
+                    .contentReceiver { transferable ->
+                        val uris = extractUrisFromClipData(transferable.clipEntry.clipData)
+                        if (uris.isNotEmpty()) {
+                            ingestUrisAsync(uris)
+                            transferable.consume { item -> item.uri != null }
+                        } else {
+                            transferable
+                        }
+                    },
+                textStyle = TextStyle(color = p.text, fontSize = 15.sp, lineHeight = 22.sp),
+                cursorBrush = SolidColor(p.text),
+                minLines = 5,
+                maxLines = 16,
+                interactionSource = focus
+            )
+        }
+        AnimatedVisibility(attachments.isNotEmpty()) {
+            QuietComposerAttachmentStrip(
+                attachments = attachments,
+                onRemove = { target ->
+                    val idx = attachments.indexOfFirst { it.id == target.id }
+                    if (idx >= 0) {
+                        undoRemoved = idx to target
+                        onDraftChange(draft.copy(attachments = attachments.filterNot { it.id == target.id }))
+                    }
+                },
+                onInsertRef = { target ->
+                    val refToken = "`inputs/${target.name}`"
+                    val sep = if (description.isEmpty() || description.endsWith(' ') || description.endsWith('\n')) "" else " "
+                    onDraftChange(draft.copy(description = "$description$sep$refToken "))
+                    Toast.makeText(ctx, "已插入引用 inputs/${target.name}", Toast.LENGTH_SHORT).show()
+                }
+            )
+        }
+        val curUndo = undoRemoved
+        AnimatedVisibility(curUndo != null) {
+            if (curUndo != null) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(start = 14.dp, end = 14.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        "已移除 ${curUndo.second.name}",
+                        color = p.muted,
+                        fontSize = 11.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        "撤销",
+                        color = p.info,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .clip(t.shapeSm)
+                            .clickable {
+                                val next = attachments.toMutableList()
+                                next.add(curUndo.first.coerceIn(0, next.size), curUndo.second)
+                                onDraftChange(draft.copy(attachments = next))
+                                undoRemoved = null
+                            }
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
+            }
         }
         if (isImageTask) {
             Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp).padding(bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -988,6 +1120,26 @@ internal fun NewTask(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                QuietComposerPlusMenuButton(
+                    attachmentCount = attachments.size,
+                    onPickAlbum = {
+                        albumLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    },
+                    onTakePhoto = {
+                        runCatching {
+                            val dir = File(ctx.cacheDir, "composer_captures").apply { mkdirs() }
+                            val photoFile = File(dir, "capture_${System.currentTimeMillis()}.jpg")
+                            val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", photoFile)
+                            pendingCameraUri = uri
+                            cameraLauncher.launch(uri)
+                        }.onFailure {
+                            Toast.makeText(ctx, "无法拉起相机", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    onPickFiles = {
+                        docsLauncher.launch(arrayOf("*/*"))
+                    }
+                )
                 Row(
                     Modifier.weight(1f).horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),

@@ -18,6 +18,7 @@ export const DEFAULT_WIN_NODE={
   magpie_port:3425
 }
 export const DEFAULT_HEARTBEAT_MAX_AGE_MS=90*1000
+export const DEFAULT_HEARTBEAT_PERSIST_INTERVAL_MS=45*1000
 const TAILSCALE_IPV4_RE=/^100\.(?:6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.\d{1,3}\.\d{1,3}$/
 const WIN_ABS_PATH_RE=/^(?:[A-Za-z]:[\\/]|\\\\[^\\]+\\[^\\]+)/
 const REMOTE_GIT_URL_RE=/^(?:https?:\/\/|ssh:\/\/|git@)/i
@@ -220,6 +221,13 @@ export class NodeManager {
     this.db=db
     this.cfg=cfg
     this.heartbeatMaxAgeMs=options.heartbeatMaxAgeMs ?? cfg.nodes?.heartbeatMaxAgeMs ?? DEFAULT_HEARTBEAT_MAX_AGE_MS
+    const rawPersistMs=options.heartbeatPersistIntervalMs ?? cfg.nodes?.heartbeatPersistIntervalMs ?? DEFAULT_HEARTBEAT_PERSIST_INTERVAL_MS
+    this.heartbeatPersistIntervalMs=Number.isFinite(rawPersistMs) && rawPersistMs>=0 ? rawPersistMs : DEFAULT_HEARTBEAT_PERSIST_INTERVAL_MS
+    this._clock=typeof options.clock==='function' ? options.clock : ()=>Date.now()
+    this.recordHeartbeatOnlyWrite=typeof options.recordHeartbeatOnlyWrite==='function'
+      ? options.recordHeartbeatOnlyWrite
+      : (typeof db?._recordHeartbeatOnlyWrite==='function' ? db._recordHeartbeatOnlyWrite : null)
+    this._memHeartbeats=new Map()
     this.tcpProbe=options.tcpProbe || defaultTcpProbe
     this.httpRequest=options.httpRequest || defaultHttpJsonRequest
     this.localHealthProvider=options.localHealthProvider || null
@@ -250,19 +258,20 @@ export class NodeManager {
       ) VALUES('win',?,?, 'win32', ?, ?, 'offline', 0, 0, 0, 'http://127.0.0.1:3425', ?)`)
         .run(wc.name,wc.hostname,wc.tailscale_ip,wc.port,ts)
     } else if(this.cfg?.nodes?.win) {
+      this._memHeartbeats.delete('win')
       this.db.prepare('UPDATE execution_nodes SET name=?,hostname=?,tailscale_ip=?,port=?,updated_at=? WHERE id=?')
         .run(wc.name,wc.hostname,wc.tailscale_ip,wc.port,ts,'win')
     }
   }
 
-  isHeartbeatFresh(lastHeartbeatAt,nowMs=Date.now()) {
+  isHeartbeatFresh(lastHeartbeatAt,nowMs=this._clock()) {
     if(!lastHeartbeatAt) return false
     const parsed=Date.parse(lastHeartbeatAt)
     if(!Number.isFinite(parsed)) return false
     return (nowMs-parsed)<=this.heartbeatMaxAgeMs && (nowMs-parsed)>=-60_000
   }
 
-  heartbeatAgeSeconds(lastHeartbeatAt,nowMs=Date.now()) {
+  heartbeatAgeSeconds(lastHeartbeatAt,nowMs=this._clock()) {
     if(!lastHeartbeatAt) return null
     const parsed=Date.parse(lastHeartbeatAt)
     if(!Number.isFinite(parsed)) return null
@@ -302,7 +311,7 @@ export class NodeManager {
       last_heartbeat_at:ts,
       magpie_ok:magpieOk,
       magpie_url:'http://127.0.0.1:3425',
-      version:'0.13.6',
+      version:'0.15.0',
       supported_project_kinds:['agent_console','macos_app_script','android_gradle','node_package','swift_package','cargo_rust','go_module','git_static','plain'],
       agents:{
         alice:{ready:true,process_ok:true,auth_valid:true,magpie_ok:true,channel:'feishu_mailbox',detail:'远端异步回执通道'},
@@ -326,7 +335,7 @@ export class NodeManager {
     }
   }
 
-  hydrateRemoteNode(row,nowMs=Date.now()) {
+  hydrateRemoteNode(row,nowMs=this._clock()) {
     if(!row) return null
     const fresh=this.isHeartbeatFresh(row.last_heartbeat_at,nowMs)
     const workerOnline=Boolean(row.worker_online) && fresh
@@ -391,7 +400,21 @@ export class NodeManager {
     const norm=normalizeExecutionNode(nodeId)
     if(norm==='mac') return this.macNodeView()
     const row=this.db.prepare('SELECT * FROM execution_nodes WHERE id=?').get(norm)
-    return this.hydrateRemoteNode(row)
+    if(!row) return null
+    const nowMs=this._clock()
+    const mem=this._memHeartbeats.get(norm)
+    if(mem) {
+      if(row.last_heartbeat_at===mem.dbLastHeartbeatAt) {
+        return this.hydrateRemoteNode({
+          ...row,
+          last_heartbeat_at:mem.lastHeartbeatAt,
+          last_probe_at:mem.lastProbeAt,
+          updated_at:mem.lastHeartbeatAt
+        },nowMs)
+      }
+      this._memHeartbeats.delete(norm)
+    }
+    return this.hydrateRemoteNode(row,nowMs)
   }
 
   list() {
@@ -403,7 +426,8 @@ export class NodeManager {
     const norm=normalizeExecutionNode(nodeId)
     if(norm==='mac') fail('本地 Mac 节点无需上报远端心跳',400,'invalid_heartbeat_node')
     const wc=this.winConfig()
-    const ts=now()
+    const nowMs=this._clock()
+    const ts=new Date(nowMs).toISOString()
     const reportedIp=typeof payload.tailscale_ip==='string' && payload.tailscale_ip.trim()
       ? payload.tailscale_ip.trim()
       : wc.tailscale_ip
@@ -414,7 +438,7 @@ export class NodeManager {
     const magpieUrl=typeof payload.magpie_url==='string' && payload.magpie_url.trim()
       ? payload.magpie_url.trim()
       : (payload.magpie?.url || 'http://127.0.0.1:3425')
-    const agents=payload.agents && typeof payload.agents==='object' && !Array.isArray(payload.agents) ? payload.agents : {}
+    const agents=payload.agents && typeof payload.agents==='object' && !Array.isArray(payload.agents) ? {...payload.agents} : {}
     // Ensure Gemini and Claude(Anti) inherit Antigravity readiness when not separately specified
     const agy=agents.antigravity && typeof agents.antigravity==='object' ? agents.antigravity : null
     if(agy) {
@@ -434,6 +458,68 @@ export class NodeManager {
     const version=typeof payload.version==='string' ? payload.version.trim().slice(0,40) : ''
     const policyVersion=typeof payload.policy_version==='string' ? payload.policy_version.trim().slice(0,80) : ''
     const status=tailscaleOnline ? (magpieOk ? 'online' : 'degraded') : 'offline'
+    const tailscaleOnlineInt=tailscaleOnline ? 1 : 0
+    const magpieOkInt=magpieOk ? 1 : 0
+    const agentsJson=JSON.stringify(agents)
+    const capabilitiesJson=JSON.stringify(capabilities)
+    const gitCredsJson=JSON.stringify(gitCreds)
+    const metaJson=JSON.stringify(meta)
+
+    const existing=this.db.prepare('SELECT * FROM execution_nodes WHERE id=?').get(norm)
+    let mem=this._memHeartbeats.get(norm) || null
+    if(mem && (!existing || existing.last_heartbeat_at!==mem.dbLastHeartbeatAt)) {
+      this._memHeartbeats.delete(norm)
+      mem=null
+    }
+    const prevEffectiveHb=mem ? mem.lastHeartbeatAt : (existing?.last_heartbeat_at || null)
+    const wasFresh=Boolean(existing && Number(existing.worker_online)===1 && this.isHeartbeatFresh(prevEffectiveHb,nowMs))
+    const stateUnchanged=Boolean(
+      existing &&
+      wasFresh &&
+      existing.name===name &&
+      existing.hostname===hostname &&
+      existing.tailscale_ip===reportedIp &&
+      Number(existing.port)===port &&
+      existing.status===status &&
+      Number(existing.tailscale_online)===tailscaleOnlineInt &&
+      Number(existing.worker_online)===1 &&
+      Number(existing.magpie_ok)===magpieOkInt &&
+      existing.magpie_url===magpieUrl &&
+      existing.version===version &&
+      existing.policy_version===policyVersion &&
+      existing.agents_json===agentsJson &&
+      existing.capabilities_json===capabilitiesJson &&
+      existing.git_credentials_json===gitCredsJson &&
+      existing.meta_json===metaJson
+    )
+
+    if(stateUnchanged) {
+      const lastPersistedMs=mem?.persistedAtMs ?? (Date.parse(existing.last_heartbeat_at || '') || 0)
+      if(nowMs-lastPersistedMs<this.heartbeatPersistIntervalMs) {
+        this._memHeartbeats.set(norm,{
+          lastHeartbeatAt:ts,
+          lastProbeAt:ts,
+          dbLastHeartbeatAt:existing.last_heartbeat_at,
+          persistedAtMs:lastPersistedMs,
+          dirty:true
+        })
+        return {...this.get(norm),statusChanged:false}
+      }
+      const persistHeartbeatOnly=()=>{
+        this.db.prepare('UPDATE execution_nodes SET last_heartbeat_at=?,last_probe_at=?,updated_at=? WHERE id=?')
+          .run(ts,ts,ts,norm)
+      }
+      if(this.recordHeartbeatOnlyWrite) this.recordHeartbeatOnlyWrite(persistHeartbeatOnly)
+      else persistHeartbeatOnly()
+      this._memHeartbeats.set(norm,{
+        lastHeartbeatAt:ts,
+        lastProbeAt:ts,
+        dbLastHeartbeatAt:ts,
+        persistedAtMs:nowMs,
+        dirty:false
+      })
+      return {...this.get(norm),statusChanged:false}
+    }
 
     this.db.prepare(`INSERT INTO execution_nodes(
       id,name,hostname,platform,tailscale_ip,port,status,tailscale_online,worker_online,magpie_ok,magpie_url,
@@ -458,10 +544,46 @@ export class NodeManager {
       policy_version=excluded.policy_version,
       meta_json=excluded.meta_json,
       updated_at=excluded.updated_at`).run(
-      norm,name,hostname,reportedIp,port,status,tailscaleOnline?1:0,magpieOk?1:0,magpieUrl,
-      ts,ts,version,JSON.stringify(agents),JSON.stringify(capabilities),JSON.stringify(gitCreds),policyVersion,JSON.stringify(meta),ts
+      norm,name,hostname,reportedIp,port,status,tailscaleOnlineInt,magpieOkInt,magpieUrl,
+      ts,ts,version,agentsJson,capabilitiesJson,gitCredsJson,policyVersion,metaJson,ts
     )
-    return this.get(norm)
+    this._memHeartbeats.set(norm,{
+      lastHeartbeatAt:ts,
+      lastProbeAt:ts,
+      dbLastHeartbeatAt:ts,
+      persistedAtMs:nowMs,
+      dirty:false
+    })
+    return {...this.get(norm),statusChanged:true}
+  }
+
+  flushHeartbeats() {
+    let flushed=0
+    for(const [nodeId,mem] of this._memHeartbeats.entries()) {
+      if(!mem?.dirty) continue
+      try {
+        const row=this.db.prepare('SELECT last_heartbeat_at FROM execution_nodes WHERE id=?').get(nodeId)
+        if(!row || row.last_heartbeat_at!==mem.dbLastHeartbeatAt) {
+          this._memHeartbeats.delete(nodeId)
+          continue
+        }
+        const persist=()=>{
+          this.db.prepare('UPDATE execution_nodes SET last_heartbeat_at=?,last_probe_at=?,updated_at=? WHERE id=?')
+            .run(mem.lastHeartbeatAt,mem.lastProbeAt,mem.lastHeartbeatAt,nodeId)
+        }
+        if(this.recordHeartbeatOnlyWrite) this.recordHeartbeatOnlyWrite(persist)
+        else persist()
+        mem.dbLastHeartbeatAt=mem.lastHeartbeatAt
+        mem.persistedAtMs=this._clock()
+        mem.dirty=false
+        flushed++
+      } catch {}
+    }
+    return flushed
+  }
+
+  shutdown() {
+    return this.flushHeartbeats()
   }
 
   /**
@@ -474,9 +596,10 @@ export class NodeManager {
     const current=this.get(norm)
     const host=current?.tailscale_ip || wc.tailscale_ip
     const port=current?.port || wc.port
-    const ts=now()
+    const ts=new Date(this._clock()).toISOString()
     const ipAllowed=isTailscaleIp(host) || (wc.allowLoopbackTest && host==='127.0.0.1')
     if(!ipAllowed) {
+      this._memHeartbeats.delete(norm)
       this.db.prepare("UPDATE execution_nodes SET status='offline',tailscale_online=0,worker_online=0,last_probe_at=?,updated_at=? WHERE id=?")
         .run(ts,ts,norm)
       return this.get(norm)
@@ -487,6 +610,7 @@ export class NodeManager {
       tcp=await this.tcpProbe(host,port,2500)
     }
     if(!tcp.ok) {
+      this._memHeartbeats.delete(norm)
       this.db.prepare("UPDATE execution_nodes SET status='offline',tailscale_online=0,worker_online=0,last_probe_at=?,updated_at=? WHERE id=?")
         .run(ts,ts,norm)
       return this.get(norm)
@@ -508,10 +632,12 @@ export class NodeManager {
           tailscale_online:true
         })
       }
+      this._memHeartbeats.delete(norm)
       this.db.prepare("UPDATE execution_nodes SET status='offline',tailscale_online=1,worker_online=0,last_probe_at=?,updated_at=? WHERE id=?")
         .run(ts,ts,norm)
       return this.get(norm)
     } catch {
+      this._memHeartbeats.delete(norm)
       this.db.prepare("UPDATE execution_nodes SET status='offline',tailscale_online=1,worker_online=0,last_probe_at=?,updated_at=? WHERE id=?")
         .run(ts,ts,norm)
       return this.get(norm)
@@ -524,7 +650,7 @@ export class NodeManager {
    * 2) worker: Win worker service online with fresh heartbeat
    * 3) agent: target Agent ready (process alive, login valid, Magpie 3425 reachable)
    */
-  checkDispatchReadiness(nodeId,assignee=null,{nowMs=Date.now()}={}) {
+  checkDispatchReadiness(nodeId,assignee=null,{nowMs=this._clock()}={}) {
     const norm=normalizeExecutionNode(nodeId)
     const checkedAt=new Date(nowMs).toISOString()
     if(norm==='mac') {

@@ -1,20 +1,33 @@
 import fs from 'node:fs'
 import path from 'node:path'
 
-const dayFmt=new Intl.DateTimeFormat('en-CA',{
-  timeZone:'Asia/Shanghai',
-  year:'numeric',
-  month:'2-digit',
-  day:'2-digit'
-})
+export const SHANGHAI_OFFSET_MS=8*3600*1000
+export const USAGE_INDEX_SYMBOL=Symbol.for('agent-console.usage-tail-index')
 
-export function shanghaiDay(date=new Date()) {
-  const d=date instanceof Date ? date : new Date(date)
-  if(Number.isNaN(+d)) return dayFmt.format(new Date())
-  return dayFmt.format(d)
+export function shanghaiDayFromMs(ms) {
+  const safeMs=Number.isFinite(ms) ? ms : Date.now()
+  const d=new Date(safeMs+SHANGHAI_OFFSET_MS)
+  const y=d.getUTCFullYear()
+  const m=d.getUTCMonth()+1
+  const day=d.getUTCDate()
+  const ys=y>=1000 ? `${y}` : String(y).padStart(4,'0')
+  return `${ys}-${m<10 ? '0'+m : m}-${day<10 ? '0'+day : day}`
 }
 
+export function shanghaiDay(date=new Date()) {
+  const ms=date instanceof Date
+    ? date.getTime()
+    : (typeof date==='number'
+        ? date
+        : (typeof date==='string' ? Date.parse(date) : +new Date(date)))
+  if(!Number.isFinite(ms)) return shanghaiDayFromMs(Date.now())
+  return shanghaiDayFromMs(ms)
+}
+
+const ensuredDbs=new WeakSet()
+
 export function ensureQuarantineTable(db) {
+  if(!db || ensuredDbs.has(db)) return
   db.exec(`
     CREATE TABLE IF NOT EXISTS model_daily_quarantine (
       day TEXT NOT NULL,
@@ -40,6 +53,7 @@ export function ensureQuarantineTable(db) {
       db.exec('ALTER TABLE model_daily_quarantine_cursor ADD COLUMN last_usage_ms INTEGER NOT NULL DEFAULT 0')
     }
   } catch {}
+  ensuredDbs.add(db)
 }
 
 const SKIP_PROVIDERS=new Set(['auto','grok','cloudbase',''])
@@ -50,6 +64,13 @@ const MODEL_ISOLATED_PROVIDERS=new Set(['antigravity'])
 export function isRateLimitSignal(status,detail='') {
   if(Number(status)===429) return true
   return /429|RATE_LIMIT|rate_limit|Too Many Requests|限流|暂时受限|上游受限|quota exceeded|insufficient_quota/i.test(String(detail || ''))
+}
+
+export function isQuarantineErrorRow(row) {
+  if(!row?.provider || SKIP_PROVIDERS.has(row.provider) || !row.ts) return false
+  return row.status===429 ||
+    (Number.isInteger(row.status) && row.status>=500) ||
+    Boolean(row.err && isRateLimitSignal(row.status,row.err))
 }
 
 export function recordRouteFailure(db,{provider,model=null,status=null,detail='',now=new Date()}={}) {
@@ -91,7 +112,7 @@ export function recordRouteFailure(db,{provider,model=null,status=null,detail=''
   return modRes || provRes
 }
 
-const USAGE_WATERMARK_OVERLAP_MS=60*1000
+export const USAGE_WATERMARK_OVERLAP_MS=15*60*1000
 
 export function syncTodayQuarantineFromHistory(db,{usage=[],logsDir=null,now=new Date()}={}) {
   ensureQuarantineTable(db)
@@ -109,24 +130,36 @@ export function syncTodayQuarantineFromHistory(db,{usage=[],logsDir=null,now=new
   }
   let dirty=false
 
-  // 1) Scan today's Magpie usage rows in chronological order with monotonic watermark (prevents >500-row ring eviction re-counting)
-  if(Array.isArray(usage) && usage.length) {
-    const candidates=[]
-    for(const row of usage) {
-      if(!row?.provider || SKIP_PROVIDERS.has(row.provider) || !row.ts) continue
-      const rowDate=new Date(row.ts)
-      const rowMs=+rowDate
-      if(Number.isNaN(rowMs) || shanghaiDay(rowDate)!==day) continue
-      const isErr=row.status===429 || (Number.isInteger(row.status) && row.status>=500) ||
-        (row.err && isRateLimitSignal(row.status,row.err))
-      if(!isErr) continue
-      candidates.push({row,rowDate,rowMs})
-    }
-    candidates.sort((a,b)=>a.rowMs-b.rowMs)
-    const minAcceptMs=lastUsageMs>0 ? (lastUsageMs-USAGE_WATERMARK_OVERLAP_MS) : 0
-    for(const {row,rowDate,rowMs} of candidates) {
+  // 1) Scan today's Magpie error rows in chronological order with monotonic watermark + 15m out-of-order overlap.
+  // Prefer compact pre-indexed todayErrorsByDay from magpie-sync UsageTailIndex when available.
+  const usageIndex=usage?.[USAGE_INDEX_SYMBOL] || (typeof usage?.getErrorsForDay==='function' ? usage : null)
+  const minAcceptMs=lastUsageMs>0 ? (lastUsageMs-USAGE_WATERMARK_OVERLAP_MS) : 0
+  const candidates=[]
+  if(usageIndex) {
+    const dayErrors=usageIndex.getErrorsForDay(day)
+    for(const row of dayErrors) {
+      const rowMs=typeof row.tsMs==='number' ? row.tsMs : Date.parse(row.ts)
+      if(!Number.isFinite(rowMs)) continue
       if(lastUsageMs>0 && rowMs<minAcceptMs) continue
       const uKey=`${row.requestId || ''}:${row.ts}:${row.provider}/${row.model || ''}:${row.status}`
+      if(seenMap.has(uKey)) continue
+      candidates.push({row,rowMs,uKey})
+    }
+  } else if(Array.isArray(usage) && usage.length) {
+    for(const row of usage) {
+      if(!isQuarantineErrorRow(row)) continue
+      const rowMs=typeof row.tsMs==='number' ? row.tsMs : Date.parse(row.ts)
+      if(!Number.isFinite(rowMs)) continue
+      if(lastUsageMs>0 && rowMs<minAcceptMs) continue
+      if(shanghaiDayFromMs(rowMs)!==day) continue
+      const uKey=`${row.requestId || ''}:${row.ts}:${row.provider}/${row.model || ''}:${row.status}`
+      if(seenMap.has(uKey)) continue
+      candidates.push({row,rowMs,uKey})
+    }
+  }
+  if(candidates.length) {
+    candidates.sort((a,b)=>a.rowMs-b.rowMs)
+    for(const {row,rowMs,uKey} of candidates) {
       if(seenMap.has(uKey)) continue
       seenMap.set(uKey,rowMs)
       if(rowMs>lastUsageMs) lastUsageMs=rowMs
@@ -136,7 +169,7 @@ export function syncTodayQuarantineFromHistory(db,{usage=[],logsDir=null,now=new
         model:row.model || null,
         status:row.status,
         detail:row.err || `HTTP ${row.status}`,
-        now:rowDate
+        now:new Date(rowMs)
       })
     }
   }
@@ -146,12 +179,13 @@ export function syncTodayQuarantineFromHistory(db,{usage=[],logsDir=null,now=new
     const events=db.prepare("SELECT id,task_id,ts,event,detail FROM task_events WHERE id>? AND event IN ('推荐路线','执行中断') ORDER BY id ASC").all(lastEventId)
     for(const ev of events) {
       if(ev.id>lastEventId) {lastEventId=ev.id; dirty=true}
-      const evDate=new Date(ev.ts)
-      if(Number.isNaN(+evDate) || shanghaiDay(evDate)!==day) continue
+      const evMs=Date.parse(ev.ts)
+      if(!Number.isFinite(evMs) || shanghaiDayFromMs(evMs)!==day) continue
       if(ev.event==='推荐路线' && ev.detail?.startsWith('自动故障切换') && logsDir) {
         try {
           const logFile=path.join(logsDir,`${ev.task_id}.log`)
           if(fs.existsSync(logFile)) {
+            const evDate=new Date(evMs)
             const txt=fs.readFileSync(logFile,'utf8')
             for(const m of txt.matchAll(/主选线路\s+([\w-]+)\/([\w.-]+)\s+上游受限或异常/g)) {
               const failKey=`log:${ev.task_id}:${m[1]}/${m[2]}`
@@ -172,7 +206,7 @@ export function syncTodayQuarantineFromHistory(db,{usage=[],logsDir=null,now=new
     for(const [k,ms] of seenMap.entries()) {
       if(k.startsWith('log:') || ms>=keepFloorMs) retained.push({k,ms})
     }
-    const trimmed=retained.slice(-2000)
+    const trimmed=retained.slice(-4000)
     db.prepare(`
       INSERT INTO model_daily_quarantine_cursor(day,last_event_id,last_usage_ms,seen_usage_keys)
       VALUES(?,?,?,?)

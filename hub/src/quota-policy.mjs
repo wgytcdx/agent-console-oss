@@ -3,6 +3,12 @@ import path from 'node:path'
 import {randomBytes} from 'node:crypto'
 import {root as defaultRoot,fail,now,privateJson} from './config.mjs'
 import {agyModels} from './adapters/agy.mjs'
+import {DEFAULT_WATCHDOG_THRESHOLDS} from './task-watchdog.mjs'
+import {DEFAULT_ANOMALY_DIGEST_POLICY} from './anomaly-digest.mjs'
+import {DEFAULT_ANOMALY_DIGEST_NOTIFY_POLICY} from './anomaly-digest-consumer.mjs'
+import {DEFAULT_JARVIS_MEMORY_POLICY} from './jarvis/memory.mjs'
+import {DEFAULT_JARVIS_MEMORY_CANDIDATES_POLICY} from './jarvis/memory-candidates.mjs'
+import {DEFAULT_JARVIS_TELEMETRY_POLICY} from './jarvis/telemetry.mjs'
 
 export const defaultPolicy={
   tierGroups:[
@@ -126,7 +132,42 @@ export const defaultPolicy={
   // 避免单个扇出批次占满并发池饿死其他任务；关闭时保持既有 FIFO 顺序。
   fairQueue:{enabled:false},
   // 本机 Codex (dot) 隔离执行开关：isolated=true 时剥离宿主 ~/.codex 全局配置与 Hub 管理令牌注入（开源公开实例推荐开启）。
-  dot:{isolated:false}
+  dot:{isolated:false},
+  // 卡死任务看门狗阈值（只读检测与标记，绝不自动删除或重跑有副作用任务）
+  watchdog:{...DEFAULT_WATCHDOG_THRESHOLDS},
+  // 异常主动闭环（只报变化）去重、积压老化分桶与定时主动推送策略（默认关闭，不自动删单/改态/重跑）
+  anomalyDigest:{
+    stallTierMultipliers:[...DEFAULT_ANOMALY_DIGEST_POLICY.stallTierMultipliers],
+    backlogAging:{...DEFAULT_ANOMALY_DIGEST_POLICY.backlogAging},
+    maxRunHistory:DEFAULT_ANOMALY_DIGEST_POLICY.maxRunHistory,
+    notify:{...DEFAULT_ANOMALY_DIGEST_NOTIFY_POLICY}
+  },
+  // Jarvis 统一记忆/上下文层（本地优先 SQLite、仅显式写入、默认保守预算化注入、可开关关闭）
+  jarvisMemory:{
+    injectionEnabled:DEFAULT_JARVIS_MEMORY_POLICY.injectionEnabled,
+    maxInjectBytes:DEFAULT_JARVIS_MEMORY_POLICY.maxInjectBytes,
+    maxInjectItems:DEFAULT_JARVIS_MEMORY_POLICY.maxInjectItems,
+    maxSingleMemoryBytes:DEFAULT_JARVIS_MEMORY_POLICY.maxSingleMemoryBytes,
+    defaultScopes:[...DEFAULT_JARVIS_MEMORY_POLICY.defaultScopes],
+    includeStandingPreferences:DEFAULT_JARVIS_MEMORY_POLICY.includeStandingPreferences
+  },
+  // Jarvis 候选记忆确认队列（仅显式提议、未确认零召回/零注入、默认 ≤7 天保留期与数量上限、可关断且关断零副作用）
+  jarvisMemoryCandidates:{
+    enabled:DEFAULT_JARVIS_MEMORY_CANDIDATES_POLICY.enabled,
+    retentionDays:DEFAULT_JARVIS_MEMORY_CANDIDATES_POLICY.retentionDays,
+    maxPending:DEFAULT_JARVIS_MEMORY_CANDIDATES_POLICY.maxPending,
+    maxPendingPerScope:DEFAULT_JARVIS_MEMORY_CANDIDATES_POLICY.maxPendingPerScope,
+    duplicateThreshold:DEFAULT_JARVIS_MEMORY_CANDIDATES_POLICY.duplicateThreshold,
+    conflictThreshold:DEFAULT_JARVIS_MEMORY_CANDIDATES_POLICY.conflictThreshold
+  },
+  // Jarvis 回合遥测（本地 SQLite、严禁明文/密钥落库、默认开启且可关闭、保留期与行数上限防膨胀）
+  jarvisTelemetry:{
+    enabled:DEFAULT_JARVIS_TELEMETRY_POLICY.enabled,
+    retentionDays:DEFAULT_JARVIS_TELEMETRY_POLICY.retentionDays,
+    maxRows:DEFAULT_JARVIS_TELEMETRY_POLICY.maxRows,
+    secretPolicy:DEFAULT_JARVIS_TELEMETRY_POLICY.secretPolicy,
+    pruneIntervalWrites:DEFAULT_JARVIS_TELEMETRY_POLICY.pruneIntervalWrites
+  }
 }
 
 function isPlain(v) {
@@ -153,29 +194,50 @@ export function policyFile(hubRoot=defaultRoot) {
 export function loadQuotaPolicy(hubRoot=defaultRoot,cfg={}) {
   const key=hubRoot, hit=cache.get(key)
   const nowMs=Date.now()
-  if(hit && hit.inlineRef===cfg?.quotaPolicy && nowMs-hit.checkedAt<250) return hit.policy
+  if(hit && hit.inlineRef===cfg?.quotaPolicy && hit.anomalyRef===cfg?.anomalyDigest && hit.jarvisMemoryRef===cfg?.jarvisMemory && hit.jarvisMemoryCandidatesRef===cfg?.jarvisMemoryCandidates && hit.jarvisTelemetryRef===cfg?.jarvisTelemetry && nowMs-hit.checkedAt<250) return hit.policy
   const file=policyFile(hubRoot), cfgFile=path.join(hubRoot,'config.json')
   let mtime=0, cfgMtime=0
   try {mtime=fs.statSync(file).mtimeMs} catch {}
   try {cfgMtime=fs.statSync(cfgFile).mtimeMs} catch {}
-  const inlineKey=cfg?.quotaPolicy ? JSON.stringify(cfg.quotaPolicy) : ''
+  const inlineKey=(cfg?.quotaPolicy || cfg?.anomalyDigest || cfg?.jarvisMemory || cfg?.jarvisMemoryCandidates || cfg?.jarvisTelemetry || cfg?.phase2?.anomalyDigestNotify)
+    ? JSON.stringify({q:cfg?.quotaPolicy || null,a:cfg?.anomalyDigest || null,m:cfg?.jarvisMemory || null,mc:cfg?.jarvisMemoryCandidates || null,t:cfg?.jarvisTelemetry || null,n:cfg?.phase2?.anomalyDigestNotify || null})
+    : ''
   if(hit && hit.mtime===mtime && hit.cfgMtime===cfgMtime && hit.inlineKey===inlineKey) {
     hit.checkedAt=nowMs
     hit.inlineRef=cfg?.quotaPolicy
+    hit.anomalyRef=cfg?.anomalyDigest
+    hit.jarvisMemoryRef=cfg?.jarvisMemory
+    hit.jarvisMemoryCandidatesRef=cfg?.jarvisMemoryCandidates
+    hit.jarvisTelemetryRef=cfg?.jarvisTelemetry
     return hit.policy
   }
-  let diskConfigPolicy=null, diskPhase2=null, override=null
+  let diskConfigPolicy=null, diskConfigAnomalyDigest=null, diskConfigJarvisMemory=null, diskConfigJarvisMemoryCandidates=null, diskConfigJarvisTelemetry=null, diskPhase2=null, override=null
   if(cfgMtime) {
     try {
       const diskCfg=privateJson(cfgFile)
       diskConfigPolicy=diskCfg?.quotaPolicy || null
+      diskConfigAnomalyDigest=diskCfg?.anomalyDigest || null
+      diskConfigJarvisMemory=diskCfg?.jarvisMemory || null
+      diskConfigJarvisMemoryCandidates=diskCfg?.jarvisMemoryCandidates || null
+      diskConfigJarvisTelemetry=diskCfg?.jarvisTelemetry || null
       diskPhase2=diskCfg?.phase2 || null
     } catch {}
   }
   if(mtime) {
     try {override=privateJson(file)} catch {}
   }
-  let merged=mergePolicy(defaultPolicy,diskConfigPolicy || cfg?.quotaPolicy)
+  let merged=structuredClone(defaultPolicy)
+  const topAnomalyDigest=diskConfigAnomalyDigest || cfg?.anomalyDigest
+  if(isPlain(topAnomalyDigest)) merged=mergePolicy(merged,{anomalyDigest:topAnomalyDigest})
+  const topJarvisMemory=diskConfigJarvisMemory || cfg?.jarvisMemory
+  if(isPlain(topJarvisMemory)) merged=mergePolicy(merged,{jarvisMemory:topJarvisMemory})
+  const topJarvisMemoryCandidates=diskConfigJarvisMemoryCandidates || cfg?.jarvisMemoryCandidates
+  if(isPlain(topJarvisMemoryCandidates)) merged=mergePolicy(merged,{jarvisMemoryCandidates:topJarvisMemoryCandidates})
+  const topJarvisTelemetry=diskConfigJarvisTelemetry || cfg?.jarvisTelemetry
+  if(isPlain(topJarvisTelemetry)) merged=mergePolicy(merged,{jarvisTelemetry:topJarvisTelemetry})
+  const phase2DigestNotify=diskPhase2?.anomalyDigestNotify || cfg?.phase2?.anomalyDigestNotify
+  if(isPlain(phase2DigestNotify)) merged=mergePolicy(merged,{anomalyDigest:{notify:phase2DigestNotify}})
+  merged=mergePolicy(merged,diskConfigPolicy || cfg?.quotaPolicy)
   if(cfg?.quotaPolicy && !diskConfigPolicy) merged=mergePolicy(merged,cfg.quotaPolicy)
   if(override) merged=mergePolicy(merged,override)
   const agyAcct=String(cfg?.phase2?.agyAccount || diskPhase2?.agyAccount || '').trim()
@@ -202,7 +264,7 @@ export function loadQuotaPolicy(hubRoot=defaultRoot,cfg={}) {
   if(cache.size>=64 && !cache.has(key)) cache.delete(cache.keys().next().value)
   const stamp=`${mtime}:${cfgMtime}:${inlineKey.length}`
   Object.defineProperty(merged,'_stamp',{value:stamp,enumerable:false})
-  cache.set(key,{mtime,cfgMtime,inlineKey,inlineRef:cfg?.quotaPolicy,checkedAt:nowMs,policy:merged})
+  cache.set(key,{mtime,cfgMtime,inlineKey,inlineRef:cfg?.quotaPolicy,anomalyRef:cfg?.anomalyDigest,jarvisMemoryRef:cfg?.jarvisMemory,jarvisMemoryCandidatesRef:cfg?.jarvisMemoryCandidates,jarvisTelemetryRef:cfg?.jarvisTelemetry,checkedAt:nowMs,policy:merged})
   return merged
 }
 

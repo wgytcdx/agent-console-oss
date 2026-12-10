@@ -741,4 +741,76 @@ class FeatureTest {
         assertEquals(PipeNodeState.DONE, evalNode.state)
         assertEquals("1 张已评", evalNode.subtitle)
     }
+
+    @Test
+    fun composerAttachmentsClassifyDeduplicateAndSerializeCleanly() {
+        val word = classifyAndroidAttachment("需求说明_v2.docx")
+        assertFalse(word.isImage)
+        assertEquals("word", word.kind)
+        assertEquals("DOCX", word.badge)
+        assertEquals("需求说明_v2", word.stem)
+        assertEquals(".docx", word.extDisplay)
+        assertTrue(word.supported)
+
+        val excel = classifyAndroidAttachment("Q4排期.xlsx")
+        assertEquals("excel", excel.kind)
+        assertEquals("XLSX", excel.badge)
+        assertTrue(excel.supported)
+
+        val ppt = classifyAndroidAttachment("架构汇报.pptx")
+        assertEquals("ppt", ppt.kind)
+        assertEquals("PPTX", ppt.badge)
+        assertTrue(ppt.supported)
+
+        val md = classifyAndroidAttachment("README_NOTES.md")
+        assertEquals("markdown", md.kind)
+        assertEquals("MD", md.badge)
+        assertTrue(md.supported)
+
+        val img = classifyAndroidAttachment("screenshot.webp", "image/webp")
+        assertTrue(img.isImage)
+        assertEquals("WEBP", img.badge)
+        assertTrue(img.supported)
+
+        val exe = classifyAndroidAttachment("danger.exe")
+        assertFalse(exe.supported)
+
+        val n1 = deduplicateAndroidAttachmentName("排期表.xlsx", "", emptySet())
+        val n2 = deduplicateAndroidAttachmentName("排期表.xlsx", "", setOf(n1))
+        assertEquals("排期表.xlsx", n1)
+        assertEquals("排期表_2.xlsx", n2)
+        val pasted = deduplicateAndroidAttachmentName("image.png", "image/png", emptySet(), 3)
+        assertTrue(pasted.startsWith("图片_") && pasted.endsWith("_3.png"))
+        assertEquals("512 KB", formatAndroidAttachmentBytes(512 * 1024L))
+        assertEquals("2.5 MB", formatAndroidAttachmentBytes((2.5 * 1024 * 1024).toLong()))
+
+        val tmpFile = java.io.File.createTempFile("ac_staged_test_", ".md")
+        try {
+            tmpFile.writeText("# Attachment Payload\n", Charsets.UTF_8)
+            val staged = listOf(
+                StagedAttachment(
+                    id = "s-1",
+                    name = "设计纪要.md",
+                    localPath = tmpFile.absolutePath,
+                    size = tmpFile.length(),
+                    mime = "text/markdown"
+                )
+            )
+            val draftWithAtt = ComposerDraft(attachments = staged)
+            assertTrue("Attachment alone marks draft hasContent=true", draftWithAtt.hasContent)
+
+            val rawJson = serializeStagedAttachments(staged)
+            val restored = deserializeStagedAttachments(rawJson, verifyExists = true)
+            assertEquals(1, restored.size)
+            assertEquals("设计纪要.md", restored[0].name)
+
+            val uploadEntries = encodeStagedAttachmentsEntries(restored)
+            assertEquals(1, uploadEntries.size)
+            assertEquals("设计纪要.md", uploadEntries[0]["name"])
+            assertEquals("text/markdown", uploadEntries[0]["mime"])
+            assertTrue(uploadEntries[0]["data_base64"].orEmpty().isNotBlank())
+        } finally {
+            tmpFile.delete()
+        }
+    }
 }

@@ -10,6 +10,7 @@ import {parseTokensHint,runWinAgentTask} from './executors.mjs'
 import {buildWinGitArgs,buildWinGitPushEnv} from './git-credentials.mjs'
 import {execFileWinSafe} from './proc.mjs'
 import {getActiveWinReleases,runWinReleasePipeline} from './release.mjs'
+import {buildWinWorkerJarvisManifest,executeWinJarvisCapability} from './jarvis-capabilities.mjs'
 
 async function readJsonBody(req,maxBytes=4*1024*1024) {
   let size=0
@@ -80,6 +81,8 @@ export class WinWorkerServer {
     this.pendingCompletions=new Map() // taskId -> { hubBase, payload, attempts, lastAttemptAt }
     this.syncedPolicy=null
     this.policyVersion=''
+    this.jarvisConsumedNonces=new Set()
+    this.jarvisSnapshots=new Map()
     this.server=null
     this.heartbeatTimer=null
   }
@@ -262,6 +265,30 @@ export class WinWorkerServer {
           fs.renameSync(temporary,target)
         } finally {fs.rmSync(temporary,{force:true})}
       }
+      let syncedAttachmentBytes=0
+      for(const att of Array.isArray(payload.input_attachments) ? payload.input_attachments : []) {
+        if(typeof att?.name!=='string' || typeof att.content_base64!=='string') continue
+        const cleanName=att.name.trim()
+        if(!cleanName || cleanName.includes('..') || cleanName.includes('/') || cleanName.includes('\\') || cleanName.includes('\0')) continue
+        if(!/^[\p{L}\p{N}._()[\]-]{1,96}$/u.test(cleanName) || cleanName.startsWith('.')) continue
+        const b64=att.content_base64.replace(/\s+/g,'')
+        if(!b64 || b64.length%4===1 || !/^[A-Za-z0-9+/]+={0,2}$/.test(b64)) continue
+        const bytes=Buffer.from(b64,'base64')
+        if(!bytes.length || bytes.length>25*1024*1024) continue
+        if(syncedAttachmentBytes+bytes.length>50*1024*1024) break
+        const realWs=fs.realpathSync(wsPaths.workspace)
+        const inputs=path.join(realWs,'inputs')
+        fs.mkdirSync(inputs,{recursive:true,mode:0o700})
+        if(fs.realpathSync(inputs)!==inputs) throw new Error('输入目录禁止符号链接')
+        const target=path.resolve(inputs,cleanName)
+        if(!target.startsWith(inputs+path.sep)) continue
+        const temporary=path.join(inputs,'.'+randomUUID())
+        try {
+          fs.writeFileSync(temporary,bytes,{flag:'wx',mode:0o600})
+          fs.renameSync(temporary,target)
+          syncedAttachmentBytes+=bytes.length
+        } finally {fs.rmSync(temporary,{force:true})}
+      }
       for(const refDoc of Array.isArray(payload.referenced_documents) ? payload.referenced_documents : []) {
         if(typeof refDoc?.local_path!=='string' || typeof refDoc.content!=='string' || Buffer.byteLength(refDoc.content)>256*1024) continue
         const normRel=refDoc.local_path.replace(/\\/g,'/').replace(/^\/+/,'')
@@ -387,6 +414,19 @@ export class WinWorkerServer {
     if(url.pathname==='/worker/health' && req.method==='GET') {
       return {status:200,body:await this.healthSnapshot()}
     }
+    if(url.pathname==='/jarvis/v1/manifest' && req.method==='GET') {
+      return {status:200,body:buildWinWorkerJarvisManifest(this.cfg.nodeId)}
+    }
+    if(url.pathname==='/jarvis/v1/execute' && req.method==='POST') {
+      const data=await readJsonBody(req,2*1024*1024)
+      return executeWinJarvisCapability({
+        cfg:this.cfg,
+        healthSnapshotFn:()=>this.healthSnapshot(),
+        payload:data,
+        consumedNonces:this.jarvisConsumedNonces,
+        snapshots:this.jarvisSnapshots
+      })
+    }
     const statusMatch=url.pathname.match(/^\/worker\/tasks\/([^/]+)\/status$/)
     if(statusMatch && req.method==='GET') {
       const taskId=decodeURIComponent(statusMatch[1])
@@ -417,7 +457,7 @@ export class WinWorkerServer {
     }
     const syncRepository=url.pathname==='/worker/tasks/run-with-repository'
     if((url.pathname==='/worker/tasks/run' || syncRepository) && req.method==='POST') {
-      const data=await readJsonBody(req,(syncRepository ? 48 : 4)*1024*1024)
+      const data=await readJsonBody(req,(syncRepository ? 96 : 76)*1024*1024)
       const taskId=String(data.task_id || '').trim()
       const runId=String(data.run_id || '').trim()
       if(!taskId || !runId || !data.assignee) fail('缺少必填字段 task_id / run_id / assignee',400,'invalid_dispatch_payload')

@@ -460,6 +460,7 @@ export function runWorktreeTestGate(worktreePath,{repoDir=null}={}) {
     if(!testFiles.length) return {ran:false,passed:true,summary:'未发现测试文件'}
     const nodeExec=fs.existsSync(node22Bin) ? node22Bin : process.execPath
     const cleanEnv=buildReleaseEnv()
+    let hubPassSummary='全部'
     try {
       const out=execFileSync(nodeExec,['--test',...testFiles],{
         cwd:worktreePath,
@@ -470,11 +471,12 @@ export function runWorktreeTestGate(worktreePath,{repoDir=null}={}) {
         stdio:['ignore','pipe','pipe']
       })
       const passMatch=out.match(/(?:#|ℹ)\s*pass\s+(\d+)/)
-      return {ran:true,passed:true,summary:`单测门禁通过（${passMatch ? passMatch[1]+' 项' : '全部'}通过）`}
+      if(passMatch) hubPassSummary=`${passMatch[1]} 项`
     } catch(e) {
       const summary=summarizeTestGateFailure(e.stdout,e.stderr,e.message)
       fail(`落仓前单测门禁未通过，已阻断合入：\n${summary}`,409,'land_tests_failed')
     }
+    return {ran:true,passed:true,summary:`单测门禁通过（${hubPassSummary}通过）`}
   }
   // Support root node --test projects (including Vite/Web projects whose test or test:integration checks dist/)
   const rootPkgFile=path.join(worktreePath,'package.json')
@@ -650,7 +652,7 @@ export function landTaskWorktree(ledger,dispatcher,taskId,{actor='hub',runTests=
   }
 
   // 1. Run pre-land automated test suite inside the isolated worktree
-  const gate=runTests ? runWorktreeTestGate(wt,{repoDir:repo}) : {ran:false,passed:true,summary:'已跳过测试门禁'}
+  const gate=runTests ? runWorktreeTestGate(wt,{repoDir:repo,changedFiles}) : {ran:false,passed:true,summary:'已跳过测试门禁'}
 
   // 2. Ensure main repo has no conflicting uncommitted modifications on tracked files
   const mainDirty=git(repo,'status','--porcelain','--untracked-files=no').trim()
@@ -770,6 +772,7 @@ export async function runWorktreeTestGateAsync(worktreePath,{repoDir=null}={}) {
     if(!testFiles.length) return {ran:false,passed:true,summary:'未发现测试文件'}
     const nodeExec=fs.existsSync(node22Bin) ? node22Bin : process.execPath
     const cleanEnv=buildReleaseEnv()
+    let hubPassSummary='全部'
     try {
       const {stdout:out}=await execFileAsync(nodeExec,['--test',...testFiles],{
         cwd:worktreePath,
@@ -779,11 +782,12 @@ export async function runWorktreeTestGateAsync(worktreePath,{repoDir=null}={}) {
         maxBuffer:8*1024*1024
       })
       const passMatch=String(out || '').match(/(?:#|ℹ)\s*pass\s+(\d+)/)
-      return {ran:true,passed:true,summary:`单测门禁通过（${passMatch ? passMatch[1]+' 项' : '全部'}通过）`}
+      if(passMatch) hubPassSummary=`${passMatch[1]} 项`
     } catch(e) {
       const summary=summarizeTestGateFailure(e.stdout,e.stderr,e.message)
       fail(`落仓前单测门禁未通过，已阻断合入：\n${summary}`,409,'land_tests_failed')
     }
+    return {ran:true,passed:true,summary:`单测门禁通过（${hubPassSummary}通过）`}
   }
 
   const rootPkgFile=path.join(worktreePath,'package.json')
@@ -953,7 +957,7 @@ export async function landTaskWorktreeAsync(ledger,dispatcher,taskId,{actor='hub
   }
 
   // 1. Run pre-land automated test suite asynchronously without blocking Hub event loop
-  const gate=runTests ? await runWorktreeTestGateAsync(wt,{repoDir:repo}) : {ran:false,passed:true,summary:'已跳过测试门禁'}
+  const gate=runTests ? await runWorktreeTestGateAsync(wt,{repoDir:repo,changedFiles}) : {ran:false,passed:true,summary:'已跳过测试门禁'}
 
   // 2. Ensure main repo has no conflicting uncommitted modifications on tracked files
   const mainDirty=(await gitAsync(repo,'status','--porcelain','--untracked-files=no')).trim()
@@ -1245,6 +1249,8 @@ export async function runProjectBuildAndPackage({
   if(kind==='agent_console') {
     const norm=changedFiles.map(f=>String(f).replace(/^repository\//,''))
     const androidTouched=forceBuild || norm.length===0 || norm.some(f=>f.startsWith('android/'))
+    const summaryParts=[]
+
     if(androidTouched) {
       const androidDir=path.join(targetDir,'android')
       const gradlew=path.join(androidDir,'gradlew')
@@ -1261,10 +1267,12 @@ export async function runProjectBuildAndPackage({
         fs.copyFileSync(builtApk,path.join(outputsDir,destName))
         packaged.push(`outputs/${destName}`)
       }
-      summary=`Android 单测与 APK 重编完成 (v${ver})`
-    } else {
-      summary='Hub/Web 免构建模块更新，无需重编 Android APK'
+      summaryParts.push(`Android 单测与 APK 重编完成 (v${ver})`)
     }
+
+    summary=summaryParts.length
+      ? summaryParts.join('；')
+      : 'Hub/Web 免构建模块更新，无需重编 Android APK'
     return {ok:true,kind,summary,packaged,installedApp}
   }
 

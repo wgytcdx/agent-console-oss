@@ -7,8 +7,10 @@
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <link rel="apple-touch-icon" href="/favicon.svg">
 <link rel="stylesheet" href="/dashboard.css">
+<link rel="stylesheet" href="/jarvis-m1.css">
 <link rel="modulepreload" href="/dashboard.js">
 <script type="module" src="/dashboard.js"></script>
+<script type="module" src="/jarvis-m1.js"></script>
 </head>
 <body>
 <main>
@@ -23,6 +25,7 @@
       </div>
     </div>
     <div class="appearance topbar-actions" aria-label="快捷操作与个人设置">
+      <button id="open-jarvis-btn" type="button" class="btn outline sm" title="打开 Jarvis 统一 7 态任务中心与透明路由看板">Jarvis 看板</button>
       <button id="open-onboarding-btn" type="button" class="btn outline sm" hidden title="环境必要条件自检、一键复制智能体接入提示词与个人智能体注册"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg><span class="lbl-m">接入与插件</span></button>
       <button id="quick-create" type="button" class="btn primary sm" hidden>＋ 新建任务</button>
       <div class="notif-wrap" id="notif-wrap" hidden>
@@ -70,6 +73,7 @@
                 <button type="button" data-v="codex">Codex</button>
                 <button type="button" data-v="antigravity">Antigravity</button>
                 <button type="button" data-v="claude">Claude Code</button>
+                <button type="button" data-v="kettu">Kettu</button>
               </div>
             </div>
             <div class="avatar-setting-stack">
@@ -353,7 +357,41 @@
       <button id="composer-close" type="button" class="btn outline sm">收起 ✕</button>
     </div>
     <div id="c-expiring-preset-bar" class="expiring-preset-bar" hidden></div>
-    <textarea id="c-desc" class="composer-textarea" rows="5" placeholder="像与 AI 助手对话一样描述你要完成的任务…&#10;例如：为 agent-console 补充异常推送联调测试并检查边界情况"></textarea>
+    <div id="c-editor-shell" class="composer-editor-shell">
+      <div class="c-drop-overlay" aria-hidden="true">
+        <div class="c-drop-overlay-icon">
+          <svg class="ic" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+        </div>
+        <strong>松开鼠标插入至任务输入区（inputs/）</strong>
+        <span class="meta">支持图片与常规文件（Word / Excel / PPT / Markdown / PDF / CSV / TXT / ZIP，≤25MB/个）</span>
+      </div>
+      <div id="c-attach-shelf" class="c-attach-shelf" hidden>
+        <div class="c-attach-summary">
+          <div class="c-attach-summary-left">
+            <span id="c-att-summary-count" class="c-attach-count-pill"></span>
+            <span id="c-att-summary-breakdown" class="meta"></span>
+            <span class="c-quota-meter">
+              <span id="c-att-summary-size">0 KB / 50 MB</span>
+              <span class="c-quota-bar"><i id="c-att-quota-fill" class="c-quota-fill"></i></span>
+            </span>
+            <span id="c-att-err-badge" class="c-attach-err-pill" hidden></span>
+          </div>
+          <button id="c-clear-atts" type="button" class="btn ghost sm c-clear-atts-btn">清空附件</button>
+        </div>
+        <div id="c-attach-list" class="c-attach-list" role="list" aria-label="已添加的任务输入附件"></div>
+      </div>
+      <textarea id="c-desc" class="composer-textarea composer-textarea-clean" rows="5" placeholder="像与 AI 助手对话一样描述你要完成的任务（支持直接 ⌘+V 粘贴截图/本地文件，或点击左下角「＋」插入 Word、Excel、PPT、MD 等附件）…"></textarea>
+      <div class="c-editor-foot">
+        <div class="c-editor-foot-left">
+          <input id="c-attach-input" type="file" multiple hidden accept="image/*,.doc,.docx,.wps,.rtf,.xls,.xlsx,.csv,.tsv,.numbers,.ppt,.pptx,.key,.md,.markdown,.mdx,.pdf,.txt,.log,.json,.jsonl,.yaml,.yml,.toml,.xml,.sql,.html,.css,.zip,.tgz,.tar.gz">
+          <button id="c-plus-btn" type="button" class="c-plus-btn" title="选择本地图片或常规文件插入（Word / Excel / PPT / MD / PDF 等）">
+            <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+            <span>添加文件</span>
+          </button>
+          <span class="c-paste-hint">支持直接 <kbd class="c-kbd-chip">⌘V</kbd> 粘贴图片/文件<span class="wide-label"> · 支持拖拽 · 图片 / Word / Excel / PPT / MD / PDF（≤25MB/个，≤50MB/单）</span></span>
+        </div>
+      </div>
+    </div>
     <div class="composer-bar composer-bar-stacked">
       <div class="composer-row-primary">
         <label class="inline-field">

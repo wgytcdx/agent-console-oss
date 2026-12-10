@@ -6,16 +6,26 @@ import {createHash} from 'node:crypto'
 import {root,fail} from './config.mjs'
 import {redact} from './dispatch.mjs'
 import {isIgnoredArtifactPath} from './ledger.mjs'
-import {inspectNestedRepoChanges} from './worktree.mjs'
+import {inspectNestedRepoChanges,inspectNestedRepoChangesAsync} from './worktree.mjs'
+import {INPUT_EXT_SPECS,extractInputExt} from './input-attachments.mjs'
 
 const execFileAsync=promisify(execFile)
 const thumbInflight=new Map()
-let cachedRootInput='', cachedRootReal=''
+const rootRealCache=new Map()
 function resolveHubRoot(base=root) {
-  if(base===cachedRootInput && cachedRootReal) return cachedRootReal
+  const hit=rootRealCache.get(base)
+  if(hit) return hit
   const resolved=fs.realpathSync(base)
-  cachedRootInput=base
-  cachedRootReal=resolved
+  if(rootRealCache.size>=32) rootRealCache.clear()
+  rootRealCache.set(base,resolved)
+  return resolved
+}
+async function resolveHubRootAsync(base=root) {
+  const hit=rootRealCache.get(base)
+  if(hit) return hit
+  const resolved=await fs.promises.realpath(base)
+  if(rootRealCache.size>=32) rootRealCache.clear()
+  rootRealCache.set(base,resolved)
   return resolved
 }
 
@@ -80,7 +90,7 @@ const RAW_VIDEO_MIME={
   '.webm':'video/webm',
   '.mov':'video/quicktime'
 }
-const RAW_IMAGE_MAX_BYTES=20*1024*1024
+const RAW_IMAGE_MAX_BYTES=25*1024*1024
 const RAW_VIDEO_MAX_BYTES=256*1024*1024
 const PACKAGE_MAX_BYTES=1024*1024*1024
 
@@ -253,8 +263,9 @@ export function openTaskDownload(task,name,{keepFd=false}={}) {
   }
   if(real!==resolved || !real.startsWith(baseDir+path.sep)) fail('禁止访问符号链接或越界路径',403)
   const pkg=classifyPackageArtifact(normalized)
-  const ext=path.extname(normalized).toLowerCase()
-  const contentType=pkg?.mime || (Object.hasOwn(RAW_IMAGE_MIME,ext) ? RAW_IMAGE_MIME[ext] : null) || (Object.hasOwn(RAW_VIDEO_MIME,ext) ? RAW_VIDEO_MIME[ext] : null) || 'application/octet-stream'
+  const ext=extractInputExt(normalized)
+  const inputMime=ext && Object.hasOwn(INPUT_EXT_SPECS,ext) ? INPUT_EXT_SPECS[ext].mime : null
+  const contentType=pkg?.mime || (Object.hasOwn(RAW_IMAGE_MIME,ext) ? RAW_IMAGE_MIME[ext] : null) || (Object.hasOwn(RAW_VIDEO_MIME,ext) ? RAW_VIDEO_MIME[ext] : null) || inputMime || 'application/octet-stream'
   const fileName=path.basename(normalized)
   const asciiFallback=fileName.replace(/[^\x20-\x7e]/g,'_').replace(/["\\]/g,'_') || 'download.bin'
   const disposition=`attachment; filename="${asciiFallback}"; filename*=UTF-8''${encodeURIComponent(fileName)}`
@@ -279,9 +290,53 @@ export function openTaskDownload(task,name,{keepFd=false}={}) {
   }
 }
 
-export function buildTaskArtifactManifest(task,diffData=null) {
-  const ws=path.join(resolveHubRoot(root),'workspaces',task.id)
-  const cleanArts=(task.artifacts || []).filter(n=>n!=='TASK.md' && !n.startsWith('inputs/') && !isIgnoredArtifactPath(n))
+const TERMINAL_MANIFEST_STATUSES=new Set(['已通过','已打回'])
+const TERMINAL_MANIFEST_CACHE_MAX=256
+const MANIFEST_LSTAT_BATCH_SIZE=64
+const terminalManifestCache=new Map()
+const terminalManifestInflight=new Map()
+
+export function clearTaskArtifactManifestCache() {
+  terminalManifestCache.clear()
+}
+
+function getTerminalManifestCache(key) {
+  if(!key) return null
+  const hit=terminalManifestCache.get(key)
+  if(!hit) return null
+  terminalManifestCache.delete(key)
+  terminalManifestCache.set(key,hit)
+  return hit
+}
+
+function putTerminalManifestCache(key,value) {
+  if(!key) return
+  if(terminalManifestCache.has(key)) terminalManifestCache.delete(key)
+  terminalManifestCache.set(key,value)
+  while(terminalManifestCache.size>TERMINAL_MANIFEST_CACHE_MAX) {
+    const oldest=terminalManifestCache.keys().next().value
+    if(oldest===undefined) break
+    terminalManifestCache.delete(oldest)
+  }
+}
+
+function buildTerminalManifestCacheKey(task,cleanArts,diffData,baseRoot,opts={}) {
+  if(opts?.bypassCache===true) return null
+  if(!task || !TERMINAL_MANIFEST_STATUSES.has(task.status) || task.run_id) return null
+  const artsHash=createHash('sha1').update(cleanArts.join('\0')).digest('hex').slice(0,16)
+  let diffSig='0'
+  if(Array.isArray(diffData?.files) && diffData.files.length) {
+    const h=createHash('sha1')
+    for(const f of diffData.files) {
+      if(!f?.path) continue
+      h.update(`${f.path}\0${f.status || 'modified'}\0${f.old_path || ''}\0${f.additions || 0}\0${f.deletions || 0}\n`)
+    }
+    diffSig=`${diffData.files.length}:${h.digest('hex').slice(0,16)}`
+  }
+  return `${baseRoot}\0${task.id}\0${task.status}\0${task.status_version ?? ''}\0${task.updated_at ?? ''}\0${task.worktree_path ?? ''}\0${cleanArts.length}:${artsHash}\0${diffSig}`
+}
+
+function assembleTaskArtifactManifest({task,cleanArts,diffData,nested,statByArt}) {
   const gitMap=new Map()
   const deletedList=[]
 
@@ -303,7 +358,6 @@ export function buildTaskArtifactManifest(task,diffData=null) {
     }
   }
 
-  const nested=inspectNestedRepoChanges(ws)
   for(const [art,info] of nested.changesByArtifact.entries()) {
     if(!gitMap.has(art)) gitMap.set(art,info)
   }
@@ -317,17 +371,9 @@ export function buildTaskArtifactManifest(task,diffData=null) {
 
   for(const art of cleanArts) {
     seen.add(art)
-    let sizeBytes=null, mtimeMs=null
-    try {
-      const {baseDir,resolved}=resolveTaskFileCandidate(task,art)
-      if(resolved.startsWith(baseDir+path.sep)) {
-        const st=fs.lstatSync(resolved)
-        if(st.isFile() && !st.isSymbolicLink() && st.nlink===1) {
-          sizeBytes=st.size
-          mtimeMs=st.mtimeMs
-        }
-      }
-    } catch {}
+    const stInfo=statByArt.get(art)
+    const sizeBytes=stInfo?.sizeBytes ?? null
+    const mtimeMs=stInfo?.mtimeMs ?? null
 
     const ext=path.extname(art).toLowerCase()
     const imageMime=Object.hasOwn(RAW_IMAGE_MIME,ext) ? RAW_IMAGE_MIME[ext] : null
@@ -426,6 +472,131 @@ export function buildTaskArtifactManifest(task,diffData=null) {
     },
     packages,
     entries
+  }
+}
+
+async function statTaskArtifactAsync(task,art,baseRoot,wtReal) {
+  let normalized=art
+  const child=normalized.match(/^child-artifacts\/([a-f0-9-]{36})\/(outputs\/.+)$/i)
+  if(child && !task.artifacts?.includes(normalized)) return {sizeBytes:null,mtimeMs:null}
+  const ws=path.join(baseRoot,'workspaces',child?.[1] || task.id)
+  if(child) normalized=child[2]
+  const wsResolved=path.resolve(ws,normalized)
+  if(!wsResolved.startsWith(ws+path.sep)) return {sizeBytes:null,mtimeMs:null}
+  try {
+    const st=await fs.promises.lstat(wsResolved)
+    if(st.isFile() && !st.isSymbolicLink() && st.nlink===1) {
+      return {sizeBytes:st.size,mtimeMs:st.mtimeMs}
+    }
+    return {sizeBytes:null,mtimeMs:null}
+  } catch {}
+  if(normalized.startsWith('repository/') && wtReal) {
+    const rel=normalized.slice('repository/'.length)
+    const wtResolved=path.resolve(wtReal,rel)
+    if(wtResolved.startsWith(wtReal+path.sep)) {
+      try {
+        const st=await fs.promises.lstat(wtResolved)
+        if(st.isFile() && !st.isSymbolicLink() && st.nlink===1) {
+          return {sizeBytes:st.size,mtimeMs:st.mtimeMs}
+        }
+      } catch {}
+    }
+  }
+  return {sizeBytes:null,mtimeMs:null}
+}
+
+async function statArtifactsBatchedAsync(task,cleanArts,baseRoot) {
+  const statByArt=new Map()
+  if(!cleanArts.length) return statByArt
+  let wtReal=null
+  if(task.worktree_path) {
+    try {wtReal=await fs.promises.realpath(task.worktree_path)} catch {}
+  }
+  for(let i=0;i<cleanArts.length;i+=MANIFEST_LSTAT_BATCH_SIZE) {
+    const chunk=cleanArts.slice(i,i+MANIFEST_LSTAT_BATCH_SIZE)
+    const results=await Promise.all(chunk.map(art=>statTaskArtifactAsync(task,art,baseRoot,wtReal)))
+    for(let j=0;j<chunk.length;j++) {
+      statByArt.set(chunk[j],results[j])
+    }
+  }
+  return statByArt
+}
+
+const NON_TERMINAL_NESTED_CACHE_MAX_AGE_MS=5000
+
+function buildNestedInspectOpts(task,opts={}) {
+  if(opts?.nestedInspectOpts && typeof opts.nestedInspectOpts==='object') {
+    return opts.nestedInspectOpts
+  }
+  const scopeToken=`${task?.status || ''}:${task?.status_version ?? ''}:${task?.updated_at ?? ''}`
+  const isTerminal=Boolean(task && TERMINAL_MANIFEST_STATUSES.has(task.status) && !task.run_id)
+  if(isTerminal) {
+    return {maxAgeMs:Infinity,scopeToken}
+  }
+  const maxAgeMs=typeof opts?.nonTerminalNestedMaxAgeMs==='number' && Number.isFinite(opts.nonTerminalNestedMaxAgeMs) && opts.nonTerminalNestedMaxAgeMs>=0
+    ? opts.nonTerminalNestedMaxAgeMs
+    : NON_TERMINAL_NESTED_CACHE_MAX_AGE_MS
+  return {maxAgeMs,scopeToken}
+}
+
+export function buildTaskArtifactManifest(task,diffData=null,opts={}) {
+  const baseRoot=opts?.hubRoot ? resolveHubRoot(opts.hubRoot) : resolveHubRoot(root)
+  const cleanArts=(task.artifacts || []).filter(n=>n!=='TASK.md' && !n.startsWith('inputs/') && !isIgnoredArtifactPath(n))
+  const cacheKey=buildTerminalManifestCacheKey(task,cleanArts,diffData,baseRoot,opts)
+  const cached=getTerminalManifestCache(cacheKey)
+  if(cached) return cached
+
+  const ws=path.join(baseRoot,'workspaces',task.id)
+  const nested=inspectNestedRepoChanges(ws,buildNestedInspectOpts(task,opts))
+  const statByArt=new Map()
+
+  for(const art of cleanArts) {
+    let sizeBytes=null, mtimeMs=null
+    try {
+      const {baseDir,resolved}=resolveTaskFileCandidate(task,art,baseRoot)
+      if(resolved.startsWith(baseDir+path.sep)) {
+        const st=fs.lstatSync(resolved)
+        if(st.isFile() && !st.isSymbolicLink() && st.nlink===1) {
+          sizeBytes=st.size
+          mtimeMs=st.mtimeMs
+        }
+      }
+    } catch {}
+    statByArt.set(art,{sizeBytes,mtimeMs})
+  }
+
+  const manifest=assembleTaskArtifactManifest({task,cleanArts,diffData,nested,statByArt})
+  putTerminalManifestCache(cacheKey,manifest)
+  return manifest
+}
+
+export async function buildTaskArtifactManifestAsync(task,diffData=null,opts={}) {
+  const baseRoot=opts?.hubRoot ? await resolveHubRootAsync(opts.hubRoot) : await resolveHubRootAsync(root)
+  const cleanArts=(task.artifacts || []).filter(n=>n!=='TASK.md' && !n.startsWith('inputs/') && !isIgnoredArtifactPath(n))
+  const cacheKey=buildTerminalManifestCacheKey(task,cleanArts,diffData,baseRoot,opts)
+  const cached=getTerminalManifestCache(cacheKey)
+  if(cached) return cached
+  if(cacheKey && terminalManifestInflight.has(cacheKey)) {
+    return terminalManifestInflight.get(cacheKey)
+  }
+
+  const job=(async()=>{
+    const ws=path.join(baseRoot,'workspaces',task.id)
+    const nestedOpts=buildNestedInspectOpts(task,opts)
+    const [nested,statByArt]=await Promise.all([
+      inspectNestedRepoChangesAsync(ws,nestedOpts),
+      statArtifactsBatchedAsync(task,cleanArts,baseRoot)
+    ])
+    const manifest=assembleTaskArtifactManifest({task,cleanArts,diffData,nested,statByArt})
+    putTerminalManifestCache(cacheKey,manifest)
+    return manifest
+  })()
+
+  if(cacheKey) terminalManifestInflight.set(cacheKey,job)
+  try {
+    return await job
+  } finally {
+    if(cacheKey) terminalManifestInflight.delete(cacheKey)
   }
 }
 

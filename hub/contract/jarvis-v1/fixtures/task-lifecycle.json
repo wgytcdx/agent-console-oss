@@ -1,0 +1,690 @@
+[
+  {
+    "contract_version": "1.0",
+    "task_id": "jtask-001-created",
+    "idempotency_key": "idem-001-created",
+    "seq": 101,
+    "status": "created",
+    "hub_status": "待拆解",
+    "external_conversation_id": null,
+    "agent_session_id": null,
+    "original_prompt": "看看我电脑哪个目录最占磁盘空间",
+    "source_surface": "mac",
+    "context_meta": {
+      "app_name": "Finder",
+      "window_title": "Downloads",
+      "selected_text": null,
+      "page_url": null,
+      "captured_at": "2026-12-09T00:10:00Z",
+      "user_confirmed_context": true
+    },
+    "attachments": [],
+    "routing_decision": null,
+    "executor_ref": null,
+    "progress_summary": {
+      "current_step": "已接收请求，等待路由决策",
+      "percent": 0,
+      "timeline_events": [
+        {
+          "at": "2026-12-09T00:10:00Z",
+          "stage": "created",
+          "summary": "从 Mac 全局浮窗创建任务"
+        }
+      ],
+      "subtask_states": []
+    },
+    "final_result": null,
+    "quota_usage": {
+      "pool_name": "none",
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "estimated_cost_usd": 0,
+      "quota_pct_delta": 0,
+      "duration_ms": 0,
+      "breakdown": []
+    },
+    "failure_info": null,
+    "pending_confirmation": null,
+    "orchestration_view": null,
+    "created_at": "2026-12-09T00:10:00Z",
+    "updated_at": "2026-12-09T00:10:00Z",
+    "routed_at": null,
+    "started_at": null,
+    "completed_at": null
+  },
+  {
+    "contract_version": "1.0",
+    "task_id": "jtask-002-routed",
+    "idempotency_key": "idem-002-routed",
+    "seq": 102,
+    "status": "routed",
+    "hub_status": "已分派",
+    "external_conversation_id": "conv-codex-002",
+    "agent_session_id": null,
+    "original_prompt": "帮我排查这个构建脚本报错截图并给出修复补丁",
+    "source_surface": "mac",
+    "context_meta": {
+      "app_name": "Terminal",
+      "window_title": "zsh — jarvis",
+      "selected_text": "swift build failed with missing plugin",
+      "page_url": null,
+      "captured_at": "2026-12-09T00:11:00Z",
+      "user_confirmed_context": true
+    },
+    "attachments": [
+      {
+        "id": "att-002-1",
+        "kind": "screenshot",
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "size_bytes": 248320,
+        "storage_ref": "inputs/20261209/att-002-1.png",
+        "mime_type": "image/png",
+        "sensitivity": "sensitive",
+        "exif_stripped": true
+      }
+    ],
+    "routing_decision": {
+      "task_type": "coding",
+      "target_executor": "codex",
+      "reason_text": "涉及构建报错排查与代码补丁生成，且 Codex 短窗额度充足（78%），优先派给 Codex",
+      "candidates": [
+        {
+          "executor_id": "codex",
+          "model_id": "auto/gpt-6.2-sol",
+          "channel": "magpie",
+          "score": 95,
+          "eligible": true,
+          "note": "代码排查主力，5h 余量 78%"
+        },
+        {
+          "executor_id": "gemini",
+          "model_id": "antigravity/gemini-4-neon-high",
+          "channel": "agy",
+          "score": 86,
+          "eligible": true,
+          "note": "备选多模态编程通道"
+        }
+      ],
+      "manual_override": false,
+      "orchestration_mode": "none",
+      "cloud_egress_disclosure": {
+        "will_send_to_cloud": true,
+        "contains_sensitive_data": true,
+        "target_provider": "magpie/codex",
+        "target_model": "auto/gpt-6.2-sol",
+        "disclosure_banner": "[即将外发云端: auto/gpt-6.2-sol (magpie/codex)]",
+        "local_fallback_available": true
+      }
+    },
+    "executor_ref": {
+      "executor_id": "codex",
+      "executor_type": "agent",
+      "model_id": "auto/gpt-6.2-sol",
+      "node_id": "mac-primary",
+      "channel": "magpie"
+    },
+    "progress_summary": {
+      "current_step": "已派单至 Codex，等待执行器接单",
+      "percent": 15,
+      "timeline_events": [
+        {
+          "at": "2026-12-09T00:11:00Z",
+          "stage": "created",
+          "summary": "创建带截图上下文的编程任务"
+        },
+        {
+          "at": "2026-12-09T00:11:01Z",
+          "stage": "routed",
+          "summary": "已路由至 Codex 并标注外发云端提示"
+        }
+      ],
+      "subtask_states": []
+    },
+    "final_result": null,
+    "quota_usage": {
+      "pool_name": "codex-magpie",
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "estimated_cost_usd": 0,
+      "quota_pct_delta": 0,
+      "duration_ms": 1000,
+      "breakdown": []
+    },
+    "failure_info": null,
+    "pending_confirmation": null,
+    "orchestration_view": null,
+    "created_at": "2026-12-09T00:11:00Z",
+    "updated_at": "2026-12-09T00:11:01Z",
+    "routed_at": "2026-12-09T00:11:01Z",
+    "started_at": null,
+    "completed_at": null
+  },
+  {
+    "contract_version": "1.0",
+    "task_id": "jtask-003-running",
+    "idempotency_key": "idem-003-running",
+    "seq": 103,
+    "status": "running",
+    "hub_status": "执行中",
+    "external_conversation_id": "conv-orch-003",
+    "agent_session_id": "sess-orch-003",
+    "original_prompt": "@双盲 对比本地缓存方案 A 和方案 B 的内存占用与一致性风险",
+    "source_surface": "mac",
+    "context_meta": {
+      "app_name": null,
+      "window_title": null,
+      "selected_text": null,
+      "page_url": null,
+      "captured_at": null,
+      "user_confirmed_context": false
+    },
+    "attachments": [],
+    "routing_decision": {
+      "task_type": "complex_evaluation",
+      "target_executor": "orchestrator:blind",
+      "reason_text": "用户显式发起 @双盲 指令，按 DEC-03 方案 A1 物理隔离并发派发 Codex 与 Gemini(本机 agy)，完成后由本地 dsh 匿名汇总",
+      "candidates": [
+        {
+          "executor_id": "codex",
+          "model_id": "auto/gpt-6.2-sol",
+          "channel": "magpie",
+          "score": 95,
+          "eligible": true,
+          "note": "双盲独立评估方 A"
+        },
+        {
+          "executor_id": "gemini",
+          "model_id": "antigravity/gemini-4-neon-high",
+          "channel": "agy",
+          "score": 92,
+          "eligible": true,
+          "note": "双盲独立评估方 B（本机 agy）"
+        }
+      ],
+      "manual_override": true,
+      "orchestration_mode": "blind",
+      "cloud_egress_disclosure": {
+        "will_send_to_cloud": true,
+        "contains_sensitive_data": false,
+        "target_provider": "codex+agy",
+        "target_model": "auto/gpt-6.2-sol + antigravity/gemini-4-neon-high",
+        "disclosure_banner": null,
+        "local_fallback_available": true
+      }
+    },
+    "executor_ref": {
+      "executor_id": "orchestrator:blind",
+      "executor_type": "orchestration",
+      "model_id": null,
+      "node_id": "mac-primary",
+      "channel": "local-orchestrator"
+    },
+    "progress_summary": {
+      "current_step": "双盲并行执行中（Codex 与 Gemini 物理隔离互不可见）",
+      "percent": 50,
+      "timeline_events": [
+        {
+          "at": "2026-12-09T00:12:00Z",
+          "stage": "created",
+          "summary": "解析 @双盲 编排指令"
+        },
+        {
+          "at": "2026-12-09T00:12:02Z",
+          "stage": "running",
+          "summary": "已并行派发 Codex 与 Gemini(agy) 隔离分支"
+        }
+      ],
+      "subtask_states": [
+        {
+          "subtask_id": "jtask-003-side-a",
+          "role": "blind_side_a",
+          "executor_ref": {
+            "executor_id": "codex",
+            "executor_type": "agent",
+            "model_id": "auto/gpt-6.2-sol",
+            "node_id": "mac-primary",
+            "channel": "magpie"
+          },
+          "status": "completed",
+          "duration_ms": 18400
+        },
+        {
+          "subtask_id": "jtask-003-side-b",
+          "role": "blind_side_b",
+          "executor_ref": {
+            "executor_id": "gemini",
+            "executor_type": "agent",
+            "model_id": "antigravity/gemini-4-neon-high",
+            "node_id": "mac-primary",
+            "channel": "agy"
+          },
+          "status": "running",
+          "duration_ms": 21000
+        }
+      ]
+    },
+    "final_result": null,
+    "quota_usage": {
+      "pool_name": "orchestration-mixed",
+      "input_tokens": 3200,
+      "output_tokens": 1800,
+      "estimated_cost_usd": 0.04,
+      "quota_pct_delta": 0.4,
+      "duration_ms": 21000,
+      "breakdown": [
+        {
+          "participant_id": "side_a",
+          "executor_id": "codex",
+          "pool_name": "codex-magpie",
+          "input_tokens": 3200,
+          "output_tokens": 1800,
+          "estimated_cost_usd": 0.04,
+          "quota_pct_delta": 0.4,
+          "duration_ms": 18400
+        }
+      ]
+    },
+    "failure_info": null,
+    "pending_confirmation": null,
+    "orchestration_view": null,
+    "created_at": "2026-12-09T00:12:00Z",
+    "updated_at": "2026-12-09T00:12:21Z",
+    "routed_at": "2026-12-09T00:12:01Z",
+    "started_at": "2026-12-09T00:12:02Z",
+    "completed_at": null
+  },
+  {
+    "contract_version": "1.0",
+    "task_id": "jtask-004-awaiting-confirm",
+    "idempotency_key": "idem-004-awaiting-confirm",
+    "seq": 104,
+    "status": "awaiting_confirmation",
+    "hub_status": "已分派",
+    "external_conversation_id": "conv-mac-004",
+    "agent_session_id": null,
+    "original_prompt": "清理 ~/Downloads 里超过 30 天的 12 个旧安装包（共 1.8 GB）",
+    "source_surface": "android",
+    "context_meta": {
+      "app_name": "Jarvis Android",
+      "window_title": null,
+      "selected_text": null,
+      "page_url": null,
+      "captured_at": "2026-12-09T00:13:00Z",
+      "user_confirmed_context": false
+    },
+    "attachments": [],
+    "routing_decision": {
+      "task_type": "device_action",
+      "target_executor": "mac-local-executor",
+      "reason_text": "涉及 Mac 本机删除文件动作，命中 L3 高风险硬拦截，挂起等待用户明确确认",
+      "candidates": [
+        {
+          "executor_id": "mac-local-executor",
+          "model_id": null,
+          "channel": "loopback_http_ws",
+          "score": 100,
+          "eligible": true,
+          "note": "仅本机受控白名单执行器允许操作本地目录"
+        }
+      ],
+      "manual_override": false,
+      "orchestration_mode": "none",
+      "cloud_egress_disclosure": {
+        "will_send_to_cloud": false,
+        "contains_sensitive_data": false,
+        "target_provider": null,
+        "target_model": null,
+        "disclosure_banner": null,
+        "local_fallback_available": true
+      }
+    },
+    "executor_ref": {
+      "executor_id": "mac-local-executor",
+      "executor_type": "device",
+      "model_id": null,
+      "node_id": "mac-primary",
+      "channel": "loopback_http_ws"
+    },
+    "progress_summary": {
+      "current_step": "已扫描 12 个候选文件（1.8 GB），命中 L3 删除审批挂起等待确认",
+      "percent": 40,
+      "timeline_events": [
+        {
+          "at": "2026-12-09T00:13:00Z",
+          "stage": "created",
+          "summary": "从安卓端发起 Mac 磁盘清理请求"
+        },
+        {
+          "at": "2026-12-09T00:13:03Z",
+          "stage": "awaiting_confirmation",
+          "summary": "L3 删除动作已硬拦截，等待用户点击确认（5 分钟超时自动拒绝）"
+        }
+      ],
+      "subtask_states": []
+    },
+    "final_result": null,
+    "quota_usage": {
+      "pool_name": "local-device",
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "estimated_cost_usd": 0,
+      "quota_pct_delta": 0,
+      "duration_ms": 3000,
+      "breakdown": []
+    },
+    "failure_info": null,
+    "pending_confirmation": {
+      "confirmation_id": "cfm-004-l3",
+      "step_id": "step-trash-downloads",
+      "risk_level": "L3",
+      "target_device_id": "mac-primary",
+      "action_scope": {
+        "capability_id": "mac.files.trash",
+        "targets": [
+          "~/Downloads/old-installer-1.dmg",
+          "~/Downloads/old-installer-2.pkg"
+        ],
+        "summary": "将 ~/Downloads 中 12 个超过 30 天的旧安装包（共 1.8 GB）移入废纸篓",
+        "irreversible": true,
+        "estimated_cost_usd": 0
+      },
+      "action_scope_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "expires_at": "2026-12-09T00:18:03Z",
+      "fail_closed": true
+    },
+    "orchestration_view": null,
+    "created_at": "2026-12-09T00:13:00Z",
+    "updated_at": "2026-12-09T00:13:03Z",
+    "routed_at": "2026-12-09T00:13:01Z",
+    "started_at": "2026-12-09T00:13:02Z",
+    "completed_at": null
+  },
+  {
+    "contract_version": "1.0",
+    "task_id": "jtask-005-completed",
+    "idempotency_key": "idem-005-completed",
+    "seq": 105,
+    "status": "completed",
+    "hub_status": "已通过",
+    "external_conversation_id": "conv-dsh-005",
+    "agent_session_id": "sess-dsh-005",
+    "original_prompt": "@本地 总结当前 Magpie 配额水位并给出今日优先消耗建议",
+    "source_surface": "web",
+    "context_meta": {
+      "app_name": "Web Dashboard",
+      "window_title": "Jarvis 看板",
+      "selected_text": null,
+      "page_url": "http://127.0.0.1:42861/",
+      "captured_at": "2026-12-09T00:14:00Z",
+      "user_confirmed_context": false
+    },
+    "attachments": [],
+    "routing_decision": {
+      "task_type": "simple_qa",
+      "target_executor": "dsh",
+      "reason_text": "用户指定 @本地 隐私模式，网络出口硬锁定本机回环，直接由本地 dsh 结合 Magpie 实时水位汇总",
+      "candidates": [
+        {
+          "executor_id": "dsh",
+          "model_id": "local/dsh",
+          "channel": "local-loopback",
+          "score": 100,
+          "eligible": true,
+          "note": "@本地 模式 0 字节外发云端"
+        }
+      ],
+      "manual_override": true,
+      "orchestration_mode": "local",
+      "cloud_egress_disclosure": {
+        "will_send_to_cloud": false,
+        "contains_sensitive_data": false,
+        "target_provider": null,
+        "target_model": null,
+        "disclosure_banner": null,
+        "local_fallback_available": true
+      }
+    },
+    "executor_ref": {
+      "executor_id": "dsh",
+      "executor_type": "agent",
+      "model_id": "local/dsh",
+      "node_id": "mac-primary",
+      "channel": "local-loopback"
+    },
+    "progress_summary": {
+      "current_step": "已完成本地汇总",
+      "percent": 100,
+      "timeline_events": [
+        {
+          "at": "2026-12-09T00:14:00Z",
+          "stage": "created",
+          "summary": "从网页看板发起 @本地 额度总结任务"
+        },
+        {
+          "at": "2026-12-09T00:14:04Z",
+          "stage": "completed",
+          "summary": "本地 dsh 0 字节上云完成总结"
+        }
+      ],
+      "subtask_states": []
+    },
+    "final_result": {
+      "summary_markdown": "当前各池水位健康：Codex 5h 余量 78%，Antigravity Gemini 余量 84%，建议优先消耗 36 小时内到期的体验池。",
+      "artifacts": [
+        {
+          "id": "art-005-1",
+          "kind": "report",
+          "storage_ref": "outputs/jtask-005-completed/quota-brief.md",
+          "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "size_bytes": 1024,
+          "mime_type": "text/markdown"
+        }
+      ],
+      "comparison_matrix": null,
+      "reversible_snapshot_id": null
+    },
+    "quota_usage": {
+      "pool_name": "dsh-local",
+      "input_tokens": 640,
+      "output_tokens": 310,
+      "estimated_cost_usd": 0,
+      "quota_pct_delta": 0,
+      "duration_ms": 4000,
+      "breakdown": []
+    },
+    "failure_info": null,
+    "pending_confirmation": null,
+    "orchestration_view": null,
+    "created_at": "2026-12-09T00:14:00Z",
+    "updated_at": "2026-12-09T00:14:04Z",
+    "routed_at": "2026-12-09T00:14:00Z",
+    "started_at": "2026-12-09T00:14:01Z",
+    "completed_at": "2026-12-09T00:14:04Z"
+  },
+  {
+    "contract_version": "1.0",
+    "task_id": "jtask-006-failed",
+    "idempotency_key": "idem-006-failed",
+    "seq": 106,
+    "status": "failed",
+    "hub_status": "已打回",
+    "external_conversation_id": "conv-gemini-006",
+    "agent_session_id": null,
+    "original_prompt": "@gemini 帮我生成一份 React 组件重构对比方案",
+    "source_surface": "mac",
+    "context_meta": {
+      "app_name": null,
+      "window_title": null,
+      "selected_text": null,
+      "page_url": null,
+      "captured_at": null,
+      "user_confirmed_context": false
+    },
+    "attachments": [],
+    "routing_decision": {
+      "task_type": "coding",
+      "target_executor": "gemini",
+      "reason_text": "用户通过 @gemini 手动指定执行者，已覆盖自动路由（走本机 agy 通道）",
+      "candidates": [
+        {
+          "executor_id": "gemini",
+          "model_id": "antigravity/gemini-4-neon-high",
+          "channel": "agy",
+          "score": 100,
+          "eligible": true,
+          "note": "手动指定目标"
+        }
+      ],
+      "manual_override": true,
+      "orchestration_mode": "target_agent",
+      "cloud_egress_disclosure": null
+    },
+    "executor_ref": {
+      "executor_id": "gemini",
+      "executor_type": "agent",
+      "model_id": "antigravity/gemini-4-neon-high",
+      "node_id": "mac-primary",
+      "channel": "agy"
+    },
+    "progress_summary": {
+      "current_step": "执行失败：上游触发 429 限流保护",
+      "percent": 30,
+      "timeline_events": [
+        {
+          "at": "2026-12-09T00:15:00Z",
+          "stage": "routed",
+          "summary": "直派至 Gemini (本机 agy)"
+        },
+        {
+          "at": "2026-12-09T00:15:18Z",
+          "stage": "failed",
+          "summary": "通道触发 429 限流，因用户手动指定未擅自偷换，已生成备选重试路径"
+        }
+      ],
+      "subtask_states": []
+    },
+    "final_result": null,
+    "quota_usage": {
+      "pool_name": "antigravity",
+      "input_tokens": 1100,
+      "output_tokens": 0,
+      "estimated_cost_usd": 0,
+      "quota_pct_delta": 0,
+      "duration_ms": 18000,
+      "breakdown": []
+    },
+    "failure_info": {
+      "category": "quota",
+      "code": "UPSTREAM_RATE_LIMITED_429",
+      "reason_text": "Gemini (agy) 通道触发 429 限流，因任务为 @gemini 手动指定未擅自切换，请选择原路重试、改派 Claude/Codex 或切 @本地",
+      "retry_options": [
+        {
+          "action_id": "retry_same",
+          "label": "原路重试 Gemini (agy)",
+          "target_executor": "gemini",
+          "mode": "target_agent"
+        },
+        {
+          "action_id": "switch_executor",
+          "label": "改派 Claude 替补执行",
+          "target_executor": "claude",
+          "mode": "target_agent"
+        },
+        {
+          "action_id": "switch_local",
+          "label": "改用 @本地 (dsh) 继续",
+          "target_executor": "dsh",
+          "mode": "local"
+        }
+      ]
+    },
+    "pending_confirmation": null,
+    "orchestration_view": null,
+    "created_at": "2026-12-09T00:15:00Z",
+    "updated_at": "2026-12-09T00:15:18Z",
+    "routed_at": "2026-12-09T00:15:00Z",
+    "started_at": "2026-12-09T00:15:01Z",
+    "completed_at": "2026-12-09T00:15:18Z"
+  },
+  {
+    "contract_version": "1.0",
+    "task_id": "jtask-007-cancelled",
+    "idempotency_key": "idem-007-cancelled",
+    "seq": 107,
+    "status": "cancelled",
+    "hub_status": "已取消",
+    "external_conversation_id": null,
+    "agent_session_id": null,
+    "original_prompt": "删除旧备份归档目录",
+    "source_surface": "mac",
+    "context_meta": {
+      "app_name": "Finder",
+      "window_title": "Archives",
+      "selected_text": null,
+      "page_url": null,
+      "captured_at": "2026-12-09T00:16:00Z",
+      "user_confirmed_context": true
+    },
+    "attachments": [],
+    "routing_decision": {
+      "task_type": "device_action",
+      "target_executor": "mac-local-executor",
+      "reason_text": "涉及 L3 删除目录操作，需用户明确确认后执行",
+      "candidates": [
+        {
+          "executor_id": "mac-local-executor",
+          "model_id": null,
+          "channel": "loopback_http_ws",
+          "score": 100,
+          "eligible": true,
+          "note": "本机受控执行器"
+        }
+      ],
+      "manual_override": false,
+      "orchestration_mode": "none",
+      "cloud_egress_disclosure": null
+    },
+    "executor_ref": {
+      "executor_id": "mac-local-executor",
+      "executor_type": "device",
+      "model_id": null,
+      "node_id": "mac-primary",
+      "channel": "loopback_http_ws"
+    },
+    "progress_summary": {
+      "current_step": "用户拒绝 L3 确认，任务已安全取消",
+      "percent": 100,
+      "timeline_events": [
+        {
+          "at": "2026-12-09T00:16:00Z",
+          "stage": "awaiting_confirmation",
+          "summary": "L3 删除操作挂起待确认"
+        },
+        {
+          "at": "2026-12-09T00:16:12Z",
+          "stage": "cancelled",
+          "summary": "用户主动拒绝并取消执行，未产生文件变更"
+        }
+      ],
+      "subtask_states": []
+    },
+    "final_result": null,
+    "quota_usage": {
+      "pool_name": "local-device",
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "estimated_cost_usd": 0,
+      "quota_pct_delta": 0,
+      "duration_ms": 12000,
+      "breakdown": []
+    },
+    "failure_info": null,
+    "pending_confirmation": null,
+    "orchestration_view": null,
+    "created_at": "2026-12-09T00:16:00Z",
+    "updated_at": "2026-12-09T00:16:12Z",
+    "routed_at": "2026-12-09T00:16:00Z",
+    "started_at": null,
+    "completed_at": "2026-12-09T00:16:12Z"
+  }
+]

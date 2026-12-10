@@ -5,12 +5,76 @@ import http from 'node:http'
 import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
+import {spawn} from 'node:child_process'
 import {once} from 'node:events'
 import {fileURLToPath} from 'node:url'
 import {setTimeout as sleep} from 'node:timers/promises'
 import {WinWorkerSupervisor} from '../../win-worker/src/supervisor.mjs'
 
 const repoRoot=path.resolve(fileURLToPath(new URL('../../',import.meta.url)))
+
+function isPidAlive(pid) {
+  if(!Number.isInteger(pid) || pid<=0) return false
+  try {
+    process.kill(pid,0)
+    return true
+  } catch(err) {
+    return err?.code==='EPERM'
+  }
+}
+
+function createTrackedSpawner(trackedChildren,trackedPids) {
+  return (cmd,args,opts)=>{
+    const child=spawn(cmd,args,opts)
+    trackedChildren.add(child)
+    if(Number.isInteger(child.pid) && child.pid>0) trackedPids.add(child.pid)
+    child.once('exit',()=>{
+      trackedChildren.delete(child)
+    })
+    return child
+  }
+}
+
+function forceKillTrackedSync(trackedChildren,trackedPids,stopFile=null) {
+  if(stopFile) {
+    try {fs.writeFileSync(stopFile,'stop\n','utf8')} catch {}
+  }
+  for(const child of [...trackedChildren]) {
+    try {child.stdout?.destroy()} catch {}
+    try {child.stderr?.destroy()} catch {}
+    try {child.unref?.()} catch {}
+    if(child.exitCode===null && child.signalCode===null) {
+      try {child.kill('SIGKILL')} catch {}
+    }
+    if(Number.isInteger(child.pid) && child.pid>0) {
+      try {process.kill(child.pid,'SIGKILL')} catch {}
+    }
+  }
+  for(const pid of trackedPids) {
+    if(isPidAlive(pid)) {
+      try {process.kill(pid,'SIGKILL')} catch {}
+    }
+  }
+}
+
+async function reapTrackedChildren(trackedChildren,trackedPids,{stopFile=null,timeoutMs=1500}={}) {
+  forceKillTrackedSync(trackedChildren,trackedPids,stopFile)
+  const deadline=Date.now()+timeoutMs
+  while(Date.now()<deadline) {
+    let anyAlive=false
+    for(const pid of trackedPids) {
+      if(isPidAlive(pid)) {
+        anyAlive=true
+        try {process.kill(pid,'SIGKILL')} catch {}
+      }
+    }
+    if(!anyAlive) break
+    await new Promise(resolve=>{
+      const timer=setTimeout(resolve,25)
+      timer.unref?.()
+    })
+  }
+}
 
 async function getFreePort() {
   const srv=net.createServer()
@@ -58,12 +122,36 @@ test('#4: Windows 原生双层看门狗与计划任务脚本满足隔离进程�
 
 test('#4: 手动 SIGKILL 杀进程实测：WinWorkerSupervisor 自动拉起新 PID、恢复 /worker/health 与心跳并继续接单',async t=>{
   const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'ac-item4-sup-'))
-  t.after(()=>fs.rmSync(tmp,{recursive:true,force:true}))
+  const trackedChildren=new Set()
+  const trackedPids=new Set()
+  let supervisor=null
+  let hubServer=null
+  const emergencyKill=()=>forceKillTrackedSync(trackedChildren,trackedPids)
+  process.once('exit',emergencyKill)
+
+  t.after(async()=>{
+    process.off('exit',emergencyKill)
+    try {
+      if(supervisor) await supervisor.stop()
+    } catch {}
+    try {
+      await reapTrackedChildren(trackedChildren,trackedPids)
+    } catch {}
+    try {
+      if(hubServer) {
+        hubServer.closeAllConnections?.()
+        await new Promise(resolve=>hubServer.close(resolve))
+      }
+    } catch {}
+    try {
+      fs.rmSync(tmp,{recursive:true,force:true})
+    } catch {}
+  })
 
   const token='w'.repeat(40)
   let heartbeats=0
   const completions=[]
-  const hubServer=http.createServer(async(req,res)=>{
+  hubServer=http.createServer(async(req,res)=>{
     const chunks=[]
     for await(const c of req) chunks.push(c)
     const body=chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {}
@@ -74,10 +162,6 @@ test('#4: 手动 SIGKILL 杀进程实测：WinWorkerSupervisor 自动拉起新 P
     res.end(out)
   })
   await new Promise(resolve=>hubServer.listen(0,'127.0.0.1',resolve))
-  t.after(async()=>{
-    hubServer.closeAllConnections?.()
-    await new Promise(resolve=>hubServer.close(resolve))
-  })
   const hubPort=hubServer.address().port
   const workerPort=await getFreePort()
 
@@ -94,15 +178,15 @@ test('#4: 手动 SIGKILL 杀进程实测：WinWorkerSupervisor 自动拉起新 P
     gitBinary:'/usr/bin/git'
   },null,2))
 
-  const supervisor=new WinWorkerSupervisor({
+  supervisor=new WinWorkerSupervisor({
     workerRoot:tmp,
     configFile:cfgPath,
     initialBackoffMs:150,
     maxBackoffMs:1000,
-    healthIntervalMs:0
+    healthIntervalMs:0,
+    spawnFn:createTrackedSpawner(trackedChildren,trackedPids)
   })
   supervisor.start()
-  t.after(()=>supervisor.stop())
 
   // 1) Wait for initial worker boot & heartbeat
   let initialHealthy=false
@@ -170,18 +254,53 @@ test('#4: 手动 SIGKILL 杀进程实测：WinWorkerSupervisor 自动拉起新 P
 
 test('#4: 健康探活连续失败时看门狗自动终止僵死进程并拉起新实例',async t=>{
   const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'ac-item4-hung-'))
-  t.after(()=>fs.rmSync(tmp,{recursive:true,force:true}))
+  const stopFile=path.join(tmp,'.stop-hang')
+  const trackedChildren=new Set()
+  const trackedPids=new Set()
+  let sup=null
+  const emergencyKill=()=>forceKillTrackedSync(trackedChildren,trackedPids,stopFile)
+  process.once('exit',emergencyKill)
+
+  t.after(async()=>{
+    process.off('exit',emergencyKill)
+    try {
+      if(sup) await sup.stop()
+    } catch {}
+    try {
+      await reapTrackedChildren(trackedChildren,trackedPids,{stopFile})
+    } catch {}
+    try {
+      fs.rmSync(tmp,{recursive:true,force:true})
+    } catch {}
+  })
+
   const token='h'.repeat(40)
   const cfgPath=path.join(tmp,'config.json')
   fs.writeFileSync(cfgPath,JSON.stringify({
     nodeId:'win',hostname:'win-worker',tailscaleIp:'127.0.0.1',port:42862,allowLoopbackTest:true,token
   }))
   const dummyScript=path.join(tmp,'hang.mjs')
-  fs.writeFileSync(dummyScript,'setInterval(()=>{}, 10000);\n')
+  // Bounded self-terminating dummy hang script: stays alive for watchdog kill/respawn test,
+  // yet exits cleanly via stopFile, parent exit, or hard 10s ceiling even if OS signals are blocked.
+  fs.writeFileSync(dummyScript,[
+    "import fs from 'node:fs'",
+    `const stopFile=${JSON.stringify(stopFile)}`,
+    `const scriptPath=${JSON.stringify(dummyScript)}`,
+    `const parentPid=${process.pid}`,
+    'const startedAt=Date.now()',
+    'const MAX_LIFE_MS=10000',
+    'const tick=()=>{',
+    '  if(Date.now()-startedAt>=MAX_LIFE_MS) process.exit(0)',
+    '  if(fs.existsSync(stopFile) || !fs.existsSync(scriptPath)) process.exit(0)',
+    '  if(process.ppid===1 || (parentPid && process.ppid!==parentPid)) process.exit(0)',
+    '}',
+    'setInterval(tick,50)',
+    ''
+  ].join('\n'))
 
   let probeCount=0
   const restarts=[]
-  const sup=new WinWorkerSupervisor({
+  sup=new WinWorkerSupervisor({
     workerRoot:tmp,
     configFile:cfgPath,
     entryScript:dummyScript,
@@ -190,6 +309,7 @@ test('#4: 健康探活连续失败时看门狗自动终止僵死进程并拉起�
     healthIntervalMs:40,
     healthGraceMs:30,
     healthFailureThreshold:2,
+    spawnFn:createTrackedSpawner(trackedChildren,trackedPids),
     probeHealth:async()=>{
       probeCount++
       return {ok:probeCount>3,status:probeCount>3?200:0,error:'timeout'}
@@ -197,13 +317,20 @@ test('#4: 健康探活连续失败时看门狗自动终止僵死进程并拉起�
     onRestart:info=>restarts.push(info)
   })
   sup.start()
-  t.after(()=>sup.stop())
 
   const pid1=sup.child?.pid
-  for(let i=0;i<50;i++) {
+  for(let i=0;i<80;i++) {
     if(restarts.length>=1 && sup.child?.pid && sup.child.pid!==pid1) break
     await sleep(40)
   }
   assert.ok(restarts.length>=1,'连续 2 次健康探活失败后应自动杀掉僵死进程并拉起新实例')
-  assert.notEqual(sup.child?.pid,pid1)
+  const pid2=sup.child?.pid
+  assert.notEqual(pid2,pid1)
+
+  // Explicitly stop & reap before test finishes and verify 0 lingering hang.mjs processes remain.
+  await sup.stop()
+  await reapTrackedChildren(trackedChildren,trackedPids,{stopFile})
+  for(const pid of trackedPids) {
+    assert.equal(isPidAlive(pid),false,`hang.mjs 子进程 pid=${pid} 必须在测试结束前彻底回收`)
+  }
 })

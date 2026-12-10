@@ -1,0 +1,142 @@
+[
+  {
+    "contract_version": "1.0",
+    "mode": "blind",
+    "isolation_verified": true,
+    "isolation_badge_text": "双盲物理隔离 · Codex 与 Gemini(本机 agy) 互不可见 · 本地 dsh 匿名汇总",
+    "anonymized_labels": ["观点 1", "观点 2"],
+    "participants": [
+      {
+        "participant_id": "side_a",
+        "role": "blind_side_a",
+        "executor_id": "codex",
+        "channel": "magpie",
+        "model_id": "auto/gpt-6.2-sol",
+        "status": "completed",
+        "isolated_context": true,
+        "duration_ms": 22400,
+        "quota_usage": {
+          "participant_id": "side_a",
+          "executor_id": "codex",
+          "pool_name": "codex-magpie",
+          "input_tokens": 2800,
+          "output_tokens": 1650,
+          "estimated_cost_usd": 0.035,
+          "quota_pct_delta": 0.3,
+          "duration_ms": 22400
+        },
+        "error_code": null,
+        "output_ref": "outputs/jtask-301/side-a-codex.md"
+      },
+      {
+        "participant_id": "side_b",
+        "role": "blind_side_b",
+        "executor_id": "gemini",
+        "channel": "agy",
+        "model_id": "antigravity/gemini-4-neon-high",
+        "status": "completed",
+        "isolated_context": true,
+        "duration_ms": 26800,
+        "quota_usage": {
+          "participant_id": "side_b",
+          "executor_id": "gemini",
+          "pool_name": "antigravity",
+          "input_tokens": 2800,
+          "output_tokens": 1920,
+          "estimated_cost_usd": 0,
+          "quota_pct_delta": 0.4,
+          "duration_ms": 26800
+        },
+        "error_code": null,
+        "output_ref": "outputs/jtask-301/side-b-gemini.md"
+      }
+    ],
+    "summarizer_executor": "dsh",
+    "summarizer_status": "completed",
+    "summary_markdown": "综合推荐方案 A：双方均认同单调递增 seq 作为多端真相源，分歧点集中在附件缓存清理策略，建议采用同步确认后 7 天自动清理。",
+    "consensus_points": [
+      "以服务端单调 seq 作为跨端冲突唯一裁决基准",
+      "禁用客户端本地时间戳覆写终态"
+    ],
+    "divergence_matrix": [
+      {
+        "dimension": "离线附件保留周期",
+        "positions": {
+          "观点 1": "建议同步确认后立即销毁中继附件",
+          "观点 2": "建议保留 7 天兜底弱网重拉后再定时销毁"
+        },
+        "consensus": false,
+        "recommendation": "默认保留最长 7 天，已确认同步的设备附件可提前释放"
+      }
+    ],
+    "raw_outputs_expandable": true,
+    "fallback_state": {
+      "degraded": false,
+      "timeout_seconds": 180,
+      "completed_count": 2,
+      "total_count": 2,
+      "status_banner": "已完成 2/2 独立评估并经本地 dsh 汇总",
+      "fallback_executor": "claude",
+      "available_actions": []
+    }
+  },
+  {
+    "contract_version": "1.0",
+    "mode": "blind",
+    "isolation_verified": true,
+    "isolation_badge_text": "双盲物理隔离 · 仅完成 1/2（Gemini 超时降级）",
+    "anonymized_labels": ["观点 1", "观点 2"],
+    "participants": [
+      {
+        "participant_id": "side_a",
+        "role": "blind_side_a",
+        "executor_id": "codex",
+        "channel": "magpie",
+        "model_id": "auto/gpt-6.2-sol",
+        "status": "completed",
+        "isolated_context": true,
+        "duration_ms": 19500,
+        "quota_usage": {
+          "participant_id": "side_a",
+          "executor_id": "codex",
+          "pool_name": "codex-magpie",
+          "input_tokens": 2400,
+          "output_tokens": 1400,
+          "estimated_cost_usd": 0.03,
+          "quota_pct_delta": 0.25,
+          "duration_ms": 19500
+        },
+        "error_code": null,
+        "output_ref": "outputs/jtask-302/side-a-codex.md"
+      },
+      {
+        "participant_id": "side_b",
+        "role": "blind_side_b",
+        "executor_id": "gemini",
+        "channel": "agy",
+        "model_id": "antigravity/gemini-4-neon-high",
+        "status": "failed",
+        "isolated_context": true,
+        "duration_ms": 180000,
+        "quota_usage": null,
+        "error_code": "PARTICIPANT_TIMEOUT_180S",
+        "output_ref": null
+      }
+    ],
+    "summarizer_executor": "dsh",
+    "summarizer_status": "awaiting_confirmation",
+    "summary_markdown": null,
+    "consensus_points": [],
+    "divergence_matrix": [],
+    "raw_outputs_expandable": true,
+    "fallback_state": {
+      "degraded": true,
+      "timeout_seconds": 180,
+      "completed_count": 1,
+      "total_count": 2,
+      "status_banner": "仅完成 1/2：Gemini (agy) 超过 180s 未返回，请选择重试超时方、换第三替补 Claude 或直接基于已完成结果继续",
+      "fallback_executor": "claude",
+      "available_actions": ["retry_failed", "switch_fallback", "continue_partial"]
+    }
+  }
+]

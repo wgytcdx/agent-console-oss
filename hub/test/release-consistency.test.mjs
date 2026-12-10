@@ -6,7 +6,13 @@ import path from 'node:path'
 import test from 'node:test'
 import {fileURLToPath} from 'node:url'
 import {computeOssPromotionStatus, runFullReleaseSync, verifyReleaseConsistency} from '../scripts/release-sync.mjs'
-import {installOssReadonlyHook} from '../scripts/oss-sync.mjs'
+import {installOssReadonlyHook, isOssIgnored, loadOssIgnoreSet} from '../scripts/oss-sync.mjs'
+import {
+  detectProjectReleaseKind,
+  runProjectBuildAndPackage,
+  runWorktreeTestGate,
+  runWorktreeTestGateAsync
+} from '../src/self-iterate.mjs'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const repoRoot = path.resolve(__dirname, '..', '..')
@@ -18,9 +24,10 @@ test('Release consistency gate: all 8 version & contract files stay 100% in lock
     true,
     `Version/contract mismatch detected — update all listed files together:\n${JSON.stringify(res.mismatches, null, 2)}`
   )
+  assert.equal('macosBuildNumber' in res, false, 'Decoupled macOS build number must not be part of lockstep output')
 })
 
-test('Release consistency gate catches forgotten README/TASK_LIFECYCLE/Android version bumps', () => {
+test('Release consistency gate catches forgotten README/TASK_LIFECYCLE/Android version bumps (8-point lockstep, decoupled from macos/)', () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'rel-consistency-'))
   try {
     for (const rel of [
@@ -38,7 +45,21 @@ test('Release consistency gate catches forgotten README/TASK_LIFECYCLE/Android v
       fs.copyFileSync(path.join(repoRoot, rel), dst)
     }
 
-    // Simulate an agent bumping hub/package.json to 9.9.9 while forgetting other files
+    // 1. All 8 lockstep files pass without macos/Resources/Info.plist present
+    const aligned = verifyReleaseConsistency({repoRoot: tmp, checkWorktreeAudit: false})
+    assert.equal(aligned.ok, true)
+
+    // 2. Divergent macos/Resources/Info.plist must NOT fail the 8-point release lockstep
+    const macPlistDst = path.join(tmp, 'macos/Resources/Info.plist')
+    fs.mkdirSync(path.dirname(macPlistDst), {recursive: true})
+    fs.writeFileSync(
+      macPlistDst,
+      '<plist><dict><key>CFBundleShortVersionString</key><string>0.0.1</string><key>CFBundleVersion</key><string>9999</string></dict></plist>'
+    )
+    const alignedWithDivergentMac = verifyReleaseConsistency({repoRoot: tmp, checkWorktreeAudit: false})
+    assert.equal(alignedWithDivergentMac.ok, true)
+
+    // 3. Simulate an agent bumping hub/package.json to 9.9.9 while forgetting the other 7 lockstep files
     const pkgPath = path.join(tmp, 'hub/package.json')
     const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'))
     pkg.version = '9.9.9'
@@ -46,7 +67,12 @@ test('Release consistency gate catches forgotten README/TASK_LIFECYCLE/Android v
 
     const broken = verifyReleaseConsistency({repoRoot: tmp, checkWorktreeAudit: false})
     assert.equal(broken.ok, false)
-    assert.ok(broken.mismatches.length >= 6, 'Must report every lagging version file')
+    assert.equal(broken.mismatches.length, 8, 'Must report every lagging lockstep check across the other 7 files')
+    assert.equal(
+      broken.mismatches.some(m => String(m.file || '').includes('macos/')),
+      false,
+      'Must never report macos/Resources/Info.plist mismatches'
+    )
   } finally {
     fs.rmSync(tmp, {recursive: true, force: true})
   }
@@ -121,5 +147,106 @@ test('Dev vs OSS Production cadence gate: release:sync defers OSS by default and
     assert.equal(st3.cadenceMet, true)
   } finally {
     fs.rmSync(tmpOss, {recursive: true, force: true})
+  }
+})
+
+test('macOS decoupling: .ossignore excludes macos/, agent_console skips macos/ build & tests, generic macos_app_script remains intact', async () => {
+  const ignoreSet = loadOssIgnoreSet(repoRoot)
+  assert.equal(isOssIgnored('macos/Package.swift', ignoreSet), true)
+  assert.equal(isOssIgnored('macos/Resources/Info.plist', ignoreSet), true)
+  assert.equal(isOssIgnored('docs/macos/design-document.md', ignoreSet), true)
+  assert.equal(isOssIgnored('hub/package.json', ignoreSet), false)
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ac-mac-decouple-'))
+  try {
+    // 1. Synthetic agent_console repo with legacy macos/ dir
+    const acRepo = path.join(tmp, 'agent-console')
+    const acWs = path.join(tmp, 'ws-ac')
+    fs.mkdirSync(path.join(acRepo, 'hub/src'), {recursive: true})
+    fs.mkdirSync(path.join(acRepo, 'hub/test'), {recursive: true})
+    fs.mkdirSync(path.join(acRepo, 'android'), {recursive: true})
+    fs.mkdirSync(path.join(acRepo, 'macos/Tools'), {recursive: true})
+    fs.writeFileSync(path.join(acRepo, 'hub/package.json'), JSON.stringify({name: 'ac-hub', version: '0.14.0', type: 'module'}))
+    fs.writeFileSync(path.join(acRepo, 'hub/src/server.mjs'), 'export const ok = true\n')
+    fs.writeFileSync(
+      path.join(acRepo, 'hub/test/basic.test.mjs'),
+      "import test from 'node:test'; import assert from 'node:assert/strict'; test('ok', () => assert.equal(1, 1))\n"
+    )
+    fs.writeFileSync(path.join(acRepo, 'android/gradlew'), '#!/bin/sh\nexit 0\n', {mode: 0o755})
+    // Deliberately invalid Package.swift to prove swift test is NOT invoked for agent_console/macos/
+    fs.writeFileSync(path.join(acRepo, 'macos/Package.swift'), 'INVALID SWIFT SYNTAX SHOULD NEVER BE RUN\n')
+    fs.writeFileSync(path.join(acRepo, 'macos/Tools/build.sh'), '#!/bin/bash\nexit 99\n', {mode: 0o755})
+
+    assert.equal(detectProjectReleaseKind(acRepo), 'agent_console')
+
+    const syncGate = runWorktreeTestGate(acRepo, {changedFiles: ['macos/Sources/main.swift']})
+    assert.equal(syncGate.passed, true)
+    assert.equal(syncGate.summary.includes('macOS Swift'), false)
+
+    const asyncGate = await runWorktreeTestGateAsync(acRepo, {changedFiles: ['macos/Sources/main.swift']})
+    assert.equal(asyncGate.passed, true)
+    assert.equal(asyncGate.summary.includes('macOS Swift'), false)
+
+    const calls = []
+    const mockRunner = async (cmd, args) => {
+      calls.push({cmd, args})
+      return {stdout: '', stderr: ''}
+    }
+
+    // Touching only macos/ in agent_console triggers NO build and NO /Applications/AgentConsole.app replace
+    const macOnlyBuild = await runProjectBuildAndPackage({
+      targetDir: acRepo,
+      workspaceDir: acWs,
+      changedFiles: ['macos/Sources/main.swift'],
+      forceBuild: false,
+      allowSystemAppReplace: true,
+      execRunner: mockRunner
+    })
+    assert.equal(macOnlyBuild.ok, true)
+    assert.equal(macOnlyBuild.installedApp, null)
+    assert.deepEqual(macOnlyBuild.packaged, [])
+    assert.deepEqual(calls, [])
+
+    // Even with forceBuild=true, agent_console ONLY runs android/gradlew and never macos/Tools/build.sh
+    const forcedBuild = await runProjectBuildAndPackage({
+      targetDir: acRepo,
+      workspaceDir: acWs,
+      changedFiles: [],
+      forceBuild: true,
+      allowSystemAppReplace: true,
+      execRunner: mockRunner
+    })
+    assert.equal(forcedBuild.ok, true)
+    assert.equal(forcedBuild.installedApp, null)
+    assert.equal(calls.length, 1)
+    assert.ok(calls[0].cmd.endsWith(path.join('android', 'gradlew')))
+    assert.equal(calls.some(c => c.args.some(a => String(a).includes('macos/Tools/build.sh') || String(a).includes('AgentConsole.app'))), false)
+
+    // 2. Generic macos_app_script project (e.g. ../shero) continues to be detected & built via Tools/build.sh
+    const sheroRepo = path.join(tmp, 'shero')
+    const sheroWs = path.join(tmp, 'ws-shero')
+    fs.mkdirSync(path.join(sheroRepo, 'Tools'), {recursive: true})
+    fs.writeFileSync(path.join(sheroRepo, 'Package.swift'), '// swift-tools-version: 6.0\nname: "Shero"\n')
+    fs.writeFileSync(path.join(sheroRepo, 'Tools/build.sh'), '#!/bin/bash\n# /Shero.app\nexit 0\n', {mode: 0o755})
+
+    assert.equal(detectProjectReleaseKind(sheroRepo), 'macos_app_script')
+    const sheroCalls = []
+    const sheroRes = await runProjectBuildAndPackage({
+      targetDir: sheroRepo,
+      workspaceDir: sheroWs,
+      allowSystemAppReplace: false,
+      execRunner: async (cmd, args) => {
+        sheroCalls.push({cmd, args})
+        return {stdout: '', stderr: ''}
+      }
+    })
+    assert.equal(sheroRes.ok, true)
+    assert.equal(sheroRes.kind, 'macos_app_script')
+    assert.equal(sheroCalls.length, 1)
+    assert.equal(sheroCalls[0].cmd, '/bin/bash')
+    assert.ok(sheroCalls[0].args[0].endsWith(path.join('Tools', 'build.sh')))
+    assert.ok(sheroCalls[0].args[1].endsWith('Shero.app'))
+  } finally {
+    fs.rmSync(tmp, {recursive: true, force: true})
   }
 })

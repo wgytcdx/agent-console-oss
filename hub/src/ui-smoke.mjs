@@ -281,6 +281,7 @@ export async function runDashboardUiSmoke({
 
     await click('#quick-create')
     await waitFor('新建任务弹窗打开',"Boolean(document.querySelector('#composer-dialog')?.open)")
+    await waitFor('新建任务附件入口挂载',"Boolean(document.querySelector('#c-editor-shell') && document.querySelector('#c-plus-btn') && document.querySelector('#c-attach-input'))")
     await click('#composer-close')
     await waitFor('新建任务弹窗关闭',"document.querySelector('#composer-dialog')?.open === false")
     checks.push('新建任务弹窗开关')

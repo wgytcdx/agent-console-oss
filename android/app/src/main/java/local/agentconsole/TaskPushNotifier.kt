@@ -155,6 +155,7 @@ internal object TaskPushCenter {
     private val lock = Any()
     private var activeAddress: String? = null
     private var milestones: Map<String, TaskMilestoneSnap>? = null
+    private var jarvisStatuses: Map<String, JarvisTaskStatus>? = null
     private var bgJob: Job? = null
 
     fun ensureChannel(context: Context) {
@@ -197,6 +198,48 @@ internal object TaskPushCenter {
         }
     }
 
+    fun onJarvisTasksObserved(context: Context, address: String, tasks: List<JarvisTask>) {
+        if (address.isBlank()) return
+        val alertsToPost: List<JarvisAlertDetector.Transition>
+        synchronized(lock) {
+            if (activeAddress != address) {
+                jarvisStatuses = null
+            }
+            val (nextMap, alerts) = JarvisAlertDetector.detectTransitions(jarvisStatuses, tasks)
+            jarvisStatuses = nextMap
+            alertsToPost = alerts.take(4)
+        }
+        if (alertsToPost.isEmpty()) return
+        val appCtx = context.applicationContext
+        ensureChannel(appCtx)
+        if (!hasNotifyPermission(appCtx)) return
+        val mgr = appCtx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        for (alert in alertsToPost) {
+            val openIntent = Intent(appCtx, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra(EXTRA_OPEN_JARVIS_TAB, true)
+                putExtra(EXTRA_OPEN_JARVIS_TASK_ID, alert.taskId)
+            }
+            val reqCode = ("jarvis:" + alert.taskId).hashCode()
+            val pending = PendingIntent.getActivity(
+                appCtx,
+                reqCode,
+                openIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val notification = Notification.Builder(appCtx, PUSH_CHANNEL_ID)
+                .setSmallIcon(R.mipmap.ic_launcher)
+                .setContentTitle(alert.title)
+                .setContentText(alert.body)
+                .setStyle(Notification.BigTextStyle().bigText(alert.body))
+                .setCategory(Notification.CATEGORY_STATUS)
+                .setAutoCancel(true)
+                .setContentIntent(pending)
+                .build()
+            runCatching { mgr.notify(reqCode, notification) }
+        }
+    }
+
     private fun postSystemPush(context: Context, mgr: NotificationManager, alert: TaskPushAlert) {
         val openIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -228,6 +271,7 @@ internal object TaskPushCenter {
         bgJob = null
         if (connection == null || foreground) return
         val hub = Hub(connection)
+        val jarvis = JarvisClient(connection)
         bgJob = scope.launch {
             val wake = Channel<Unit>(Channel.CONFLATED)
             val wsLoop = launch {
@@ -241,16 +285,39 @@ internal object TaskPushCenter {
                     delay(6_000)
                 }
             }
+            val jarvisWsLoop = launch {
+                var lastSeq = 0
+                var epoch = ""
+                while (true) {
+                    val closed = Channel<Unit>(1)
+                    val sock = jarvis.subscribeEvents(
+                        sinceSeq = lastSeq,
+                        epoch = epoch,
+                        onFrame = { frame ->
+                            if (frame.seq > lastSeq) lastSeq = frame.seq
+                            if (frame.epoch.isNotBlank()) epoch = frame.epoch
+                            wake.trySend(Unit)
+                        },
+                        onClosed = { closed.trySend(Unit) }
+                    )
+                    try { closed.receive() } finally { sock.cancel() }
+                    delay(6_000)
+                }
+            }
             try {
                 while (true) {
                     runCatching { hub.tasksCached() }.onSuccess { list ->
                         onTasksObserved(appCtx, connection.address, list)
+                    }
+                    runCatching { jarvis.fetchState(20) }.onSuccess { snap ->
+                        onJarvisTasksObserved(appCtx, connection.address, snap.tasks)
                     }
                     withTimeoutOrNull(30_000L) { wake.receive() }
                     delay(600)
                 }
             } finally {
                 wsLoop.cancel()
+                jarvisWsLoop.cancel()
             }
         }
     }

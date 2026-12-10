@@ -1,0 +1,189 @@
+[
+  {
+    "contract_version": "1.0",
+    "mode": "blind",
+    "primary_prefix": "@双盲",
+    "aliases": ["/blind"],
+    "raw_input": "@双盲 评估方案 A 和方案 B 的内存占用与跨端一致性风险",
+    "clean_prompt": "评估方案 A 和方案 B 的内存占用与跨端一致性风险",
+    "target_agent": null,
+    "participants": [
+      {
+        "participant_id": "side_a",
+        "role": "blind_side_a",
+        "executor_id": "codex",
+        "channel": "magpie",
+        "model_id": "auto/gpt-6.2-sol",
+        "context_isolation": "physical_isolated"
+      },
+      {
+        "participant_id": "side_b",
+        "role": "blind_side_b",
+        "executor_id": "gemini",
+        "channel": "agy",
+        "model_id": "antigravity/gemini-4-neon-high",
+        "context_isolation": "physical_isolated"
+      }
+    ],
+    "summarizer": {
+      "executor_id": "dsh",
+      "channel": "local-loopback",
+      "local_only": true,
+      "anonymized_labels": ["观点 1", "观点 2"]
+    },
+    "fallback_chain": ["claude", "dsh"],
+    "max_concurrency": 2,
+    "timeout_seconds": 180,
+    "egress_policy": "allow_cloud_with_disclosure",
+    "budget_guard": {
+      "enforce_window_protection": true,
+      "enforce_429_quarantine": true,
+      "max_estimated_cost_usd": 2.0
+    }
+  },
+  {
+    "contract_version": "1.0",
+    "mode": "review",
+    "primary_prefix": "@评审",
+    "aliases": ["/review"],
+    "raw_input": "/review 编写跨端增量同步状态机并做只读代码审查",
+    "clean_prompt": "编写跨端增量同步状态机并做只读代码审查",
+    "target_agent": null,
+    "participants": [
+      {
+        "participant_id": "author_1",
+        "role": "author",
+        "executor_id": "codex",
+        "channel": "magpie",
+        "model_id": "auto/gpt-6.2-sol",
+        "context_isolation": "standard"
+      },
+      {
+        "participant_id": "reviewer_1",
+        "role": "reviewer",
+        "executor_id": "codex-readonly",
+        "channel": "magpie",
+        "model_id": "auto/gpt-6.2-sol",
+        "context_isolation": "readonly_review"
+      }
+    ],
+    "summarizer": null,
+    "fallback_chain": ["gemini", "claude"],
+    "max_concurrency": 1,
+    "timeout_seconds": 180,
+    "egress_policy": "allow_cloud_with_disclosure",
+    "budget_guard": {
+      "enforce_window_protection": true,
+      "enforce_429_quarantine": true,
+      "max_estimated_cost_usd": 2.0
+    }
+  },
+  {
+    "contract_version": "1.0",
+    "mode": "parallel",
+    "primary_prefix": "@并行",
+    "aliases": ["/parallel"],
+    "raw_input": "@并行 分别梳理 Mac 浮窗热键、安卓分享 Intent、中继离线队列和审计日志 Schema",
+    "clean_prompt": "分别梳理 Mac 浮窗热键、安卓分享 Intent、中继离线队列和审计日志 Schema",
+    "target_agent": null,
+    "participants": [
+      {
+        "participant_id": "worker_1",
+        "role": "worker",
+        "executor_id": "codex",
+        "channel": "magpie",
+        "model_id": "auto/gpt-6.2-sol",
+        "context_isolation": "isolated_subtask"
+      },
+      {
+        "participant_id": "worker_2",
+        "role": "worker",
+        "executor_id": "gemini",
+        "channel": "agy",
+        "model_id": "antigravity/gemini-4-neon-high",
+        "context_isolation": "isolated_subtask"
+      },
+      {
+        "participant_id": "worker_3",
+        "role": "worker",
+        "executor_id": "dsh",
+        "channel": "local-loopback",
+        "model_id": "auto/deepseek-v4.1-flash",
+        "context_isolation": "isolated_subtask"
+      }
+    ],
+    "summarizer": {
+      "executor_id": "dsh",
+      "channel": "local-loopback",
+      "local_only": true,
+      "anonymized_labels": []
+    },
+    "fallback_chain": ["claude"],
+    "max_concurrency": 4,
+    "timeout_seconds": 180,
+    "egress_policy": "allow_cloud_with_disclosure",
+    "budget_guard": {
+      "enforce_window_protection": true,
+      "enforce_429_quarantine": true,
+      "max_estimated_cost_usd": 3.0
+    }
+  },
+  {
+    "contract_version": "1.0",
+    "mode": "local",
+    "primary_prefix": "@本地",
+    "aliases": ["/local"],
+    "raw_input": "/local 总结本地财务文档中的待办事项",
+    "clean_prompt": "总结本地财务文档中的待办事项",
+    "target_agent": "dsh",
+    "participants": [
+      {
+        "participant_id": "local_1",
+        "role": "local_worker",
+        "executor_id": "dsh",
+        "channel": "local-loopback",
+        "model_id": "local/dsh",
+        "context_isolation": "local_loopback_only"
+      }
+    ],
+    "summarizer": null,
+    "fallback_chain": [],
+    "max_concurrency": 1,
+    "timeout_seconds": 180,
+    "egress_policy": "local_only_hard_block",
+    "budget_guard": {
+      "enforce_window_protection": true,
+      "enforce_429_quarantine": true,
+      "max_estimated_cost_usd": 0
+    }
+  },
+  {
+    "contract_version": "1.0",
+    "mode": "target_agent",
+    "primary_prefix": "@指定",
+    "aliases": ["@codex", "@gemini", "@dsh", "@claude", "@mac"],
+    "raw_input": "@codex 给 hub/src/jarvis 补齐边界单测",
+    "clean_prompt": "给 hub/src/jarvis 补齐边界单测",
+    "target_agent": "codex",
+    "participants": [
+      {
+        "participant_id": "target_1",
+        "role": "target_agent",
+        "executor_id": "codex",
+        "channel": "magpie",
+        "model_id": "auto/gpt-6.2-sol",
+        "context_isolation": "standard"
+      }
+    ],
+    "summarizer": null,
+    "fallback_chain": [],
+    "max_concurrency": 1,
+    "timeout_seconds": 180,
+    "egress_policy": "allow_cloud_with_disclosure",
+    "budget_guard": {
+      "enforce_window_protection": true,
+      "enforce_429_quarantine": true,
+      "max_estimated_cost_usd": 2.0
+    }
+  }
+]

@@ -1,0 +1,21 @@
+{
+  "contract_version": "2.0",
+  "ok": true,
+  "session_id": "pty-sess-001",
+  "state": "pushed",
+  "commit": "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
+  "mode": "push_and_package",
+  "pushed_at": "2026-12-08T06:32:09.000Z",
+  "packaged": true,
+  "package_result": {
+    "kind": "macos_app_script",
+    "ok": true,
+    "installed_app": "/Applications/Shero.app",
+    "binary_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "artifacts": [
+      "outputs/Shero-v1.0.0.app.zip"
+    ],
+    "summary": "已编译 Release、通过 codesign --verify --strict 并覆盖 /Applications/Shero.app"
+  },
+  "already_pushed": false
+}

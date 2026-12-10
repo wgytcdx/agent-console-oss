@@ -50,21 +50,49 @@ class MainActivity : ComponentActivity() {
     private var foreground by mutableStateOf(false)
     private var sessionSeq by mutableIntStateOf(0)
     private var pushOpenTaskId by mutableStateOf<String?>(null)
+    private var jarvisOpenTabSignal by mutableIntStateOf(0)
+    private var jarvisFocusTaskId by mutableStateOf<String?>(null)
+    private var pendingShareIntake by mutableStateOf<JarvisShareIntake?>(null)
+
+    private fun consumeIntent(intent: Intent?) {
+        if (intent == null) return
+        intent.getStringExtra(EXTRA_OPEN_TASK_ID)?.takeIf { it.isNotBlank() }?.let {
+            pushOpenTaskId = it
+        }
+        val openJarvis = intent.getBooleanExtra(EXTRA_OPEN_JARVIS_TAB, false)
+        val jarvisTask = intent.getStringExtra(EXTRA_OPEN_JARVIS_TASK_ID)?.takeIf { it.isNotBlank() }
+        if (openJarvis || jarvisTask != null) {
+            jarvisFocusTaskId = jarvisTask
+            jarvisOpenTabSignal++
+        }
+        // W-03: Copy shared content:// URIs immediately on IO thread before temporary permissions expire,
+        // without blocking the UI thread during multi-image JPEG EXIF stripping.
+        val action = intent.action
+        if (action == Intent.ACTION_SEND || action == Intent.ACTION_SEND_MULTIPLE) {
+            jarvisOpenTabSignal++
+            val appCtx = applicationContext
+            kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
+                val intake = JarvisMediaPipeline.intakeFromShareIntent(appCtx, intent)
+                if (intake != null) {
+                    withContext(Dispatchers.Main) {
+                        pendingShareIntake = intake
+                    }
+                }
+            }
+        }
+    }
+
     override fun onStart() { super.onStart(); sessionSeq++; foreground = true }
     override fun onStop() { foreground = false; super.onStop() }
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        intent.getStringExtra(EXTRA_OPEN_TASK_ID)?.takeIf { it.isNotBlank() }?.let {
-            pushOpenTaskId = it
-        }
+        consumeIntent(intent)
     }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         TaskPushCenter.ensureChannel(this)
-        intent?.getStringExtra(EXTRA_OPEN_TASK_ID)?.takeIf { it.isNotBlank() }?.let {
-            pushOpenTaskId = it
-        }
+        consumeIntent(intent)
         enableEdgeToEdge()
         val pairing = Pairing(this)
         val store = AppearanceStore(this)
@@ -83,6 +111,10 @@ class MainActivity : ComponentActivity() {
                     sessionSeq = sessionSeq,
                     pushOpenTaskId = pushOpenTaskId,
                     onConsumePushTask = { pushOpenTaskId = null },
+                    jarvisOpenTabSignal = jarvisOpenTabSignal,
+                    jarvisFocusTaskId = jarvisFocusTaskId,
+                    pendingShareIntake = pendingShareIntake,
+                    onConsumeShareIntake = { pendingShareIntake = null },
                     appearance = appearance
                 ) { appearance = it; store.save(it) }
             }
@@ -107,6 +139,10 @@ private fun Console(
     sessionSeq: Int,
     pushOpenTaskId: String?,
     onConsumePushTask: () -> Unit,
+    jarvisOpenTabSignal: Int,
+    jarvisFocusTaskId: String?,
+    pendingShareIntake: JarvisShareIntake?,
+    onConsumeShareIntake: () -> Unit,
     appearance: Appearance,
     changeAppearance: (Appearance) -> Unit
 ) {
@@ -123,10 +159,13 @@ private fun Console(
     var downloadJob by remember { mutableStateOf<Job?>(null) }
     var connection by remember { mutableStateOf(pairing.load()) }
     var settings by rememberSaveable { mutableStateOf(connection == null) }
-    var tab by rememberSaveable { mutableStateOf("任务") }
+    var tab by rememberSaveable { mutableStateOf("Jarvis") }
     var detail by rememberSaveable { mutableStateOf<String?>(null) }
     var creating by rememberSaveable { mutableStateOf(false) }
     val hub = remember(connection) { connection?.let(::Hub) }
+    val jarvisClient = remember(connection) { connection?.let { JarvisClient(it) } }
+    var jarvisState by remember(jarvisClient) { mutableStateOf<JarvisStateSnapshot?>(null) }
+    val jarvisRefresh = remember(jarvisClient) { Channel<Unit>(Channel.CONFLATED) }
     val snapshotStore = remember { HubSnapshotStore(context) }
     val detailBundleCache = remember(hub) { object : LruCache<String, CachedDetailBundle>(20) {} }
     val refresh = remember(hub) { Channel<Unit>(Channel.CONFLATED) }
@@ -198,6 +237,74 @@ private fun Console(
         if (foreground && connection != null && !notifPermPrompted && Build.VERSION.SDK_INT >= 33 && !TaskPushCenter.hasNotifyPermission(context)) {
             notifPermPrompted = true
             runCatching { notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
+        }
+    }
+    LaunchedEffect(jarvisOpenTabSignal) {
+        if (jarvisOpenTabSignal > 0) {
+            settings = false
+            creating = false
+            detail = null
+            tab = "Jarvis"
+            jarvisRefresh.trySend(Unit)
+        }
+    }
+    LaunchedEffect(jarvisClient, foreground) {
+        val jc = jarvisClient ?: return@LaunchedEffect
+        val addr = connection?.address.orEmpty()
+        fun upsertTaskLocal(task: JarvisTask) {
+            val base = jarvisState ?: JarvisStateSnapshot("", 0, 0, 0, 0, null, emptyList())
+            val next = base.upsertTask(task)
+            jarvisState = next
+            TaskPushCenter.onJarvisTasksObserved(context, addr, next.tasks)
+        }
+        suspend fun pullJarvis(forceReloadActive: Boolean = false) {
+            try {
+                val compact = jc.fetchConversations(limit = 30)
+                val cur = jarvisState
+                jarvisState = cur?.mergeCompactConversations(compact, resetLoaded = forceReloadActive)
+                    ?: JarvisStateSnapshot.fromCompact(compact)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (err: HttpFailure) {
+                if (err.status == 404) {
+                    runCatching { jc.fetchState(40) }.onSuccess { snap ->
+                        jarvisState = snap
+                        TaskPushCenter.onJarvisTasksObserved(context, addr, snap.tasks)
+                    }
+                }
+            } catch (_: Exception) {
+                // Keep cached state on transient network failure.
+            }
+        }
+        pullJarvis(forceReloadActive = false)
+        val wsJob = launch(Dispatchers.IO) {
+            while (true) {
+                val closed = Channel<Unit>(1)
+                val cur = jarvisState
+                val sock = jc.subscribeEvents(
+                    sinceSeq = cur?.seq ?: 0,
+                    epoch = cur?.epoch.orEmpty(),
+                    onFrame = { frame ->
+                        if (frame.eventType == "resync_required") {
+                            jarvisRefresh.trySend(Unit)
+                        } else if (frame.task != null) {
+                            scope.launch { upsertTaskLocal(frame.task) }
+                        } else if (frame.eventType.startsWith("task.")) {
+                            jarvisRefresh.trySend(Unit)
+                        }
+                    },
+                    onClosed = { closed.trySend(Unit) }
+                )
+                try { closed.receive() } finally { sock.cancel() }
+                delay(3_000)
+            }
+        }
+        try {
+            for (ignored in jarvisRefresh) {
+                pullJarvis(forceReloadActive = true)
+            }
+        } finally {
+            wsJob.cancel()
         }
     }
     LaunchedEffect(pushOpenTaskId) {
@@ -528,9 +635,11 @@ private fun Console(
         },
         bottomBar = {
             if (!sub) BottomNav(
-                listOf("任务" to "tasks", "巡检" to "sweep", "农场" to "farm", "额度" to "quotas"),
+                listOf("Jarvis" to "jarvis", "任务" to "tasks", "巡检" to "sweep", "农场" to "farm", "额度" to "quotas"),
                 tab,
                 badges = buildMap {
+                    val jarvisBadge = (jarvisState?.awaitingConfirmationCount ?: 0) + (jarvisState?.activeCount ?: 0)
+                    if (jarvisBadge > 0) put("Jarvis", jarvisBadge)
                     if (activeTaskCount > 0) put("任务", activeTaskCount)
                     if (actionCountsNow.sweepPending > 0) put("巡检", actionCountsNow.sweepPending)
                 }
@@ -545,7 +654,27 @@ private fun Console(
                 fadeIn(tween(220)) togetherWith (slideOutHorizontally(tween(220)) { it / 6 } + fadeOut(tween(160)))
             else (fadeIn(tween(220)) + slideInVertically(tween(240)) { it / 40 }) togetherWith fadeOut(tween(120))
         }) { target ->
-            if (hub != null && target == "tab:额度") PullBox(true, quotaPulled, { quotaPulled = true; refresh.trySend(Unit) }) {
+            if (hub != null && target == "tab:Jarvis") {
+                JarvisScreen(
+                    client = jarvisClient,
+                    state = jarvisState,
+                    focusedTaskId = jarvisFocusTaskId,
+                    pendingIntake = pendingShareIntake,
+                    onConsumeIntake = onConsumeShareIntake,
+                    onStateRefresh = { jarvisRefresh.trySend(Unit) },
+                    onConversationLoaded = { convId, fetchedSeq, turns ->
+                        val base = jarvisState ?: JarvisStateSnapshot("", 0, 0, 0, 0, null, emptyList())
+                        val next = base.mergeConversationTurns(convId, turns, fetchedSeq)
+                        jarvisState = next
+                        TaskPushCenter.onJarvisTasksObserved(context, connection?.address.orEmpty(), next.tasks)
+                    },
+                    onTaskMutated = { mutated ->
+                        val base = jarvisState ?: JarvisStateSnapshot("", 0, 0, 0, 0, null, emptyList())
+                        jarvisState = base.upsertTask(mutated)
+                    },
+                    onNotify = ::notify
+                )
+            } else if (hub != null && target == "tab:额度") PullBox(true, quotaPulled, { quotaPulled = true; refresh.trySend(Unit) }) {
                 QuotaPage(dashboard, quotas, legacyOnly, legacyExpanded, quotaRefreshing, quotaError, legacyError,
                     externalAssets = externalAssets,
                     onSelectExpiring = { src -> expiringDraft = src; creating = true },
@@ -817,16 +946,35 @@ private fun Console(
                 onClearDraft = { expiringDraft = null },
                 onDismiss = { creating = false }
             ) { body ->
+                val stagedAtts = composerDraft.attachments
                 act {
-                    val result = hub.post("/tasks", body)
-                    val (targetId, createdTask) = resolveCreatedTaskTarget(result)
+                    val isFanout = body.has("fanout_channels")
+                    val filesArr = if (stagedAtts.isNotEmpty()) {
+                        withContext(Dispatchers.IO) { encodeStagedAttachmentsJson(stagedAtts) }
+                    } else null
+                    val hasUploads = filesArr != null && filesArr.length() > 0
+                    val deferDispatch = hasUploads && !isFanout && body.optBoolean("start_now", false) && body.optString("assignee").isNotBlank()
+                    val createBody = JSONObject(body.toString()).apply {
+                        if (hasUploads && isFanout) put("input_files", filesArr)
+                        if (deferDispatch) put("start_now", false)
+                    }
+                    var result = hub.post("/tasks", createBody)
+                    var (targetId, createdTask) = resolveCreatedTaskTarget(result)
+                    if (hasUploads && !isFanout && targetId != null) {
+                        val upRes = hub.post("/tasks/$targetId/inputs", json("files" to filesArr))
+                        upRes.optJSONObject("task")?.let { createdTask = it }
+                        if (deferDispatch) {
+                            result = hub.post("/tasks/$targetId/dispatch", JSONObject())
+                            createdTask = result
+                        }
+                    }
                     val childItems = result.optJSONArray("children")?.objects().orEmpty()
                     if (targetId != null && createdTask != null) {
                         detailBundleCache.put(
                             targetId,
-                            CachedDetailBundle(createdTask, emptyList(), JSONObject(), emptyList(), null)
+                            CachedDetailBundle(createdTask!!, emptyList(), JSONObject(), emptyList(), null)
                         )
-                        tasks = upsertTaskSnapshot(tasks, createdTask, childItems)
+                        tasks = upsertTaskSnapshot(tasks, createdTask!!, childItems)
                     }
                     clearComposerDraft()
                     creating = false

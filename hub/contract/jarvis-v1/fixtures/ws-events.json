@@ -1,0 +1,70 @@
+[
+  {
+    "contract_version": "1.0",
+    "seq": 201,
+    "epoch": "jarvis-epoch-20261209",
+    "event_type": "task.created",
+    "task_id": "jtask-001-created",
+    "timestamp": "2026-12-09T00:10:00Z",
+    "idempotency_key": "idem-001-created",
+    "payload": {
+      "status": "created",
+      "source_surface": "mac"
+    }
+  },
+  {
+    "contract_version": "1.0",
+    "seq": 202,
+    "epoch": "jarvis-epoch-20261209",
+    "event_type": "task.routed",
+    "task_id": "jtask-002-routed",
+    "timestamp": "2026-12-09T00:11:01Z",
+    "idempotency_key": "idem-002-routed",
+    "payload": {
+      "status": "routed",
+      "target_executor": "codex",
+      "reason_text": "涉及构建报错排查与代码补丁生成，优先派给 Codex"
+    }
+  },
+  {
+    "contract_version": "1.0",
+    "seq": 203,
+    "epoch": "jarvis-epoch-20261209",
+    "event_type": "task.awaiting_confirmation",
+    "task_id": "jtask-004-awaiting-confirm",
+    "timestamp": "2026-12-09T00:13:03Z",
+    "idempotency_key": "idem-004-awaiting-confirm",
+    "payload": {
+      "status": "awaiting_confirmation",
+      "risk_level": "L3",
+      "confirmation_id": "cfm-004-l3"
+    }
+  },
+  {
+    "contract_version": "1.0",
+    "seq": 204,
+    "epoch": "jarvis-epoch-20261209",
+    "event_type": "orchestration.updated",
+    "task_id": "jtask-003-running",
+    "timestamp": "2026-12-09T00:12:21Z",
+    "idempotency_key": null,
+    "payload": {
+      "mode": "blind",
+      "completed_count": 1,
+      "total_count": 2
+    }
+  },
+  {
+    "contract_version": "1.0",
+    "seq": 205,
+    "epoch": "jarvis-epoch-20261209",
+    "event_type": "resync_required",
+    "task_id": null,
+    "timestamp": "2026-12-09T00:20:00Z",
+    "idempotency_key": null,
+    "payload": {
+      "reason": "client_cursor_behind_ring_buffer",
+      "oldest_available_seq": 201
+    }
+  }
+]

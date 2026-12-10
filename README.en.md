@@ -1,16 +1,17 @@
 # Agent Console
 
-[![Version](https://img.shields.io/badge/version-v0.13.6-10b981)](./android/app/build.gradle.kts)
+[![Version](https://img.shields.io/badge/version-v0.15.0-10b981)](./android/app/build.gradle.kts)
 [![CI](https://github.com/wgytcdx/agent-console-oss/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/wgytcdx/agent-console-oss/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-MIT-blue)](./LICENSE)
 [![Runtime](https://img.shields.io/badge/Hub-Node.js%2022%20%2B%20SQLite%20WAL-2563eb)](./hub)
+[![macOS](https://img.shields.io/badge/macOS-Swift%206%20(AppKit%20%2B%20SwiftUI)-111827)](./macos)
 [![Android](https://img.shields.io/badge/Android-Jetpack%20Compose%20(minSdk%2026)-3ddc84)](./android)
 [![Zero Deps](https://img.shields.io/badge/dependencies-0%20npm%20packages-64748b)](./hub/src)
 [![LINUX DO](https://img.shields.io/badge/Community-LINUX%20DO-ffb000)](https://linux.do)
 
 [简体中文](./README.md) | **English**
 
-A zero-dependency local orchestration hub and multi-client console (Web + Windows Worker + Android) for parallel coding agents, rolling quota window guards, isolated Git worktrees, and delivery verification.
+A zero-dependency local orchestration hub and multi-client console (native macOS app + Web + Windows Worker + Android) for parallel coding agents, rolling quota window guards, isolated Git worktrees, and delivery verification.
 
 [Screenshots](docs/product-showcase.md) · [Comparison](#comparison-with-similar-tools) · [Deployment Topology](#deployment-topology) · [Core Capabilities](#core-capabilities) · [Architecture](#architecture) · [Quick Start](#quick-start) · [Directory & Docs](#directory--documentation) · [License & Acknowledgements](#license--acknowledgements) · [Changelog](#changelog)
 
@@ -163,6 +164,9 @@ Please initialize and connect to my local Agent Console repository (`<local-clon
 # Run Hub unit, E2E, and release-consistency tests (isolated temp SQLite database)
 npm --prefix hub test && npm --prefix hub run smoke -- --skip-ui
 
+# Run native macOS Swift unit tests and package signed Release .app
+swift test --package-path macos && ./macos/Tools/build.sh "$PWD/macos/.build/AgentConsole.app"
+
 # Run Windows worker unit tests
 npm --prefix win-worker test
 
@@ -180,6 +184,7 @@ agent-console/
 │   ├── src/                    # Routing, collaboration state machine, quota sync, visual QA, Web UI
 │   ├── scripts/                # Node 22 launcher, MCP entry, setup/doctor, OSS sync & history audit
 │   └── test/                   # Unit, smoke-gate, release-consistency, and HTTP/WS E2E tests
+├── macos/                      # Pure-native Swift 6 macOS desktop cockpit (AppKit + SwiftUI, macOS 14+)
 ├── android/                    # Jetpack Compose Android client (minSdk 26)
 ├── win-worker/                 # Zero-dependency Windows execution & build worker
 ├── docs/                       # Architecture, onboarding, pluggable modules, and ops guides
@@ -204,7 +209,7 @@ agent-console/
 
 ## License & Acknowledgements
 
-- **License**: Released under the [MIT License](./LICENSE), covering the complete source code for `hub`, the Web console, `win-worker`, and `android`.
+- **License**: Released under the [MIT License](./LICENSE), covering the complete source code for `hub`, the Web console, `macos`, `win-worker`, and `android`.
 - **Acknowledgements**: This project recognizes and supports the open-source sharing spirit of the [LINUX DO](https://linux.do) community. Thanks to community members for technical discussions and feedback.
 
 ---
@@ -213,15 +218,20 @@ agent-console/
 
 > Only the 5 most recent releases are listed below; see `git log` for full history.
 
+- **v0.15.0** *(2026-12-08)*
+  - Added standalone restart-proof native `arm64` Go `pty-daemon` (zero-dependency Go stdlib, zero CGO, `0700`/`0600` Unix Socket fixed-header binary frames, `4 MB` UTF-8/ANSI-aligned ring scrollback, and real controlling PTY via `setsid`+`TIOCSCTTY`) so Hub `DrainReloader` restarts keep all interactive PTY sessions alive with `<1s` lossless re-adoption.
+  - Shipped single-source-of-truth `Hub API v2` (`hub/contract/v2/v2.schema.json`, `X-Hub-Contract-Version: 2.0`, 12 golden fixtures) and physically isolated dual WebSocket channels (control `/v2/events?since=&epoch=` with 3000-event replay/`resync_required` vs data `/v2/pty/:id` binary micro-batching and 2 MB two-tier backpressure) while preserving 100% v1 compatibility.
+  - Added compact `<20 KB` `GET /v2/state`, non-blocking `GET /tasks/:id/bundle`, unbounded per-file worktree diff APIs (`diff/files` & `diff/file`), zero-cache-invalidation SQLite `quota_samples` 7d burn-rate slopes, two-step idempotent `land`/`push` state machine, and CLI-aware anti-nesting Seatbelt sandbox toggling.
+- **v0.14.1** *(2026-12-08)*
+  - Eliminated Hub idle CPU/RSS burn: switched `usage.jsonl` to byte-offset incremental tailing with 3 compact in-memory indexes (590s out-of-order safe, 168-hour sliding 7d stability, full `callerKeyId` audit), dropped `usage.jsonl` fs-watching and volatile timestamp fingerprint jitter, added `agy` CLI backoff, added 5 SQLite indexes, and removed view-batch N+1 queries.
+  - Stopped cache-invalidation and blocking I/O storms: throttled unchanged Win heartbeats (45s DB persist + `PRAGMA data_version` safe cache stamp + status-change-only WS broadcast), stopped 5s `sweep` full `dashboard()` rebuilds, moved `/health` probes to a non-blocking background cache, made `/manifest` nested-repo inspection async with bounded state-scoped caching, added safe terminal workspace GC (`hub/scripts/workspace-gc.mjs`), and fixed `watchdog` test subprocess leaks.
+  - Decoupled legacy `macos/` from the release lockstep (9 → 8 points), self-iteration builds, and OSS sync (`.ossignore`) while preserving generic `macos_app_script` support for standalone macOS projects such as `../shero`.
+- **v0.14.0** *(2026-12-08)*
+  - Added `macos/`, a pure-native Swift 6 (AppKit + SwiftUI) macOS desktop cockpit (`AgentConsole.app`) with zero external Swift dependencies: high-density Desk & Sheets workbench (idle-suspending vibrancy, 32pt bloodline sidebar, single-row capsule inspector, double-`⌘Q` quit guard, Keychain zero-input local pairing), customizable 340pt 4-column Bento menu bar panel, and non-activating lightweight notch Dynamic Island.
+  - Added the 4th `Kettu` high-density theme preset (`0.5px` Retina hairlines, neutral graphite/snow surfaces, and dedicated action-orange accents) to the Web dashboard, and integrated `macos/Resources/Info.plist` + `/Applications/AgentConsole.app` auto-build/replace into the 9-point version lockstep and self-iteration release pipeline.
+- **v0.13.7** *(2026-12-07)*
+  - Added image and document attachments (Word / Excel / PPT / Markdown / PDF / CSV / TXT / ZIP, ≤25MB per file, ≤50MB per task) when creating tasks: Web supports direct clipboard paste, drag-and-drop, `+` local picker, and undoable removal; Android adds a restrained `+` menu (Photo Picker / Camera / SAF Documents), silent paste, and a 52dp horizontal strip.
+  - Task input attachments are stored under `inputs/`, injected into `TASK.md`, synced to Windows workers, and kept strictly separate from output deliverables without locking out coding agents.
 - **v0.13.6** *(2026-12-07)*
   - Added a zero-dependency reproducible walkthrough (`npm --prefix hub run demo`), introduced gated stable promotion from dev to the public OSS repo, and fixed Linux CI default Git branch assumptions with a live CI status badge.
   - Added 4-layer browser OAuth popup protection for Antigravity CLI probes and headless runs (smoke/empty-HOME short-circuits, no-browser shims, and macOS `lsopen` sandbox denial).
-- **v0.13.5** *(2026-12-06)*
-  - Added repository binding and switching for existing tasks, plus mid-run repository access approval without opening outbound network access.
-  - Updated isolated sandbox read permissions for local dependencies and JDK / Android build toolchains so tests and builds run directly inside worktrees.
-- **v0.13.4** *(2026-12-06)*
-  - Fixed an issue on Android where newly created tasks could stall on the detail loading screen, and added pull-to-refresh and retry controls.
-- **v0.13.3** *(2026-12-06)*
-  - Added follow-up / derived task shortcuts across Android task details and media previews, automatically carrying over dependencies and repository settings.
-- **v0.13.2** *(2026-12-06)*
-  - Fixed Windows worker CLI compatibility, headless session permissions, and Tailscale cold-start reconnection, along with clearer setup checks.

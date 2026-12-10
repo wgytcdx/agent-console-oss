@@ -536,7 +536,7 @@ const prefsKey='dashboard-appearance'
 const prefs=(()=>{try {return {style:'codex',mode:'dark',reduce:false,...JSON.parse(localStorage.getItem(prefsKey)||'{}')}} catch {return {style:'codex',mode:'dark',reduce:false}}})()
 const systemLight=matchMedia('(prefers-color-scheme: light)')
 function applyAppearance() {
-  root.dataset.style=['codex','antigravity','claude'].includes(prefs.style)?prefs.style:'codex'
+  root.dataset.style=['codex','antigravity','claude','kettu'].includes(prefs.style)?prefs.style:'codex'
   root.dataset.mode=prefs.mode==='system'?(systemLight.matches?'light':'dark'):prefs.mode==='light'?'light':'dark'
   root.classList.toggle('reduce',prefs.reduce===true)
   for(const [id,key] of [['seg-style','style'],['seg-mode','mode']]) {
@@ -1871,8 +1871,9 @@ function hasComposerDraftContent() {
   const manualMdl=getComposerManualModel()
   const imgTarget=get('c-image-target')?.value || ''
   const hasRef=Boolean(get('c-ref-file')?.files?.length)
+  const hasAtts=composerAttachments.length>0
   const hasArena=document.querySelectorAll('.arena-channel-cb:checked').length>0
-  return Boolean(desc || title || criteria || repo || manualMdl || imgTarget || hasRef || hasArena || activeExpiringPreset)
+  return Boolean(desc || title || criteria || repo || manualMdl || imgTarget || hasRef || hasAtts || hasArena || activeExpiringPreset)
 }
 
 function syncQuickCreateDraftBadge() {
@@ -1984,6 +1985,8 @@ function resetComposerDraft({close=false}={}) {
   setSelectedRepo(null)
   if(get('c-image-target')) get('c-image-target').value=''
   if(get('c-ref-file')) get('c-ref-file').value=''
+  if(get('c-attach-input')) get('c-attach-input').value=''
+  clearComposerAttachmentsState()
   if(get('c-image-count')) get('c-image-count').value='4'
   if(typeof updateRefFileUi==='function') updateRefFileUi()
   for(const cb of document.querySelectorAll('.arena-channel-cb')) cb.checked=false
@@ -2945,6 +2948,397 @@ get('c-assignee').addEventListener('change',e=>{
     v==='cloudbase-image'?'CloudBase 混元批生图：支持上传参考图与设置 1~9 张，完成后自动在详情页网格预览':
     v==='alice'?`派单后将自动发到飞书群或信箱通知 ${agentLabel('alice')}`:''
 })
+let composerAttachments=[]
+let composerAttSeq=1
+const MAX_COMPOSER_SINGLE_BYTES=25*1024*1024
+const MAX_COMPOSER_TOTAL_BYTES=50*1024*1024
+const MAX_COMPOSER_FILE_COUNT=24
+const COMPOSER_ALLOWED_EXT_SET=new Set([
+  'png','jpg','jpeg','webp','gif','svg','bmp','ico','avif','tif','tiff','heic','heif',
+  'doc','docx','wps','rtf','xls','xlsx','csv','tsv','numbers','ppt','pptx','key',
+  'md','markdown','mdx','pdf','txt','log','json','jsonl','yaml','yml','toml','xml','sql','html','css','zip','tgz','tar.gz'
+])
+
+function classifyComposerFile(name,mime='') {
+  const raw=String(name || '').trim()
+  const lower=raw.toLowerCase()
+  const isTarGz=lower.endsWith('.tar.gz')
+  const dot=isTarGz ? raw.length-7 : raw.lastIndexOf('.')
+  const ext=isTarGz ? 'tar.gz' : (dot>0 ? lower.slice(dot+1) : '')
+  const stem=dot>0 ? raw.slice(0,dot) : raw
+  const extDisplay=dot>0 ? raw.slice(dot) : ''
+  const mimeLower=String(mime || '').split(';')[0].trim().toLowerCase()
+  if(mimeLower.startsWith('image/') || ['png','jpg','jpeg','webp','gif','svg','bmp','ico','avif','tif','tiff','heic','heif'].includes(ext)) {
+    return {isImage:true,kind:'image',label:(ext || mimeLower.split('/')[1] || 'IMG').toUpperCase(),typeCn:'图片',cls:'doc-img',stem,extDisplay,ext:ext||'png',supported:true}
+  }
+  if(['doc','docx','wps','rtf'].includes(ext)) {
+    return {isImage:false,kind:'word',label:ext==='doc'?'DOC':'DOCX',typeCn:'Word 文档',cls:'doc-word',stem,extDisplay,ext,icon:'word',supported:true}
+  }
+  if(['xls','xlsx','csv','tsv','numbers'].includes(ext)) {
+    return {isImage:false,kind:'excel',label:ext==='csv'?'CSV':(ext==='tsv'?'TSV':'XLSX'),typeCn:ext==='csv'?'CSV 数据表':'Excel 表格',cls:'doc-excel',stem,extDisplay,ext,icon:'excel',supported:true}
+  }
+  if(['ppt','pptx','key'].includes(ext)) {
+    return {isImage:false,kind:'ppt',label:ext==='ppt'?'PPT':'PPTX',typeCn:'PPT 演示',cls:'doc-ppt',stem,extDisplay,ext,icon:'ppt',supported:true}
+  }
+  if(['md','markdown','mdx'].includes(ext)) {
+    return {isImage:false,kind:'markdown',label:'MD',typeCn:'Markdown',cls:'doc-md',stem,extDisplay,ext,icon:'md',supported:true}
+  }
+  if(ext==='pdf') {
+    return {isImage:false,kind:'pdf',label:'PDF',typeCn:'PDF 文档',cls:'doc-pdf',stem,extDisplay,ext,icon:'pdf',supported:true}
+  }
+  const supported=COMPOSER_ALLOWED_EXT_SET.has(ext)
+  return {
+    isImage:false,
+    kind:'code',
+    label:(ext ? ext.slice(0,4).toUpperCase() : 'FILE'),
+    typeCn:ext ? `${ext.toUpperCase()} 文件` : '本地文件',
+    cls:'doc-code',
+    stem,
+    extDisplay,
+    ext,
+    icon:'file',
+    supported
+  }
+}
+
+function composerDocSvgIcon(iconKind) {
+  if(iconKind==='word') return '<svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="14" y2="17"/></svg>'
+  if(iconKind==='excel') return '<svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="3" y1="15" x2="21" y2="15"/><line x1="9" y1="3" x2="9" y2="21"/><line x1="15" y1="3" x2="15" y2="21"/></svg>'
+  if(iconKind==='ppt') return '<svg viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/><path d="M9 10h6M9 7h3"/></svg>'
+  if(iconKind==='md') return '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 15V9l3 3 3-3v6"/><path d="M17 9v6m0 0-2-2m2 2 2-2"/></svg>'
+  if(iconKind==='pdf') return '<svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><path d="M9 15h6"/></svg>'
+  return '<svg viewBox="0 0 24 24"><path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><polyline points="13 2 13 9 20 9"/></svg>'
+}
+
+function clearComposerAttachmentsState() {
+  for(const a of composerAttachments) {
+    if(a.objectUrl) {try {URL.revokeObjectURL(a.objectUrl)} catch {}}
+  }
+  composerAttachments=[]
+  renderComposerAttachments()
+}
+
+function insertComposerAttachmentRef(fileName) {
+  const descEl=get('c-desc')
+  if(!descEl) return
+  const safeRef=`\`inputs/${fileName}\``
+  const start=descEl.selectionStart ?? descEl.value.length
+  const end=descEl.selectionEnd ?? descEl.value.length
+  const before=descEl.value.slice(0,start)
+  const after=descEl.value.slice(end)
+  const padBefore=before && !/\s$/.test(before) ? ' ' : ''
+  const padAfter=after && !/^\s/.test(after) ? ' ' : ''
+  descEl.value=before+padBefore+safeRef+padAfter+after
+  descEl.focus()
+  const caret=(before+padBefore+safeRef+padAfter).length
+  try {descEl.setSelectionRange(caret,caret)} catch {}
+  scheduleSaveComposerDraft()
+  toast(`已在光标处插入引用 inputs/${fileName}`,'info',{timeout:2600})
+}
+
+function removeComposerAttachmentById(id,cardDom=null) {
+  const idx=composerAttachments.findIndex(a=>a.id===id)
+  if(idx===-1) return
+  const removed=composerAttachments[idx]
+  const applyRemove=()=>{
+    composerAttachments=composerAttachments.filter(a=>a.id!==id)
+    composerPartial=null
+    renderComposerAttachments()
+    syncQuickCreateDraftBadge()
+  }
+  if(cardDom && !reducedMotion()) {
+    cardDom.classList.add('is-removing')
+    setTimeout(applyRemove,150)
+  } else {
+    applyRemove()
+  }
+  toast(`已移除「${removed.name}」`,'info',{
+    timeout:4500,
+    action:{
+      label:'↩ 撤销',
+      onClick:()=>{
+        const pos=Math.min(idx,composerAttachments.length)
+        composerAttachments.splice(pos,0,removed)
+        renderComposerAttachments()
+        syncQuickCreateDraftBadge()
+      }
+    }
+  })
+}
+
+function renderComposerAttachments() {
+  const shelfEl=get('c-attach-shelf'), listEl=get('c-attach-list')
+  if(!shelfEl || !listEl) return
+  if(!composerAttachments.length) {
+    shelfEl.hidden=true
+    listEl.replaceChildren()
+    return
+  }
+  shelfEl.hidden=false
+  const valid=composerAttachments.filter(a=>!a.error)
+  const imgCount=valid.filter(a=>classifyComposerFile(a.name,a.mime).isImage).length
+  const docCount=valid.length-imgCount
+  const totalBytes=valid.reduce((s,a)=>s+(a.size || 0),0)
+  const overTotal=totalBytes>MAX_COMPOSER_TOTAL_BYTES
+  const errCount=(composerAttachments.length-valid.length)+(overTotal?1:0)
+  const pct=Math.min(100,Math.round((totalBytes/MAX_COMPOSER_TOTAL_BYTES)*100))
+
+  const countEl=get('c-att-summary-count')
+  const breakdownEl=get('c-att-summary-breakdown')
+  const sizeEl=get('c-att-summary-size')
+  const fillEl=get('c-att-quota-fill')
+  const errEl=get('c-att-err-badge')
+
+  if(countEl) countEl.textContent=`已添加 ${composerAttachments.length} 个附件`
+  if(breakdownEl) {
+    const parts=[]
+    if(imgCount) parts.push(`${imgCount} 张图片`)
+    if(docCount) parts.push(`${docCount} 份文档`)
+    breakdownEl.textContent=parts.length ? `（${parts.join(' · ')}）` : ''
+  }
+  if(sizeEl) sizeEl.textContent=`${formatByteSize(totalBytes)} / 50 MB`
+  if(fillEl) {
+    fillEl.style.setProperty('width',`${Math.max(pct,totalBytes>0?4:0)}%`)
+    fillEl.className='c-quota-fill'+(overTotal || pct>=95 ? ' err' : pct>=75 ? ' warn' : '')
+  }
+  if(errEl) {
+    if(errCount>0) {
+      errEl.hidden=false
+      errEl.textContent=overTotal ? '总大小超出 50MB 上限' : `${composerAttachments.length-valid.length} 个文件异常需移除`
+    } else {
+      errEl.hidden=true
+    }
+  }
+
+  const imgLightboxItems=composerAttachments
+    .filter(a=>!a.error && classifyComposerFile(a.name,a.mime).isImage && (a.previewUrl || a.objectUrl))
+    .map(a=>({
+      plainAsset:true,
+      artifact:a.name,
+      rawUrl:a.previewUrl || a.objectUrl,
+      label:`待上传图片 · ${a.name} (${formatByteSize(a.size)})`
+    }))
+
+  const frag=document.createDocumentFragment()
+  for(const att of composerAttachments) {
+    const meta=classifyComposerFile(att.name,att.mime)
+    const card=make('div',null,`att-card ${meta.isImage?'is-image':'is-doc'}${att.error?' has-error':''}`)
+    card.setAttribute('role','listitem')
+
+    const delBtn=make('button',null,'att-del-btn')
+    delBtn.type='button'
+    delBtn.title=`移除 ${att.name}`
+    delBtn.setAttribute('aria-label',`移除附件 ${att.name}`)
+    delBtn.innerHTML='<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>'
+    delBtn.addEventListener('mouseenter',()=>card.classList.add('is-remove-hover'))
+    delBtn.addEventListener('mouseleave',()=>card.classList.remove('is-remove-hover'))
+    delBtn.addEventListener('click',e=>{
+      e.stopPropagation()
+      removeComposerAttachmentById(att.id,card)
+    })
+
+    if(meta.isImage) {
+      card.title=`${att.name} (${formatByteSize(att.size)}) · 点击放大预览`
+      const img=document.createElement('img')
+      if(att.previewUrl || att.objectUrl) img.src=att.previewUrl || att.objectUrl
+      img.alt=att.name
+      const badge=make('span',att.source==='pasted'?'剪贴板':meta.label,`att-img-badge${att.source==='pasted'?' pasted':''}`)
+      card.append(img,badge,delBtn)
+      if(!att.error) {
+        card.addEventListener('click',()=>{
+          const lbIdx=imgLightboxItems.findIndex(x=>x.artifact===att.name)
+          if(lbIdx>=0) openLightbox(imgLightboxItems,lbIdx,false,card)
+        })
+      }
+    } else {
+      card.title=att.error ? `${att.name} · ${att.error}` : `${att.name} · 点击插入路径引用 inputs/${att.name}`
+      const iconBox=make('div',null,`doc-icon-box ${att.error?'doc-err':meta.cls}`)
+      iconBox.innerHTML=`${composerDocSvgIcon(meta.icon)}<span class="doc-ext-tag">${meta.label}</span>`
+
+      const infoCol=make('div',null,'doc-meta-col')
+      const nameRow=make('div',null,'doc-name-row')
+      nameRow.append(make('span',meta.stem,'doc-stem'),make('span',meta.extDisplay,'doc-ext'))
+
+      const subRow=make('div',
+        att.error || `${meta.typeCn} · ${formatByteSize(att.size)}${att.source==='pasted'?' · 粘贴引入':''}`,
+        `doc-sub-row${att.error?' err-msg':''}`)
+      infoCol.append(nameRow,subRow)
+      card.append(iconBox,infoCol,delBtn)
+
+      if(!att.error) {
+        const refBtn=make('button','@引用','att-ref-btn')
+        refBtn.type='button'
+        refBtn.title='在任务说明光标处插入路径引用'
+        refBtn.addEventListener('click',e=>{
+          e.stopPropagation()
+          insertComposerAttachmentRef(att.name)
+        })
+        card.append(refBtn)
+        card.addEventListener('click',()=>insertComposerAttachmentRef(att.name))
+      }
+    }
+    frag.append(card)
+  }
+
+  if(composerAttachments.length<MAX_COMPOSER_FILE_COUNT) {
+    const moreTile=make('button',null,'att-add-more-tile')
+    moreTile.type='button'
+    moreTile.title='继续选择本地图片或文件添加'
+    moreTile.innerHTML='<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg><span>继续添加</span>'
+    moreTile.addEventListener('click',()=>triggerComposerAttachPicker())
+    frag.append(moreTile)
+  }
+  listEl.replaceChildren(frag)
+}
+
+function deduplicateComposerFileName(rawName,mime='') {
+  let clean=String(rawName || '').trim()
+  if(!clean || /^image\.(png|jpe?g|webp|gif)$/i.test(clean)) {
+    const ext=((mime || '').split('/')[1] || 'png').split(';')[0].replace('jpeg','jpg')
+    const d=new Date()
+    const ts=String(d.getHours()).padStart(2,'0')+String(d.getMinutes()).padStart(2,'0')+String(d.getSeconds()).padStart(2,'0')
+    clean=`粘贴图片_${ts}.${ext}`
+  }
+  clean=clean.replace(/[\\/:\0]+/g,'_').replace(/\s+/g,'_')
+  const meta=classifyComposerFile(clean,mime)
+  const extSuffix=meta.extDisplay || (meta.isImage ? `.${meta.ext}` : '')
+  const baseStem=(meta.stem || 'attachment').slice(0,72)
+  const lowerExisting=new Set(composerAttachments.map(a=>a.name.toLowerCase()))
+  let candidate=`${baseStem}${extSuffix}`
+  let idx=2
+  while(lowerExisting.has(candidate.toLowerCase())) {
+    candidate=`${baseStem}_${idx++}${extSuffix}`
+  }
+  return candidate
+}
+
+function ingestComposerFiles(fileList,source='local') {
+  const incoming=Array.from(fileList || []).filter(Boolean)
+  if(!incoming.length) return
+  if(composerAttachments.length+incoming.length>MAX_COMPOSER_FILE_COUNT) {
+    toast(`单任务最多添加 ${MAX_COMPOSER_FILE_COUNT} 个输入附件`,'warn')
+    return
+  }
+  let added=0
+  for(const file of incoming) {
+    const finalName=deduplicateComposerFileName(file.name,file.type || '')
+    const meta=classifyComposerFile(finalName,file.type || '')
+    let error=null
+    if(!file.size || file.size<=0) error='文件内容为空'
+    else if(file.size>MAX_COMPOSER_SINGLE_BYTES) error=`超过 25MB 单文件上限 (${formatByteSize(file.size)})`
+    else if(!meta.supported) error='暂不支持该文件格式'
+    else if(/^(?:\.env|config\.json|dot-auth\.json)/i.test(finalName)) error='禁止上传敏感凭据配置'
+
+    let objectUrl=null
+    if(meta.isImage && !error) {
+      try {objectUrl=URL.createObjectURL(file)} catch {}
+    }
+    composerAttachments.push({
+      id:`catt-${composerAttSeq++}`,
+      name:finalName,
+      size:file.size || 0,
+      mime:file.type || '',
+      source,
+      file,
+      objectUrl,
+      error
+    })
+    added++
+  }
+  if(added>0) {
+    composerPartial=null
+    const shell=get('c-editor-shell')
+    if(shell && !reducedMotion()) {
+      shell.classList.remove('paste-flash')
+      void shell.offsetWidth
+      shell.classList.add('paste-flash')
+    }
+    renderComposerAttachments()
+    syncQuickCreateDraftBadge()
+    if(source==='pasted') {
+      toast(`已从剪贴板粘贴引入 ${added} 个文件`,'ok',{timeout:2600})
+    }
+  }
+}
+
+function triggerComposerAttachPicker() {
+  const inp=get('c-attach-input')
+  if(!inp) return
+  inp.value=''
+  inp.click()
+}
+
+get('c-plus-btn')?.addEventListener('click',()=>triggerComposerAttachPicker())
+get('c-attach-input')?.addEventListener('change',e=>{
+  if(e.target.files?.length) ingestComposerFiles(e.target.files,'local')
+  e.target.value=''
+})
+get('c-clear-atts')?.addEventListener('click',()=>{
+  if(!composerAttachments.length) return
+  const backup=[...composerAttachments]
+  composerAttachments=[]
+  composerPartial=null
+  renderComposerAttachments()
+  syncQuickCreateDraftBadge()
+  toast('已清空全部附件','info',{
+    timeout:4500,
+    action:{
+      label:'↩ 撤销',
+      onClick:()=>{
+        composerAttachments=backup
+        renderComposerAttachments()
+        syncQuickCreateDraftBadge()
+      }
+    }
+  })
+})
+get('c-desc')?.addEventListener('paste',e=>{
+  const cd=e.clipboardData
+  if(!cd) return
+  const files=[]
+  if(cd.items && cd.items.length) {
+    for(const item of cd.items) {
+      if(item.kind==='file') {
+        const f=item.getAsFile()
+        if(f) files.push(f)
+      }
+    }
+  } else if(cd.files && cd.files.length) {
+    files.push(...cd.files)
+  }
+  if(files.length>0) {
+    const plain=cd.getData('text/plain')
+    if(!plain || files.some(f=>(f.type || '').startsWith('image/'))) {
+      e.preventDefault()
+    }
+    ingestComposerFiles(files,'pasted')
+  }
+})
+{
+  const editorShell=get('c-editor-shell')
+  let dragDepth=0
+  editorShell?.addEventListener('dragenter',e=>{
+    if(e.dataTransfer?.types && [...e.dataTransfer.types].includes('Files')) {
+      e.preventDefault()
+      dragDepth++
+      editorShell.classList.add('is-dragover')
+    }
+  })
+  editorShell?.addEventListener('dragover',e=>{
+    if(e.dataTransfer?.types && [...e.dataTransfer.types].includes('Files')) e.preventDefault()
+  })
+  editorShell?.addEventListener('dragleave',()=>{
+    dragDepth=Math.max(0,dragDepth-1)
+    if(dragDepth===0) editorShell.classList.remove('is-dragover')
+  })
+  editorShell?.addEventListener('drop',e=>{
+    e.preventDefault()
+    dragDepth=0
+    editorShell.classList.remove('is-dragover')
+    if(e.dataTransfer?.files?.length) ingestComposerFiles(e.dataTransfer.files,'local')
+  })
+}
+
 const updateRefFileUi=()=>{
   const fileIn=get('c-ref-file'), clearBtn=get('c-ref-clear'), nameEl=get('c-ref-preview-name')
   if(!fileIn) return
@@ -3049,6 +3443,16 @@ async function submitComposer(startNow) {
       return
     }
   }
+  const invalidAtt=composerAttachments.find(a=>a.error)
+  if(invalidAtt) {
+    get('c-hint').textContent=`请先移除异常附件「${invalidAtt.name}」（${invalidAtt.error}）`
+    return
+  }
+  const totalAttBytes=composerAttachments.reduce((s,a)=>s+(a.size || 0),0)
+  if(totalAttBytes>MAX_COMPOSER_TOTAL_BYTES) {
+    get('c-hint').textContent='输入附件总大小超过 50MB 上限，请精简后再提交'
+    return
+  }
   const isAliceLocked=Boolean(targetSpec?.aliceOnly || expInv?.aliceOnly)
   if(!isArena && isAliceLocked && assignee!=='alice') {
     get('c-hint').textContent=`Flow / Gemini 浏览器生图生视频资产仅支持指派给 ${agentLabel('alice')} 间接执行`
@@ -3081,7 +3485,8 @@ async function submitComposer(startNow) {
   }
   const blind=!isArena && get('c-blind').checked
   const review=!isArena && get('c-review').checked
-  const deferStart=Boolean(!isArena && refFile && startNow)
+  const hasAnyUpload=Boolean(refFile || composerAttachments.length>0)
+  const deferStart=Boolean(!isArena && hasAnyUpload && startNow)
   // S13: one global submit lock (both buttons + ⌘Enter); a task that was created but whose follow-up step failed is
   // remembered, so a retry only re-runs the missing steps instead of creating a duplicate task.
   if(composerSubmitting) return
@@ -3100,6 +3505,15 @@ async function submitComposer(startNow) {
         const dataUrl=await readFileAsDataUrl(refFile)
         refPayload={reference_name:refFile.name,reference_data_url:dataUrl}
       }
+      let arenaInputFiles=[]
+      if(composerAttachments.length>0) {
+        get('c-hint').textContent=`正在读取 ${composerAttachments.length} 个附件并发起多通道对比生成…`
+        arenaInputFiles=await Promise.all(composerAttachments.map(async a=>({
+          name:a.name,
+          mime:a.mime || undefined,
+          data_url:await readFileAsDataUrl(a.file)
+        })))
+      }
       const arenaPayload={
         description:desc,
         lead:get('c-lead').value || 'whale',
@@ -3112,6 +3526,7 @@ async function submitComposer(startNow) {
         count_per_channel:imageCount,
         auto_approve_children:get('c-auto-approve').checked,
         start_now:Boolean(startNow),
+        ...(arenaInputFiles.length>0 && {input_files:arenaInputFiles}),
         ...refPayload
       }
       created=await api('/tasks',{method:'POST',body:arenaPayload})
@@ -3132,21 +3547,32 @@ async function submitComposer(startNow) {
         blind,
         review,
         ...(blind && {sides:get('c-sides').value.split(',')}),
-        // If refFile is attached, defer start until POST /tasks/:id/inputs finishes uploading!
+        // If attachments/refFile exist, defer start until POST /tasks/:id/inputs finishes uploading!
         start_now:Boolean(!deferStart && startNow && assignee && (!blind || get('c-depends').value))
       }
       if(composerPartial) {
         created={id:composerPartial.id}
       } else {
         created=await api('/tasks',{method:'POST',body:payload})
-        composerPartial={id:created.id,inputsDone:!refFile}
+        composerPartial={id:created.id,refDone:!refFile,attsDone:composerAttachments.length===0}
       }
-      if(refFile && !composerPartial.inputsDone) {
+      if(refFile && !composerPartial.refDone) {
         stage='参考图上传'
         get('c-hint').textContent='正在上传参考图…'
         const dataUrl=await readFileAsDataUrl(refFile)
         await api(`/tasks/${created.id}/inputs`,{method:'POST',body:{name:refFile.name,data_url:dataUrl}})
-        composerPartial.inputsDone=true
+        composerPartial.refDone=true
+      }
+      if(composerAttachments.length>0 && !composerPartial.attsDone) {
+        stage='输入附件上传'
+        get('c-hint').textContent=`正在上传 ${composerAttachments.length} 个输入附件…`
+        const filesPayload=await Promise.all(composerAttachments.map(async a=>({
+          name:a.name,
+          mime:a.mime || undefined,
+          data_url:await readFileAsDataUrl(a.file)
+        })))
+        await api(`/tasks/${created.id}/inputs`,{method:'POST',body:{files:filesPayload}})
+        composerPartial.attsDone=true
       }
       if(deferStart && assignee) {
         if(blind && !payload.depends_on) {
@@ -7441,24 +7867,38 @@ function renderDetailPane({background=false}={}) {
     card.append(renderTaskLifecycleFlow(t,{parentTask,events,archives,focusedId:t.id}))
   }
 
-  // Task Internal Input Reference Images (Shown INSIDE task info, NOT mixed into output artifacts!)
-  const inputRefNames=[...new Set([
+  // Task Internal Input Attachments (Images + Regular Documents, strictly separated from output deliverables!)
+  const specInputMap=new Map(
+    (Array.isArray(t.spec?.input_files) ? t.spec.input_files : [])
+      .filter(f=>f && typeof f.path==='string')
+      .map(f=>[f.path.trim(),f])
+  )
+  const allInputPaths=[...new Set([
     ...(typeof t.spec?.reference_image==='string' && t.spec.reference_image.trim() ? [t.spec.reference_image.trim()] : []),
     ...(Array.isArray(t.spec?.reference_images) ? t.spec.reference_images.map(s=>String(s||'').trim()).filter(Boolean) : []),
-    ...(t.artifacts || []).filter(n=>n.startsWith('inputs/') && isImageArtifact(n))
+    ...specInputMap.keys(),
+    ...(t.artifacts || []).filter(n=>n.startsWith('inputs/') && !n.startsWith('inputs/refs/') && !/^inputs\/[a-f0-9]{8}-\d+-/i.test(n))
   ])]
-  if(inputRefNames.length) {
+  if(allInputPaths.length) {
     const refBox=make('div',null,'task-input-refs')
+    const inputImgPaths=allInputPaths.filter(p=>isImageArtifact(p))
+    const inputDocPaths=allInputPaths.filter(p=>!isImageArtifact(p))
     const refHead=make('div',null,'tags')
-    refHead.append(tag('输入参考图','info'),make('span',`共 ${inputRefNames.length} 张 · 归属任务输入条件（点击可查看大图）`,'meta'))
+    const headLabel=inputDocPaths.length && inputImgPaths.length ? '任务输入附件'
+      : inputDocPaths.length ? '任务输入文档'
+      : '输入参考图'
+    refHead.append(
+      tag(headLabel,'info'),
+      make('span',`共 ${allInputPaths.length} 项 · 归属任务输入条件（图片点击放大，文档点击下载）`,'meta')
+    )
     const refList=make('div',null,'task-input-ref-list')
-    const refLightboxItems=inputRefNames.map((rName,idx)=>({
+    const refLightboxItems=inputImgPaths.map((rName,idx)=>({
       sourceTaskId:t.id,
       artifact:rName,
       rawUrl:`/api/dashboard/tasks/${encodeURIComponent(t.id)}/raw?name=${encodeURIComponent(rName)}`,
-      label:`输入参考图 #${idx+1} · ${rName.split('/').pop() || rName}`
+      label:`输入图片 #${idx+1} · ${rName.split('/').pop() || rName}`
     }))
-    inputRefNames.forEach((rName,idx)=>{
+    inputImgPaths.forEach((rName,idx)=>{
       const rawUrl=refLightboxItems[idx].rawUrl
       const thumbUrl=`${rawUrl}&thumb=1`
       const item=make('div',null,'task-input-ref-card')
@@ -7468,17 +7908,38 @@ function renderDetailPane({background=false}={}) {
       img.src=thumbUrl
       img.alt=rName
       img.addEventListener('error',()=>{if(img.src!==location.origin+rawUrl) img.src=rawUrl},{once:true})
-      const infoCol=make('div')
+      const metaItem=specInputMap.get(rName)
+      const infoCol=make('div',null,'doc-meta-col task-input-ref-meta')
       infoCol.append(
         make('div',rName.split('/').pop() || rName,'mono'),
-        make('div','点击预览输入原图','meta')
+        make('div',metaItem?.size ? `${formatByteSize(metaItem.size)} · 点击预览原图` : '点击预览输入原图','meta')
       )
       item.append(img,infoCol)
       const openRef=()=>openLightbox(refLightboxItems,idx,false,item)
       item.addEventListener('click',openRef)
-      makeActivatable(item,openRef,{label:`预览输入参考图 ${rName.split('/').pop() || rName}`})
+      makeActivatable(item,openRef,{label:`预览输入图片 ${rName.split('/').pop() || rName}`})
       refList.append(item)
     })
+    for(const docPath of inputDocPaths) {
+      const leaf=docPath.split('/').pop() || docPath
+      const meta=classifyComposerFile(leaf)
+      const specMeta=specInputMap.get(docPath)
+      const dlUrl=`/api/dashboard/tasks/${encodeURIComponent(t.id)}/download?name=${encodeURIComponent(docPath)}`
+      const link=document.createElement('a')
+      link.className='task-input-ref-card'
+      link.href=dlUrl
+      link.download=leaf
+      link.title=`点击下载输入附件 ${leaf}`
+      const iconBox=make('div',null,`doc-icon-box ${meta.cls}`)
+      iconBox.innerHTML=`${composerDocSvgIcon(meta.icon)}<span class="doc-ext-tag">${meta.label}</span>`
+      const infoCol=make('div',null,'doc-meta-col task-input-ref-meta')
+      const nameRow=make('div',null,'doc-name-row')
+      nameRow.append(make('span',meta.stem,'doc-stem'),make('span',meta.extDisplay,'doc-ext'))
+      const subTxt=specMeta?.size ? `${meta.typeCn} · ${formatByteSize(specMeta.size)}` : `${meta.typeCn} · 点击下载`
+      infoCol.append(nameRow,make('div',subTxt,'doc-sub-row'))
+      link.append(iconBox,infoCol)
+      refList.append(link)
+    }
     refBox.append(refHead,refList)
     card.append(refBox)
   }

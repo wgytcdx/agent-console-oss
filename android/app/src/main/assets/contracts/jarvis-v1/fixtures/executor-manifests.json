@@ -1,0 +1,361 @@
+[
+  {
+    "contract_version": "1.0",
+    "executor_id": "agent-pool-executor",
+    "display_name": "多 Agent 执行池（Codex / Gemini[agy] / 本地 DSH / Claude / 生图）",
+    "asset_category": "agent_pool",
+    "onboarding_wave": "wave_1_m1_m2",
+    "executor_type": "agent",
+    "node_id": "mac-primary",
+    "transport": "local_process",
+    "allow_raw_shell": false,
+    "allow_raw_ssh": false,
+    "heartbeat_interval_seconds": 30,
+    "capabilities": [
+      {
+        "capability_id": "agent.qa.answer",
+        "description": "只读问答与资料分析",
+        "risk_level": "L0",
+        "input_schema": {
+          "type": "object",
+          "required": ["prompt"],
+          "properties": {"prompt": {"type": "string"}}
+        },
+        "supports_async_progress": true,
+        "rollback_strategy": "none",
+        "timeout_seconds": 180
+      },
+      {
+        "capability_id": "agent.code.worktree_edit",
+        "description": "在隔离 Git Worktree 中执行编程改动",
+        "risk_level": "L2",
+        "input_schema": {
+          "type": "object",
+          "required": ["repository", "prompt"],
+          "properties": {
+            "repository": {"type": "string"},
+            "prompt": {"type": "string"}
+          }
+        },
+        "supports_async_progress": true,
+        "rollback_strategy": "git_worktree",
+        "timeout_seconds": 600
+      }
+    ],
+    "mcp_bridge": null
+  },
+  {
+    "contract_version": "1.0",
+    "executor_id": "magpie-quota-executor",
+    "display_name": "Magpie 额度与渠道监控执行器",
+    "asset_category": "magpie_quota",
+    "onboarding_wave": "wave_1_m1_m2",
+    "executor_type": "device",
+    "node_id": "mac-primary",
+    "transport": "loopback_http_ws",
+    "allow_raw_shell": false,
+    "allow_raw_ssh": false,
+    "heartbeat_interval_seconds": 15,
+    "capabilities": [
+      {
+        "capability_id": "magpie.quota.read",
+        "description": "读取 Magpie 实时水位、48h 临期批与今日消耗",
+        "risk_level": "L0",
+        "input_schema": {
+          "type": "object",
+          "properties": {"include_samples": {"type": "boolean"}}
+        },
+        "supports_async_progress": false,
+        "rollback_strategy": "none",
+        "timeout_seconds": 15
+      }
+    ],
+    "mcp_bridge": null
+  },
+  {
+    "contract_version": "1.0",
+    "executor_id": "mac-local-executor",
+    "display_name": "Mac 主力机受控执行器",
+    "asset_category": "mac_host",
+    "onboarding_wave": "wave_1_m1_m2",
+    "executor_type": "device",
+    "node_id": "mac-primary",
+    "transport": "loopback_http_ws",
+    "allow_raw_shell": false,
+    "allow_raw_ssh": false,
+    "heartbeat_interval_seconds": 30,
+    "capabilities": [
+      {
+        "capability_id": "mac.disk.scan",
+        "description": "按目录只读分析磁盘占用",
+        "risk_level": "L0",
+        "input_schema": {
+          "type": "object",
+          "required": ["root_dir"],
+          "properties": {"root_dir": {"type": "string"}}
+        },
+        "supports_async_progress": true,
+        "rollback_strategy": "none",
+        "timeout_seconds": 60
+      },
+      {
+        "capability_id": "mac.files.move",
+        "description": "在白名单目录内整理移动文件并生成逆向回滚快照",
+        "risk_level": "L2",
+        "input_schema": {
+          "type": "object",
+          "required": ["moves"],
+          "properties": {"moves": {"type": "array"}}
+        },
+        "supports_async_progress": true,
+        "rollback_strategy": "reversible_snapshot",
+        "timeout_seconds": 120
+      },
+      {
+        "capability_id": "mac.files.trash",
+        "description": "将明确确认的文件列表移入废纸篓（L3 硬确认）",
+        "risk_level": "L3",
+        "input_schema": {
+          "type": "object",
+          "required": ["paths"],
+          "properties": {"paths": {"type": "array"}}
+        },
+        "supports_async_progress": false,
+        "rollback_strategy": "irreversible_requires_l3",
+        "timeout_seconds": 60
+      }
+    ],
+    "mcp_bridge": null
+  },
+  {
+    "contract_version": "1.0",
+    "executor_id": "knowledge-index-executor",
+    "display_name": "任务历史、本地文档与照片增量索引执行器",
+    "asset_category": "knowledge_index",
+    "onboarding_wave": "wave_1_m1_m2",
+    "executor_type": "device",
+    "node_id": "mac-primary",
+    "transport": "loopback_http_ws",
+    "allow_raw_shell": false,
+    "allow_raw_ssh": false,
+    "heartbeat_interval_seconds": 60,
+    "capabilities": [
+      {
+        "capability_id": "knowledge.search",
+        "description": "只读检索任务历史、本地文档与照片元数据",
+        "risk_level": "L0",
+        "input_schema": {
+          "type": "object",
+          "required": ["query"],
+          "properties": {
+            "query": {"type": "string"},
+            "scope": {"type": "string"}
+          }
+        },
+        "supports_async_progress": false,
+        "rollback_strategy": "none",
+        "timeout_seconds": 30
+      }
+    ],
+    "mcp_bridge": null
+  },
+  {
+    "contract_version": "1.0",
+    "executor_id": "android-companion-executor",
+    "display_name": "安卓移动协同执行器",
+    "asset_category": "android_device",
+    "onboarding_wave": "wave_2_m3",
+    "executor_type": "device",
+    "node_id": "android-primary",
+    "transport": "relay_wss",
+    "allow_raw_shell": false,
+    "allow_raw_ssh": false,
+    "heartbeat_interval_seconds": 45,
+    "capabilities": [
+      {
+        "capability_id": "android.media.ingest",
+        "description": "接收拍照与系统分享图片并剥离 EXIF 后入库 inputs/",
+        "risk_level": "L1",
+        "input_schema": {
+          "type": "object",
+          "required": ["mime_type", "sha256"],
+          "properties": {
+            "mime_type": {"type": "string"},
+            "sha256": {"type": "string"}
+          }
+        },
+        "supports_async_progress": true,
+        "rollback_strategy": "isolated_outputs",
+        "timeout_seconds": 90
+      }
+    ],
+    "mcp_bridge": null
+  },
+  {
+    "contract_version": "1.0",
+    "executor_id": "win-worker-executor",
+    "display_name": "Windows 设备执行器（复用 win-worker :42862）",
+    "asset_category": "windows_host",
+    "onboarding_wave": "wave_3_m4",
+    "executor_type": "device",
+    "node_id": "win-primary",
+    "transport": "relay_wss",
+    "allow_raw_shell": false,
+    "allow_raw_ssh": false,
+    "heartbeat_interval_seconds": 30,
+    "capabilities": [
+      {
+        "capability_id": "win.health.probe",
+        "description": "探活 Windows 在线状态与本地工具链健康",
+        "risk_level": "L0",
+        "input_schema": {
+          "type": "object",
+          "properties": {}
+        },
+        "supports_async_progress": false,
+        "rollback_strategy": "none",
+        "timeout_seconds": 20
+      },
+      {
+        "capability_id": "win.workspace.build",
+        "description": "在声明白名单工作区运行受控构建",
+        "risk_level": "L2",
+        "input_schema": {
+          "type": "object",
+          "required": ["workspace_id", "target"],
+          "properties": {
+            "workspace_id": {"type": "string"},
+            "target": {"type": "string"}
+          }
+        },
+        "supports_async_progress": true,
+        "rollback_strategy": "git_worktree",
+        "timeout_seconds": 600
+      }
+    ],
+    "mcp_bridge": null
+  },
+  {
+    "contract_version": "1.0",
+    "executor_id": "cloud-server-executor",
+    "display_name": "个人云服务器受控执行器",
+    "asset_category": "cloud_server",
+    "onboarding_wave": "wave_3_m4",
+    "executor_type": "cloud",
+    "node_id": "cloud-relay-01",
+    "transport": "relay_wss",
+    "allow_raw_shell": false,
+    "allow_raw_ssh": false,
+    "heartbeat_interval_seconds": 30,
+    "capabilities": [
+      {
+        "capability_id": "cloud.service.status",
+        "description": "只读查询中继服务与磁盘健康状态",
+        "risk_level": "L0",
+        "input_schema": {
+          "type": "object",
+          "properties": {"service_name": {"type": "string"}}
+        },
+        "supports_async_progress": false,
+        "rollback_strategy": "none",
+        "timeout_seconds": 20
+      },
+      {
+        "capability_id": "cloud.service.restart",
+        "description": "重启白名单内指定服务（L3 强确认）",
+        "risk_level": "L3",
+        "input_schema": {
+          "type": "object",
+          "required": ["service_name"],
+          "properties": {"service_name": {"type": "string"}}
+        },
+        "supports_async_progress": false,
+        "rollback_strategy": "irreversible_requires_l3",
+        "timeout_seconds": 60
+      }
+    ],
+    "mcp_bridge": null
+  },
+  {
+    "contract_version": "1.0",
+    "executor_id": "gpu-job-executor",
+    "display_name": "远程 GPU 异步长任务执行器",
+    "asset_category": "gpu_compute",
+    "onboarding_wave": "wave_3_m4",
+    "executor_type": "cloud",
+    "node_id": "gpu-pool-01",
+    "transport": "relay_wss",
+    "allow_raw_shell": false,
+    "allow_raw_ssh": false,
+    "heartbeat_interval_seconds": 30,
+    "capabilities": [
+      {
+        "capability_id": "gpu.queue.status",
+        "description": "只读查询 GPU 显存与任务排队状态",
+        "risk_level": "L0",
+        "input_schema": {
+          "type": "object",
+          "properties": {}
+        },
+        "supports_async_progress": false,
+        "rollback_strategy": "none",
+        "timeout_seconds": 20
+      },
+      {
+        "capability_id": "gpu.job.submit",
+        "description": "提交生图或推理批处理异步任务至隔离 outputs/",
+        "risk_level": "L1",
+        "input_schema": {
+          "type": "object",
+          "required": ["workflow_id"],
+          "properties": {"workflow_id": {"type": "string"}}
+        },
+        "supports_async_progress": true,
+        "rollback_strategy": "isolated_outputs",
+        "timeout_seconds": 1800
+      }
+    ],
+    "mcp_bridge": null
+  },
+  {
+    "contract_version": "1.0",
+    "executor_id": "mcp-bridge-docs",
+    "display_name": "外部 MCP 工具受控桥接子执行器",
+    "asset_category": "agent_pool",
+    "onboarding_wave": "wave_1_m1_m2",
+    "executor_type": "mcp_bridge",
+    "node_id": "mac-primary",
+    "transport": "mcp_stdio",
+    "allow_raw_shell": false,
+    "allow_raw_ssh": false,
+    "heartbeat_interval_seconds": 60,
+    "capabilities": [
+      {
+        "capability_id": "mcp.docs.search",
+        "description": "通过受控 MCP 子执行器检索文档库",
+        "risk_level": "L0",
+        "input_schema": {
+          "type": "object",
+          "required": ["query"],
+          "properties": {"query": {"type": "string"}}
+        },
+        "supports_async_progress": false,
+        "rollback_strategy": "none",
+        "timeout_seconds": 30
+      }
+    ],
+    "mcp_bridge": {
+      "server_name": "local-docs-mcp",
+      "transport": "mcp_stdio",
+      "sandbox_profile": "readonly-no-network",
+      "exposed_tools": [
+        {
+          "tool_name": "search_docs",
+          "mapped_capability_id": "mcp.docs.search",
+          "risk_level": "L0",
+          "requires_confirmation": false
+        }
+      ]
+    }
+  }
+]

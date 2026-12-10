@@ -18,6 +18,7 @@
      6) `android/app/build.gradle.kts`（递增 `versionCode` 并同步 `versionName`）
      7) `README.md`（顶部 `version-vX.Y.Z` 徽章 + 底部 `## Changelog` 新增 `1–3` 条精炼更新要点）
      8) `TASK_LIFECYCLE.md`（顶部 `**当前代码基线**：\`vX.Y.Z\``）
+   - **macOS 桌面端解耦说明**：macOS 原生桌面工作台已解耦独立演进至平级私有仓 `../shero`，不再受 `agent-console` 的 8 处版本锁步约束，也不再由 `release:sync` 或 `agent_console` 平台自迭代自动编译、覆写 `/Applications/AgentConsole.app`；旧 `macos/` 与 `docs/macos/` 均已登记在 `.ossignore` 中，不随主仓进入开源镜像 `../agent-console-oss`。
 
 3. **「开发主仓实时迭代 ↔ 开源生产仓稳定版门禁晋级」双阶段发布规范**：
    - **定位区分**：`agent-console` 为**日常高频迭代主仓**（保持最新）；`../agent-console-oss` 等同于**对外生产环境（Production）**，严禁把未充分验证的中间开发提交直接推向开源仓。
@@ -25,7 +26,7 @@
      ```bash
      npm --prefix hub run release:sync
      ```
-     该命令自动完成：① 8 处版本与工作区隐私校验（`release:check`）；② 按需重编对齐版本码的本机 Android OTA APK；③ 推送私有远端 `agent-console` `origin/main`；④ 平滑热重载本机 Hub（`:42861`）；⑤ 输出当前领先开源生产仓的版本数（默认满 `3` 个版本提示可晋级，配置见 [`hub/release-policy.json`](./hub/release-policy.json)）。工作台自迭代（[`hub/src/self-iterate.mjs`](./hub/src/self-iterate.mjs)）同样仅推送私有开发仓，不直接写开源仓。
+     该命令自动完成：① 8 处版本与工作区隐私校验（`release:check`）；② 按需重编对齐版本码的本机 Android OTA APK（不再编译旧 `macos/` 或覆盖 `/Applications/AgentConsole.app`）；③ 推送私有远端 `agent-console` `origin/main`；④ 平滑热重载本机 Hub（`:42861`）；⑤ 输出当前领先开源生产仓的版本数（默认满 `3` 个版本提示可晋级，配置见 [`hub/release-policy.json`](./hub/release-policy.json)）。工作台自迭代（[`hub/src/self-iterate.mjs`](./hub/src/self-iterate.mjs)）同样仅推送私有开发仓，不直接写开源仓。
    - **开源生产仓稳定版晋级命令（默认累计满 3 个小版本且本地全套门禁通过后执行）**：
      ```bash
      npm --prefix hub run release:promote-oss
@@ -49,7 +50,7 @@
 ## 三、Git 提交校验与安全边界规范
 
 1. **先校验再提交**：
-   - 提交前运行测试与门禁校验（`npm --prefix hub test`、`npm --prefix hub run smoke`；涉及 Android 改动时同步运行 `./gradlew :app:testDebugUnitTest :app:assembleDebug --no-daemon`），核对 `git status` 与 `git diff --stat`。
+   - 提交前运行测试与门禁校验（`npm --prefix hub test`、`npm --prefix hub run smoke`；涉及 Android 改动时同步运行 `./gradlew :app:testDebugUnitTest :app:assembleDebug --no-daemon`；独立 macOS 桌面端请在平级私有仓 `../shero` 单独构建与校验），核对 `git status` 与 `git diff --stat`。
    - 仅暂存本轮任务涉及的受控文件，严禁将私密配置（`hub/config.json`）、本地 SQLite 数据库或运行日志纳入版本库；源码与非 `.md` 文件中严禁写入匹配真实密钥前缀（如长串 `sk-...`）或真实个人系统路径的字符串。
 2. **硬性一致性约束**：
    - **日常迭代**：本机运行中的 Hub 与私有开发仓 `origin/main` 必须保持实时同步（执行 `npm --prefix hub run release:sync` 一次完成）。

@@ -1,0 +1,183 @@
+{
+  "contract_version": "1.0",
+  "levels": [
+    {
+      "risk_level": "L0",
+      "name": "只读",
+      "enforcement": "execute_directly",
+      "requires_confirmation_token": false,
+      "requires_rollback_snapshot_if_unconfirmed": false,
+      "audit_required": true,
+      "typical_actions": [
+        "查资料与问答",
+        "查看任务状态与历史",
+        "查询 Magpie 实时额度",
+        "搜索本地文件与照片",
+        "扫描磁盘占用"
+      ]
+    },
+    {
+      "risk_level": "L1",
+      "name": "生成",
+      "enforcement": "execute_isolated_outputs",
+      "requires_confirmation_token": false,
+      "requires_rollback_snapshot_if_unconfirmed": false,
+      "audit_required": true,
+      "typical_actions": [
+        "撰写文章或分析报告",
+        "生成图片或草稿",
+        "在隔离 outputs/ 目录产出新文件"
+      ]
+    },
+    {
+      "risk_level": "L2",
+      "name": "修改",
+      "enforcement": "confirm_or_rollback",
+      "requires_confirmation_token": false,
+      "requires_rollback_snapshot_if_unconfirmed": true,
+      "audit_required": true,
+      "typical_actions": [
+        "移动或重命名本地文件（需确认或留存逆向快照）",
+        "修改仓库代码（隔离 Git Worktree）",
+        "修改非密钥配置或创建持久化任务"
+      ]
+    },
+    {
+      "risk_level": "L3",
+      "name": "高风险",
+      "enforcement": "hard_block_confirmation",
+      "requires_confirmation_token": true,
+      "requires_rollback_snapshot_if_unconfirmed": false,
+      "audit_required": true,
+      "typical_actions": [
+        "删除文件或清空废纸篓",
+        "产生真实扣费、充值或下单",
+        "对外发送消息、邮件或发帖",
+        "修改密钥、系统权限或生产服务重启"
+      ]
+    }
+  ],
+  "action_rules": [
+    {
+      "action_id": "agent.qa.answer",
+      "risk_level": "L0",
+      "asset_category": "agent_pool",
+      "reversible": true,
+      "requires_confirmation": false,
+      "summary": "只读问答与分析"
+    },
+    {
+      "action_id": "agent.content.generate",
+      "risk_level": "L1",
+      "asset_category": "agent_pool",
+      "reversible": true,
+      "requires_confirmation": false,
+      "summary": "生成文本或图像产物至独立 outputs/"
+    },
+    {
+      "action_id": "agent.code.worktree_edit",
+      "risk_level": "L2",
+      "asset_category": "agent_pool",
+      "reversible": true,
+      "requires_confirmation": false,
+      "summary": "在隔离 Git Worktree 中修改代码"
+    },
+    {
+      "action_id": "magpie.quota.read",
+      "risk_level": "L0",
+      "asset_category": "magpie_quota",
+      "reversible": true,
+      "requires_confirmation": false,
+      "summary": "查询 Magpie 实时额度水位与消耗明细"
+    },
+    {
+      "action_id": "mac.disk.scan",
+      "risk_level": "L0",
+      "asset_category": "mac_host",
+      "reversible": true,
+      "requires_confirmation": false,
+      "summary": "扫描 Mac 指定目录磁盘空间占用"
+    },
+    {
+      "action_id": "mac.files.move",
+      "risk_level": "L2",
+      "asset_category": "mac_host",
+      "reversible": true,
+      "requires_confirmation": false,
+      "summary": "整理并移动本地文件（强制生成 reversible_snapshot_id）"
+    },
+    {
+      "action_id": "mac.files.trash",
+      "risk_level": "L3",
+      "asset_category": "mac_host",
+      "reversible": false,
+      "requires_confirmation": true,
+      "summary": "删除本地文件或移入废纸篓"
+    },
+    {
+      "action_id": "knowledge.search",
+      "risk_level": "L0",
+      "asset_category": "knowledge_index",
+      "reversible": true,
+      "requires_confirmation": false,
+      "summary": "检索任务历史、本地文档与照片索引"
+    },
+    {
+      "action_id": "android.media.ingest",
+      "risk_level": "L1",
+      "asset_category": "android_device",
+      "reversible": true,
+      "requires_confirmation": false,
+      "summary": "接收手机拍照或系统分享图片落盘至 inputs/"
+    },
+    {
+      "action_id": "win.workspace.build",
+      "risk_level": "L2",
+      "asset_category": "windows_host",
+      "reversible": true,
+      "requires_confirmation": true,
+      "summary": "在 Windows 白名单工作区执行构建脚本"
+    },
+    {
+      "action_id": "cloud.service.restart",
+      "risk_level": "L3",
+      "asset_category": "cloud_server",
+      "reversible": false,
+      "requires_confirmation": true,
+      "summary": "重启云服务器受控服务或触发付费扩容"
+    },
+    {
+      "action_id": "gpu.instance.billing_toggle",
+      "risk_level": "L3",
+      "asset_category": "gpu_compute",
+      "reversible": false,
+      "requires_confirmation": true,
+      "summary": "启停计费 GPU 算力实例"
+    }
+  ],
+  "anti_split_rules": {
+    "forbid_l3_split_into_l2": true,
+    "batch_modify_confirm_threshold": 20,
+    "require_dual_enforcement": true,
+    "trust_llm_consent_claims": false,
+    "fail_closed_on_timeout": true,
+    "default_token_ttl_seconds": 300
+  },
+  "cloud_egress_policy": {
+    "default_sensitive_attachment_kinds": ["image", "screenshot", "file"],
+    "banner_template": "[即将外发云端: <模型/服务商>]",
+    "local_mode_hard_blocks_cloud": true,
+    "strip_exif_gps_by_default": true
+  },
+  "redaction_categories": [
+    "api_keys",
+    "bearer_tokens",
+    "cookies",
+    "private_keys",
+    "private_ips",
+    "tailscale_ips",
+    "feishu_ids",
+    "user_home_paths",
+    "pii_credentials"
+  ]
+}

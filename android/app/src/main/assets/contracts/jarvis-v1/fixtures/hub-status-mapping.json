@@ -1,0 +1,119 @@
+[
+  {
+    "contract_version": "1.0",
+    "case_id": "map-created",
+    "jarvis_status": "created",
+    "hub_status": "待拆解",
+    "hub_flags": {
+      "has_pending_confirmation": false,
+      "has_pending_question": false,
+      "is_cancelled": false,
+      "has_terminal_failure": false
+    },
+    "bidirectional_exact": true
+  },
+  {
+    "contract_version": "1.0",
+    "case_id": "map-routed",
+    "jarvis_status": "routed",
+    "hub_status": "已分派",
+    "hub_flags": {
+      "has_pending_confirmation": false,
+      "has_pending_question": false,
+      "is_cancelled": false,
+      "has_terminal_failure": false
+    },
+    "bidirectional_exact": true
+  },
+  {
+    "contract_version": "1.0",
+    "case_id": "map-running",
+    "jarvis_status": "running",
+    "hub_status": "执行中",
+    "hub_flags": {
+      "has_pending_confirmation": false,
+      "has_pending_question": false,
+      "is_cancelled": false,
+      "has_terminal_failure": false
+    },
+    "bidirectional_exact": true
+  },
+  {
+    "contract_version": "1.0",
+    "case_id": "map-awaiting-l2-l3",
+    "jarvis_status": "awaiting_confirmation",
+    "hub_status": "已分派",
+    "hub_flags": {
+      "has_pending_confirmation": true,
+      "has_pending_question": false,
+      "is_cancelled": false,
+      "has_terminal_failure": false
+    },
+    "bidirectional_exact": true
+  },
+  {
+    "contract_version": "1.0",
+    "case_id": "map-awaiting-gate-question",
+    "jarvis_status": "awaiting_confirmation",
+    "hub_status": "已分派",
+    "hub_flags": {
+      "has_pending_confirmation": false,
+      "has_pending_question": true,
+      "is_cancelled": false,
+      "has_terminal_failure": false
+    },
+    "bidirectional_exact": false
+  },
+  {
+    "contract_version": "1.0",
+    "case_id": "map-awaiting-review",
+    "jarvis_status": "awaiting_confirmation",
+    "hub_status": "待验收",
+    "hub_flags": {
+      "has_pending_confirmation": false,
+      "has_pending_question": false,
+      "is_cancelled": false,
+      "has_terminal_failure": false
+    },
+    "bidirectional_exact": false
+  },
+  {
+    "contract_version": "1.0",
+    "case_id": "map-completed",
+    "jarvis_status": "completed",
+    "hub_status": "已通过",
+    "hub_flags": {
+      "has_pending_confirmation": false,
+      "has_pending_question": false,
+      "is_cancelled": false,
+      "has_terminal_failure": false
+    },
+    "bidirectional_exact": true
+  },
+  {
+    "contract_version": "1.0",
+    "case_id": "map-failed",
+    "jarvis_status": "failed",
+    "hub_status": "已打回",
+    "hub_flags": {
+      "has_pending_confirmation": false,
+      "has_pending_question": false,
+      "is_cancelled": false,
+      "has_terminal_failure": true
+    },
+    "bidirectional_exact": true
+  },
+  {
+    "contract_version": "1.0",
+    "case_id": "map-cancelled",
+    "jarvis_status": "cancelled",
+    "hub_status": "已取消",
+    "hub_flags": {
+      "has_pending_confirmation": false,
+      "has_pending_question": false,
+      "is_cancelled": true,
+      "has_terminal_failure": false
+    },
+    "bidirectional_exact": true
+  }
+]

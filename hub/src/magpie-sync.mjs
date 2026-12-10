@@ -16,6 +16,9 @@ import {
   wrapAgyCommandNoBrowser
 } from './adapters/agy.mjs'
 import {probeProviders,readLocalAuthHints,reloginCommandFor,translateVendorError} from './provider-probe.mjs'
+import {SHANGHAI_OFFSET_MS,USAGE_INDEX_SYMBOL,isQuarantineErrorRow,shanghaiDayFromMs} from './daily-quarantine.mjs'
+
+export {USAGE_INDEX_SYMBOL}
 
 export const ANTIGRAVITY_BOARD_MODELS=['Gemini 4 Carbon','Claude Opus 5.5']
 export const ANTIGRAVITY_POOL_WINDOWS=['Gemini · 5 hours','Gemini · 7 days','Claude & GPT · 5 hours','Claude & GPT · 7 days']
@@ -89,10 +92,15 @@ const text = value => typeof value === 'string' && value.length <= 160 && !secre
 const errorText = value => typeof value === 'string' && value.trim() && !secretPattern.test(value) ? value.trim().slice(0,320) : null
 const number = value => typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null
 const pct = value => number(value) !== null && value <= 100 ? value : null
-function utc(value) {
-  if (typeof value !== 'string' || !/^\d{4}-\d\d-\d\dT.*(?:Z|[+-]\d\d:\d\d)$/.test(value)) return null
+const UTC_ISO_RE = /^\d{4}-\d\d-\d\dT.*(?:Z|[+-]\d\d:\d\d)$/
+function utcMs(value) {
+  if (typeof value !== 'string' || !UTC_ISO_RE.test(value)) return null
   const ms = Date.parse(value)
-  return Number.isFinite(ms) ? new Date(ms).toISOString() : null
+  return Number.isFinite(ms) ? ms : null
+}
+function utc(value) {
+  const ms = utcMs(value)
+  return ms !== null ? new Date(ms).toISOString() : null
 }
 const epoch = value => Date.parse(value) || 0
 const asArray = value => Array.isArray(value) ? value : []
@@ -170,9 +178,10 @@ function latestProviderReadAt(rows) {
 export const DEFAULT_QUOTA_REFRESH_INTERVAL_MS = 15 * 1000
 export const DEFAULT_LIVE_THROTTLE_MS = 3 * 1000
 export const DEFAULT_PROBE_INTERVAL_MS = 120 * 1000
-const WATCHED_MAGPIE_FILES = new Set([
+export const DEFAULT_AGY_CLI_BACKOFF_STEPS_MS = [60 * 1000, 120 * 1000, 300 * 1000]
+export const WATCHED_MAGPIE_FILES = new Set([
   'quotas.json', 'providers.json', 'logins.json', 'plugin-auth.json',
-  'credits-daily.json', 'signin-alerts.json', 'usage.jsonl'
+  'credits-daily.json', 'signin-alerts.json'
 ])
 const WATCHED_AGY_FILES = new Set(['quota-samples.json', 'account-timeline.json'])
 
@@ -467,33 +476,459 @@ export function normalizeQuotas(sources, date = new Date()) {
   return {collected_at:date.toISOString(),provider_read_at:latestProviderReadAt(rows),providers,groups,rows}
 }
 
-export function parseUsage(content,{includeUnattributed=false}={}) {
-  return content.split('\n').flatMap(line => {
-    let row
-    try {row=JSON.parse(line)} catch {return []}
-    const provider = modelId(row?.provider), model = modelId(row?.served || row?.model)
-    if ((!provider || !model) && !(includeUnattributed && row?.callerKeyId)) return []
-    if (row.agent === 'alice-acceptance' || [row.req,row.model,row.served].some(v=>typeof v === 'string' && /alice-acceptance|(?:^|\/)missing-/i.test(v))) return []
-    return [{provider,model,ts:utc(row.t),status:row.status,rejected:row.rejected === true,
-      requestId:row.rid || (Number.isInteger(row.route_id) ? 'route:'+row.route_id : null) ||
-        (typeof row.response_id==='string' && row.response_id ? 'response:'+row.response_id : null),
-      callerKeyId:row.callerKeyId,session:row.session,nativeSession:row.native_session,account:row.providerAccount,
-      input:number(row.in),output:number(row.out),cacheRead:number(row.cache_read),cacheWrite:number(row.cache_write),
-      credits:number(row.credits),usd:number(row.actualCostUsd ?? row.usd),
-      ...(text(row.err) ? {err:text(row.err)} : {})}]
-  })
+const HOUR_MS = 3600 * 1000
+const DAY_MS = 24 * 3600 * 1000
+const STABILITY_WINDOW_HOURS = 168
+const TAIL_CHUNK_BYTES = 256 * 1024
+const USAGE_NOISE_RE = /alice-acceptance|(?:^|\/)missing-/i
+
+function isUsageNoiseRow(row) {
+  return row.agent === 'alice-acceptance' ||
+    (typeof row.req === 'string' && USAGE_NOISE_RE.test(row.req)) ||
+    (typeof row.model === 'string' && USAGE_NOISE_RE.test(row.model)) ||
+    (typeof row.served === 'string' && USAGE_NOISE_RE.test(row.served))
 }
+
+function usageRequestId(row) {
+  return row.rid || (Number.isInteger(row.route_id) ? 'route:' + row.route_id : null) ||
+    (typeof row.response_id === 'string' && row.response_id ? 'response:' + row.response_id : null)
+}
+
+function parseUsageLine(line, includeUnattributed = false) {
+  if (!line || line.length < 2) return null
+  let row
+  try { row = JSON.parse(line) } catch { return null }
+  if (!row || typeof row !== 'object') return null
+  const provider = modelId(row.provider), model = modelId(row.served || row.model)
+  if ((!provider || !model) && !(includeUnattributed && row.callerKeyId)) return null
+  if (isUsageNoiseRow(row)) return null
+  const err = text(row.err)
+  return {
+    provider,
+    model,
+    ts: utc(row.t),
+    status: row.status,
+    rejected: row.rejected === true,
+    requestId: usageRequestId(row),
+    callerKeyId: row.callerKeyId,
+    session: row.session,
+    nativeSession: row.native_session,
+    account: row.providerAccount,
+    input: number(row.in),
+    output: number(row.out),
+    cacheRead: number(row.cache_read),
+    cacheWrite: number(row.cache_write),
+    credits: number(row.credits),
+    usd: number(row.actualCostUsd ?? row.usd),
+    ...(err ? { err } : {})
+  }
+}
+
+export function parseUsage(content, { includeUnattributed = false } = {}) {
+  if (typeof content !== 'string' || !content) return []
+  let raw = content
+  if (!raw.includes('\n') && !raw.trimStart().startsWith('{') && fs.existsSync(raw)) {
+    try { raw = fs.readFileSync(raw, 'utf8') } catch { return [] }
+  }
+  const out = []
+  let start = 0
+  while (start <= raw.length) {
+    const nl = raw.indexOf('\n', start)
+    const line = nl === -1 ? raw.slice(start) : raw.slice(start, nl)
+    const parsed = parseUsageLine(line, includeUnattributed)
+    if (parsed) out.push(parsed)
+    if (nl === -1) break
+    start = nl + 1
+  }
+  return out
+}
+
+class CompactCallerRow {
+  constructor(callerKeyId, provider, model, tsMs, status, rejected, requestId, nativeSession, account, input, output, cacheRead, cacheWrite, credits, usd, err) {
+    this.callerKeyId = callerKeyId
+    this.provider = provider
+    this.model = model
+    this._tsMs = tsMs
+    this.status = status
+    this.rejected = rejected
+    this.requestId = requestId
+    this.nativeSession = nativeSession
+    this.account = account
+    this.input = input
+    this.output = output
+    this.cacheRead = cacheRead
+    this.cacheWrite = cacheWrite
+    this.credits = credits
+    this.usd = usd
+    this.err = err
+  }
+  get ts() {
+    return this._tsMs !== null ? new Date(this._tsMs).toISOString() : null
+  }
+}
+
+export class UsageTailIndex {
+  constructor(filePath) {
+    this.filePath = filePath
+    this.resetCount = 0
+    this.reset()
+  }
+  reset() {
+    this.lastIno = null
+    this.lastDev = null
+    this.lastOffset = 0
+    this.lastSeenSize = 0
+    this.lastSeenMtimeMs = 0
+    this.linesIngested = 0
+    this.todayErrorsByDay = new Map()
+    this._errorDayNums = new Map()
+    this._maxDayNum = -Infinity
+    this._lastDayNum = null
+    this._lastDayStr = ''
+    this.stabilityBuckets = new Map()
+    this._maxStabilityHour = -Infinity
+    this._keyList = []
+    this._keyToId = new Map()
+    this.callerKeyAudit = new Map()
+    this.callerRows = []
+    Object.defineProperty(this.callerRows, USAGE_INDEX_SYMBOL, {
+      value: this,
+      enumerable: false,
+      configurable: true
+    })
+    this._internMap = new Map()
+    this._modelIdCache = new Map()
+  }
+  _intern(value) {
+    if (typeof value !== 'string' || !value) return value
+    let hit = this._internMap.get(value)
+    if (hit === undefined) {
+      if (this._internMap.size < 4096) {
+        this._internMap.set(value, value)
+      }
+      hit = value
+    }
+    return hit
+  }
+  _cachedModelId(value) {
+    if (typeof value !== 'string' || !value) return null
+    const hit = this._modelIdCache.get(value)
+    if (hit !== undefined) return hit
+    const valid = modelId(value)
+    if (valid && this._modelIdCache.size < 2048) {
+      this._modelIdCache.set(valid, valid)
+    }
+    return valid
+  }
+  _keyId(key) {
+    let id = this._keyToId.get(key)
+    if (id === undefined) {
+      id = this._keyList.length
+      this._keyList.push(key)
+      this._keyToId.set(key, id)
+    }
+    return id
+  }
+  _dayStr(dayNum, tsMs) {
+    if (dayNum === this._lastDayNum) return this._lastDayStr
+    const str = shanghaiDayFromMs(tsMs)
+    this._lastDayNum = dayNum
+    this._lastDayStr = str
+    return str
+  }
+  _ingestLine(line) {
+    if (!line || line.length < 2) return
+    let row
+    try { row = JSON.parse(line) } catch { return }
+    if (!row || typeof row !== 'object') return
+    const provider = this._cachedModelId(row.provider)
+    const model = this._cachedModelId(row.served || row.model)
+    const hasCallerKey = Boolean(row.callerKeyId)
+    if ((!provider || !model) && !hasCallerKey) return
+    if (isUsageNoiseRow(row)) return
+
+    const tsMs = utcMs(row.t)
+    const status = row.status
+    const rejected = row.rejected === true
+    const requestId = usageRequestId(row)
+    const rawErr = text(row.err)
+    const err = rawErr ? this._intern(rawErr) : undefined
+    this.linesIngested++
+
+    if (tsMs !== null) {
+      // Index 1: todayErrorsByDay (retain current + previous Asia/Shanghai day only)
+      const dayNum = Math.floor((tsMs + SHANGHAI_OFFSET_MS) / DAY_MS)
+      if (dayNum > this._maxDayNum) {
+        this._maxDayNum = dayNum
+        for (const [dStr, dNum] of this._errorDayNums) {
+          if (dNum < this._maxDayNum - 1) {
+            this._errorDayNums.delete(dStr)
+            this.todayErrorsByDay.delete(dStr)
+          }
+        }
+      }
+      if (dayNum >= this._maxDayNum - 1 && provider && (status === 429 || (Number.isInteger(status) && status >= 500) || Boolean(err))) {
+        const tsIso = new Date(tsMs).toISOString()
+        const errRow = {
+          provider,
+          model,
+          ts: tsIso,
+          tsMs,
+          status,
+          requestId,
+          ...(err ? { err } : {})
+        }
+        if (isQuarantineErrorRow(errRow)) {
+          const dayStr = this._dayStr(dayNum, tsMs)
+          let list = this.todayErrorsByDay.get(dayStr)
+          if (!list) {
+            list = []
+            this.todayErrorsByDay.set(dayStr, list)
+            this._errorDayNums.set(dayStr, dayNum)
+          }
+          list.push(errRow)
+        }
+      }
+
+      // Index 2: stabilityBuckets (168-hour sliding window + per-route lastAt/lastStatus)
+      if (provider && model && !(rejected && status !== 429) && Number.isInteger(status)) {
+        const hour = Math.floor(tsMs / HOUR_MS)
+        if (hour > this._maxStabilityHour) {
+          this._maxStabilityHour = hour
+          const minHour = this._maxStabilityHour - STABILITY_WINDOW_HOURS
+          for (const h of this.stabilityBuckets.keys()) {
+            if (h < minHour) this.stabilityBuckets.delete(h)
+          }
+        }
+        if (hour >= this._maxStabilityHour - STABILITY_WINDOW_HOURS) {
+          let bucket = this.stabilityBuckets.get(hour)
+          if (!bucket) {
+            bucket = { agg: new Map(), minAt: tsMs, maxAt: tsMs, pIds: [], mIds: [], ts: [], st: [] }
+            this.stabilityBuckets.set(hour, bucket)
+          }
+          if (tsMs < bucket.minAt) bucket.minAt = tsMs
+          if (tsMs > bucket.maxAt) bucket.maxAt = tsMs
+          const pmKey = this._intern(`${provider}/${model}`)
+          bucket.pIds.push(this._keyId(provider))
+          bucket.mIds.push(this._keyId(pmKey))
+          bucket.ts.push(tsMs)
+          bucket.st.push(status)
+          const ok = status >= 200 && status < 300 ? 1 : 0
+          for (const key of [provider, pmKey]) {
+            let v = bucket.agg.get(key)
+            if (!v) {
+              v = { total: 0, success: 0, lastAt: -1, lastStatus: 0 }
+              bucket.agg.set(key, v)
+            }
+            v.total++
+            v.success += ok
+            if (tsMs >= v.lastAt) {
+              v.lastAt = tsMs
+              v.lastStatus = status
+            }
+          }
+        }
+      }
+    }
+
+    // Index 3: callerKeyAudit (full history of all callerKeyId records, including >7d / >14d)
+    if (hasCallerKey) {
+      const callerKeyId = typeof row.callerKeyId === 'string' ? this._intern(row.callerKeyId) : row.callerKeyId
+      const account = typeof row.providerAccount === 'string' && row.providerAccount
+        ? this._intern(row.providerAccount)
+        : row.providerAccount
+      const cr = new CompactCallerRow(
+        callerKeyId,
+        provider,
+        model,
+        tsMs,
+        status,
+        rejected,
+        requestId,
+        row.native_session,
+        account,
+        number(row.in),
+        number(row.out),
+        number(row.cache_read),
+        number(row.cache_write),
+        number(row.credits),
+        number(row.actualCostUsd ?? row.usd),
+        err
+      )
+      this.callerRows.push(cr)
+      let entry = this.callerKeyAudit.get(callerKeyId)
+      if (!entry) {
+        entry = { count: 0, totalTokens: 0, totalUsd: 0, errorCount: 0, rows: [] }
+        this.callerKeyAudit.set(callerKeyId, entry)
+      }
+      entry.rows.push(cr)
+      entry.count++
+      if (cr.input !== null) entry.totalTokens += cr.input
+      if (cr.output !== null) entry.totalTokens += cr.output
+      if (cr.usd !== null) entry.totalUsd += cr.usd
+      if (cr.err || (Number.isInteger(cr.status) && cr.status >= 400)) entry.errorCount++
+    }
+  }
+  sync() {
+    if (!this.filePath) return this.callerRows
+    let st
+    try {
+      st = fs.statSync(this.filePath)
+    } catch {
+      if (this.lastIno !== null || this.lastOffset > 0 || this.linesIngested > 0) {
+        this.reset()
+        this.resetCount++
+      }
+      return this.callerRows
+    }
+    const rotatedOrTruncated = this.lastIno !== null && (
+      st.ino !== this.lastIno ||
+      st.dev !== this.lastDev ||
+      st.size < this.lastOffset ||
+      st.size < this.lastSeenSize
+    )
+    if (rotatedOrTruncated) {
+      this.reset()
+      this.resetCount++
+    } else if (
+      this.lastIno !== null &&
+      st.ino === this.lastIno &&
+      st.dev === this.lastDev &&
+      st.size === this.lastSeenSize &&
+      st.mtimeMs === this.lastSeenMtimeMs
+    ) {
+      return this.callerRows
+    }
+
+    this.lastIno = st.ino
+    this.lastDev = st.dev
+    this.lastSeenMtimeMs = st.mtimeMs
+    if (st.size <= this.lastOffset) {
+      this.lastSeenSize = st.size
+      return this.callerRows
+    }
+
+    const fd = fs.openSync(this.filePath, 'r')
+    try {
+      let readPos = this.lastOffset
+      let committedOffset = this.lastOffset
+      let carry = Buffer.alloc(0)
+      const targetSize = st.size
+      const chunkSize = Math.min(TAIL_CHUNK_BYTES, Math.max(4096, targetSize - readPos))
+      const chunkBuf = Buffer.allocUnsafe(chunkSize)
+
+      while (readPos < targetSize) {
+        const toRead = Math.min(chunkBuf.length, targetSize - readPos)
+        const bytesRead = fs.readSync(fd, chunkBuf, 0, toRead, readPos)
+        if (bytesRead <= 0) break
+        readPos += bytesRead
+        const slice = chunkBuf.subarray(0, bytesRead)
+        const data = carry.length > 0 ? Buffer.concat([carry, slice]) : slice
+        const lastNl = data.lastIndexOf(0x0a)
+        if (lastNl === -1) {
+          carry = Buffer.from(data)
+          continue
+        }
+        // Only decode bytes strictly up to the last complete '\n' (0x0A) so partial
+        // JSON lines or split multi-byte UTF-8 characters are never parsed prematurely.
+        const textBlock = data.subarray(0, lastNl).toString('utf8')
+        let lineStart = 0
+        while (lineStart <= textBlock.length) {
+          const nlIdx = textBlock.indexOf('\n', lineStart)
+          if (nlIdx === -1) {
+            if (lineStart < textBlock.length) this._ingestLine(textBlock.slice(lineStart))
+            break
+          }
+          if (nlIdx > lineStart) this._ingestLine(textBlock.slice(lineStart, nlIdx))
+          lineStart = nlIdx + 1
+        }
+        committedOffset += lastNl + 1
+        carry = lastNl + 1 < data.length ? Buffer.from(data.subarray(lastNl + 1)) : Buffer.alloc(0)
+      }
+      this.lastOffset = committedOffset
+      this.lastSeenSize = readPos
+    } finally {
+      fs.closeSync(fd)
+    }
+    return this.callerRows
+  }
+  getErrorsForDay(day) {
+    return this.todayErrorsByDay.get(day) || []
+  }
+  getCallerRows(keyId) {
+    return this.callerKeyAudit.get(keyId)?.rows || []
+  }
+  getStability(now) {
+    const stats = new Map()
+    const nowMs = Number(now)
+    const bounded = Number.isFinite(nowMs)
+    const minAt = bounded ? nowMs - week : -Infinity
+    const maxAt = bounded ? nowMs : Infinity
+    const startHour = bounded ? Math.floor(minAt / HOUR_MS) : -Infinity
+    const endHour = bounded ? Math.floor(maxAt / HOUR_MS) : Infinity
+    for (const [hour, bucket] of this.stabilityBuckets) {
+      if (hour < startHour || hour > endHour) continue
+      if (bucket.maxAt < minAt || bucket.minAt > maxAt) continue
+      if (bucket.minAt >= minAt && bucket.maxAt <= maxAt) {
+        for (const [key, bVal] of bucket.agg) {
+          let acc = stats.get(key)
+          if (!acc) {
+            acc = { total: 0, success: 0, lastStatus: 0, lastAt: 0 }
+            stats.set(key, acc)
+          }
+          acc.total += bVal.total
+          acc.success += bVal.success
+          if (bVal.lastAt >= acc.lastAt) {
+            acc.lastAt = bVal.lastAt
+            acc.lastStatus = bVal.lastStatus
+          }
+        }
+      } else {
+        const { pIds, mIds, ts, st } = bucket
+        for (let i = 0; i < ts.length; i++) {
+          const at = ts[i]
+          if (at < minAt || at > maxAt) continue
+          const status = st[i]
+          const ok = status >= 200 && status < 300 ? 1 : 0
+          const pKey = this._keyList[pIds[i]]
+          const pmKey = this._keyList[mIds[i]]
+          for (const key of [pKey, pmKey]) {
+            let acc = stats.get(key)
+            if (!acc) {
+              acc = { total: 0, success: 0, lastStatus: 0, lastAt: 0 }
+              stats.set(key, acc)
+            }
+            acc.total++
+            acc.success += ok
+            if (at >= acc.lastAt) {
+              acc.lastAt = at
+              acc.lastStatus = status
+            }
+          }
+        }
+      }
+    }
+    return stats
+  }
+}
+
 export function stability(usage, now) {
+  if (!usage) return new Map()
+  if (usage[USAGE_INDEX_SYMBOL]) return usage[USAGE_INDEX_SYMBOL].getStability(now)
+  if (usage instanceof UsageTailIndex) return usage.getStability(now)
+  const rows = typeof usage === 'string' ? parseUsage(usage) : usage
+  if (!Array.isArray(rows) || !rows.length) return new Map()
   const stats = new Map()
-  for (const row of usage) {
-    if (!row.provider || !row.model || !row.ts || now - epoch(row.ts) > week || epoch(row.ts) > now || (row.rejected && row.status !== 429) || !Number.isInteger(row.status)) continue
-    for (const key of [row.provider,`${row.provider}/${row.model}`]) {
-      const value = stats.get(key) || {total:0,success:0,lastStatus:0,lastAt:0}
+  for (const row of rows) {
+    if (!row.provider || !row.model || !row.ts) continue
+    const at = typeof row._tsMs === 'number' ? row._tsMs : epoch(row.ts)
+    if (now - at > week || at > now || (row.rejected && row.status !== 429) || !Number.isInteger(row.status)) continue
+    for (const key of [row.provider, `${row.provider}/${row.model}`]) {
+      const value = stats.get(key) || { total: 0, success: 0, lastStatus: 0, lastAt: 0 }
       value.total++
       if (row.status >= 200 && row.status < 300) value.success++
-      const at=epoch(row.ts)
-      if (at >= value.lastAt) {value.lastAt=at; value.lastStatus=row.status}
-      stats.set(key,value)
+      if (at >= value.lastAt) { value.lastAt = at; value.lastStatus = row.status }
+      stats.set(key, value)
     }
   }
   return stats
@@ -534,8 +969,16 @@ export class MagpieSource {
       : (defaultRuntime ? (process.env.AGENT_CONSOLE_AGY_ACCOUNT || '') : '')
     this.agyPlan=typeof options.agyPlan==='string' && options.agyPlan.trim() ? options.agyPlan.trim() : 'Google AI Ultra(20x)'
     this.agyProxy=options.agyProxy || null
+    this.agyHomeDir=typeof options.agyHomeDir==='string' && options.agyHomeDir.trim() ? options.agyHomeDir.trim() : null
     this.directProvider=options.directProvider || null
     this.agyCliQuota=null
+    this.agyCliBackoffStepsMs=Array.isArray(options.agyCliBackoffStepsMs) && options.agyCliBackoffStepsMs.length
+      ? options.agyCliBackoffStepsMs.map(v=>Math.max(0,Number(v) || 0))
+      : DEFAULT_AGY_CLI_BACKOFF_STEPS_MS
+    this.agyCliFailCount=0
+    this.agyCliRetryAfter=0
+    this.agyCliPending=null
+    this.nowFn=typeof options.nowFn==='function' ? options.nowFn : ()=>Date.now()
     this.liveThrottleMs=Number.isFinite(options.liveThrottleMs) ? Math.max(0,options.liveThrottleMs) : DEFAULT_LIVE_THROTTLE_MS
     this.probeIntervalMs=Number.isFinite(options.probeIntervalMs) ? Math.max(0,options.probeIntervalMs) : DEFAULT_PROBE_INTERVAL_MS
     this.live=[]
@@ -550,6 +993,7 @@ export class MagpieSource {
     this.agyJsonCache=new Map()
     this.snapCache={stamp:'',liveRef:null,liveAuth:false,at:0,value:null}
     this.authHintsCache={at:0,value:null}
+    this.usageTail=null
   }
   resolveAgyAccount() {
     if(this.agyAccount) return this.agyAccount
@@ -577,27 +1021,49 @@ export class MagpieSource {
       return fallback
     }
   }
-  async fetchAgyCliQuota() {
-    if(isAgyProbeSuppressedEnv(process.env)) return null
-    if(!this.agyBinary || !fs.existsSync(this.agyBinary)) return null
-    if(!hasLocalAgyAuthStore(os.homedir(),process.platform,process.env)) return null
-    const acct=this.resolveAgyAccount()
-    if(!acct) return null
-    try {
-      const wrapped=wrapAgyCommandNoBrowser(this.agyBinary,['-p','/usage','--output-format','json'])
-      const {stdout}=await exec(wrapped.command,wrapped.args,{
-        timeout:8000,maxBuffer:2*1024*1024,
-        env:{
-          ...process.env,
-          ...buildNoBrowserAgyEnv({homeDir:os.homedir(),proxy:this.agyProxy})
-        }
-      })
-      const parsed=parseAgyCliUsageOutput(stdout,{account:acct,plan:this.agyPlan,readAt:new Date().toISOString()})
-      if(parsed) this.agyCliQuota=parsed
-      return parsed
-    } catch {
+  async fetchAgyCliQuota({force=false,nowMs=this.nowFn()}={}) {
+    if(!force && nowMs<this.agyCliRetryAfter) return null
+    if(this.agyCliPending) return this.agyCliPending
+    const recordFailure=()=>{
+      const stepIdx=Math.min(this.agyCliFailCount,this.agyCliBackoffStepsMs.length-1)
+      const delayMs=this.agyCliBackoffStepsMs[stepIdx] ?? 60_000
+      this.agyCliFailCount++
+      const baseMs=Number.isFinite(nowMs) ? nowMs : this.nowFn()
+      this.agyCliRetryAfter=baseMs+delayMs
       return null
     }
+    if(isAgyProbeSuppressedEnv(process.env)) return null
+    if(!this.agyBinary || !fs.existsSync(this.agyBinary)) return recordFailure()
+    const homeDir=this.agyHomeDir || os.homedir()
+    if(!hasLocalAgyAuthStore(homeDir,process.platform,process.env)) return recordFailure()
+    const acct=this.resolveAgyAccount()
+    if(!acct) return recordFailure()
+    const run=(async()=>{
+      try {
+        const wrapped=wrapAgyCommandNoBrowser(this.agyBinary,['-p','/usage','--output-format','json'])
+        const {stdout}=await exec(wrapped.command,wrapped.args,{
+          timeout:8000,maxBuffer:2*1024*1024,
+          env:{
+            ...process.env,
+            ...buildNoBrowserAgyEnv({homeDir,proxy:this.agyProxy})
+          }
+        })
+        const parsed=parseAgyCliUsageOutput(stdout,{account:acct,plan:this.agyPlan,readAt:new Date(this.nowFn()).toISOString()})
+        if(parsed) {
+          this.agyCliQuota=parsed
+          this.agyCliFailCount=0
+          this.agyCliRetryAfter=0
+          return parsed
+        }
+        return recordFailure()
+      } catch {
+        return recordFailure()
+      } finally {
+        this.agyCliPending=null
+      }
+    })()
+    this.agyCliPending=run
+    return run
   }
   currentLocalAntigravityQuota(nowMs=Date.now()) {
     const acct=this.resolveAgyAccount()
@@ -618,13 +1084,18 @@ export class MagpieSource {
   computeFingerprint() {
     try {
       const snap=this.publicSnapshot()
+      // Deliberately exclude volatile timestamps (provider_read_at / readAt / probe_at / collected_at)
+      // so unchanged quota values never trigger spurious quotas_updated broadcasts or cache invalidations.
       const core={
-        provider_read_at:snap.provider_read_at,
         providers:(snap.providers || []).map(p=>[p.id,p.off===true,p.models?.length || 0]),
         rows:(snap.rows || []).map(r=>[
           r.provider,r.account_id,r.plan,r.availability,r.healthy===true,r.needs_relogin===true,
           r.balance?.amount ?? null,r.balance?.unit ?? null,
-          (r.windows || []).map(w=>[w.name,w.remaining_pct,w.resets_at_utc])
+          (r.windows || []).map(w=>[
+            w.name,
+            w.remaining_pct,
+            w.resets_at_utc ? Math.round(epoch(w.resets_at_utc)/60000) : null
+          ])
         ])
       }
       return {
@@ -687,7 +1158,7 @@ export class MagpieSource {
       const [magpieRes,probeRes]=await Promise.allSettled([
         this.fetchLiveQuotas(provider),
         probeProviders(this.directory,{onlyProvider:provider}),
-        ...(provider==='antigravity' ? [this.fetchAgyCliQuota()] : [])
+        ...(provider==='antigravity' ? [this.fetchAgyCliQuota({force:true,nowMs:this.nowFn()})] : [])
       ])
       if(magpieRes.status==='fulfilled' && Array.isArray(magpieRes.value)) {
         if(this.useGatewayHttp) {
@@ -706,7 +1177,7 @@ export class MagpieSource {
       return
     }
     if (this.pending) return this.pending
-    const nowMs=Date.now()
+    const nowMs=this.nowFn()
     if (!force && nowMs < this.refreshAfter) return
     this.refreshAfter=nowMs+this.liveThrottleMs
     const runProbes=!liveOnly && (force || nowMs>=this.probeAfter)
@@ -716,15 +1187,18 @@ export class MagpieSource {
         if(Array.isArray(data)) {
           this.live=data
           this.liveAuthoritative=data.length>0
-          this.liveUpdatedAt=Date.now()
+          this.liveUpdatedAt=this.nowFn()
         }
       })
     ]
     if(runProbes) {
       tasks.push(probeProviders(this.directory).then(res=>{if(res) this.probes={...this.probes,...res}}))
     }
-    if(runProbes || (!this.agyCliQuota && this.agyBinary)) {
-      tasks.push(this.fetchAgyCliQuota())
+    const agyDue=Boolean(this.agyBinary) && (
+      force || (nowMs>=this.agyCliRetryAfter && (runProbes || !this.agyCliQuota))
+    )
+    if(!liveOnly && agyDue) {
+      tasks.push(this.fetchAgyCliQuota({force,nowMs}))
     }
     this.pending=Promise.allSettled(tasks).finally(()=>{
       this.pending=null
@@ -804,17 +1278,29 @@ export class MagpieSource {
     this.snapCache={stamp,liveRef:this.live,liveAuth:this.liveAuthoritative,at:nowMs,value:val}
     return val
   }
-  usage() {
+  _ensureUsageTail() {
     const file=path.join(this.directory,'usage.jsonl')
-    try {
-      const s=fs.statSync(file)
-      if (s.mtimeMs!==this.usageMtime || s.size!==this.usageSize) {
-        this.usageRows=parseUsage(fs.readFileSync(file,'utf8'),{includeUnattributed:true})
-        this.usageMtime=s.mtimeMs
-        this.usageSize=s.size
-      }
-      return this.usageRows
-    } catch {return []}
+    if(!this.usageTail || this.usageTail.filePath!==file) {
+      this.usageTail=new UsageTailIndex(file)
+    }
+    return this.usageTail
+  }
+  usage() {
+    return this._ensureUsageTail().sync()
+  }
+  usageIndex() {
+    const tail=this._ensureUsageTail()
+    tail.sync()
+    return tail
+  }
+  usageErrorsForDay(day=shanghaiDayFromMs(this.nowFn())) {
+    return this.usageIndex().getErrorsForDay(day)
+  }
+  usageStability(now=this.nowFn()) {
+    return this.usageIndex().getStability(now)
+  }
+  usageForCallerKey(keyId) {
+    return this.usageIndex().getCallerRows(keyId)
   }
   publicSnapshot(policy=loadQuotaPolicy()) {
     const {rows,providers,...snapshot}=this.snapshot()

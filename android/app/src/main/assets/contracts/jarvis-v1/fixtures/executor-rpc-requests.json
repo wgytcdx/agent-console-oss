@@ -1,0 +1,90 @@
+[
+  {
+    "jsonrpc": "2.0",
+    "id": "rpc-req-001",
+    "method": "executor.heartbeat",
+    "params": {
+      "executor_id": "mac-local-executor",
+      "task_id": null,
+      "step_id": null,
+      "idempotency_key": "hb-mac-001",
+      "capability_id": null,
+      "risk_level": null,
+      "arguments": {
+        "active_runs": 0,
+        "memory_mb": 22
+      },
+      "confirmation_token": null,
+      "ttl_expires_at": null,
+      "trace_seq": 301
+    }
+  },
+  {
+    "jsonrpc": "2.0",
+    "id": "rpc-req-002",
+    "method": "capability.invoke",
+    "params": {
+      "executor_id": "mac-local-executor",
+      "task_id": "jtask-201-organize",
+      "step_id": "step-move-25-files",
+      "idempotency_key": "idem-move-002",
+      "capability_id": "mac.files.move",
+      "risk_level": "L2",
+      "arguments": {
+        "moves": [
+          {
+            "from": "~/Desktop/report-2026-01.pdf",
+            "to": "~/Documents/Reports/2026/report-2026-01.pdf"
+          }
+        ]
+      },
+      "confirmation_token": {
+        "contract_version": "1.0",
+        "token_id": "tok-cfm-001-l2",
+        "task_id": "jtask-201-organize",
+        "step_id": "step-move-25-files",
+        "risk_level": "L2",
+        "action_scope": {
+          "capability_id": "mac.files.move",
+          "targets": ["~/Desktop/report-2026-01.pdf"],
+          "summary": "移动报告文件至归档目录",
+          "irreversible": false,
+          "estimated_cost_usd": 0
+        },
+        "action_scope_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+        "target_device_id": "mac-primary",
+        "nonce": "nonce-l2-20261209-0001",
+        "issued_at": "2026-12-09T00:13:00Z",
+        "expires_at": "2026-12-09T00:18:00Z",
+        "single_use": true,
+        "fail_closed": true,
+        "confirmed_by": "owner",
+        "confirmation_device": "mac-primary",
+        "confirmed_at": "2026-12-09T00:13:05Z",
+        "signature_alg": "hmac-sha256",
+        "signature": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+      },
+      "ttl_expires_at": "2026-12-09T01:13:00Z",
+      "trace_seq": 302
+    }
+  },
+  {
+    "jsonrpc": "2.0",
+    "id": "rpc-req-003",
+    "method": "capability.rollback",
+    "params": {
+      "executor_id": "mac-local-executor",
+      "task_id": "jtask-201-organize",
+      "step_id": "step-rollback-move",
+      "idempotency_key": "idem-rollback-003",
+      "capability_id": "mac.files.move",
+      "risk_level": "L2",
+      "arguments": {
+        "reversible_snapshot_id": "snap-move-20261209-001"
+      },
+      "confirmation_token": null,
+      "ttl_expires_at": "2026-12-09T01:15:00Z",
+      "trace_seq": 303
+    }
+  }
+]

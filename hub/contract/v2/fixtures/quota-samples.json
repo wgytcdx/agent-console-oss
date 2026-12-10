@@ -1,0 +1,157 @@
+{
+  "contract_version": "2.0",
+  "days": 7,
+  "samples": [
+    {
+      "id": 1001,
+      "sampled_at": "2026-12-06T06:00:00.000Z",
+      "sampled_ms": 1796536800000,
+      "provider": "codex",
+      "account_key": "codex-business-primary",
+      "window_kind": "7d",
+      "remaining_pct": 96,
+      "resets_at_utc": "2026-12-14T00:00:00.000Z",
+      "expiring_48h": false
+    },
+    {
+      "id": 1002,
+      "sampled_at": "2026-12-07T06:00:00.000Z",
+      "sampled_ms": 1796623200000,
+      "provider": "codex",
+      "account_key": "codex-business-primary",
+      "window_kind": "7d",
+      "remaining_pct": 90,
+      "resets_at_utc": "2026-12-14T00:00:00.000Z",
+      "expiring_48h": false
+    },
+    {
+      "id": 1003,
+      "sampled_at": "2026-12-08T06:00:00.000Z",
+      "sampled_ms": 1796709600000,
+      "provider": "codex",
+      "account_key": "codex-business-primary",
+      "window_kind": "7d",
+      "remaining_pct": 84,
+      "resets_at_utc": "2026-12-14T00:00:00.000Z",
+      "expiring_48h": false
+    },
+    {
+      "id": 1004,
+      "sampled_at": "2026-12-08T04:00:00.000Z",
+      "sampled_ms": 1796702400000,
+      "provider": "codex",
+      "account_key": "codex-business-primary",
+      "window_kind": "5h",
+      "remaining_pct": 85,
+      "resets_at_utc": "2026-12-08T09:00:00.000Z",
+      "expiring_48h": false
+    },
+    {
+      "id": 1005,
+      "sampled_at": "2026-12-08T06:00:00.000Z",
+      "sampled_ms": 1796709600000,
+      "provider": "codex",
+      "account_key": "codex-business-primary",
+      "window_kind": "5h",
+      "remaining_pct": 72,
+      "resets_at_utc": "2026-12-08T09:00:00.000Z",
+      "expiring_48h": false
+    },
+    {
+      "id": 1006,
+      "sampled_at": "2026-12-08T06:00:00.000Z",
+      "sampled_ms": 1796709600000,
+      "provider": "zhipu-2",
+      "account_key": "zhipu-trial-pack",
+      "window_kind": "other",
+      "remaining_pct": 64,
+      "resets_at_utc": "2026-12-09T18:00:00.000Z",
+      "expiring_48h": true
+    }
+  ],
+  "series": [
+    {
+      "provider": "codex",
+      "account_key": "codex-business-primary",
+      "window_kind": "7d",
+      "points": [
+        {
+          "sampled_at": "2026-12-06T06:00:00.000Z",
+          "sampled_ms": 1796536800000,
+          "remaining_pct": 96,
+          "resets_at_utc": "2026-12-14T00:00:00.000Z",
+          "expiring_48h": false
+        },
+        {
+          "sampled_at": "2026-12-07T06:00:00.000Z",
+          "sampled_ms": 1796623200000,
+          "remaining_pct": 90,
+          "resets_at_utc": "2026-12-14T00:00:00.000Z",
+          "expiring_48h": false
+        },
+        {
+          "sampled_at": "2026-12-08T06:00:00.000Z",
+          "sampled_ms": 1796709600000,
+          "remaining_pct": 84,
+          "resets_at_utc": "2026-12-14T00:00:00.000Z",
+          "expiring_48h": false
+        }
+      ]
+    },
+    {
+      "provider": "codex",
+      "account_key": "codex-business-primary",
+      "window_kind": "5h",
+      "points": [
+        {
+          "sampled_at": "2026-12-08T04:00:00.000Z",
+          "sampled_ms": 1796702400000,
+          "remaining_pct": 85,
+          "resets_at_utc": "2026-12-08T09:00:00.000Z",
+          "expiring_48h": false
+        },
+        {
+          "sampled_at": "2026-12-08T06:00:00.000Z",
+          "sampled_ms": 1796709600000,
+          "remaining_pct": 72,
+          "resets_at_utc": "2026-12-08T09:00:00.000Z",
+          "expiring_48h": false
+        }
+      ]
+    }
+  ],
+  "slopes": [
+    {
+      "provider": "codex",
+      "account_key": "codex-business-primary",
+      "window_kind": "7d",
+      "current_pct": 84,
+      "pct_per_hour": -0.25,
+      "estimated_hours_to_20pct": 256.0,
+      "sample_count": 3,
+      "reset_detected": false
+    },
+    {
+      "provider": "codex",
+      "account_key": "codex-business-primary",
+      "window_kind": "5h",
+      "current_pct": 72,
+      "pct_per_hour": -6.5,
+      "estimated_hours_to_20pct": 8.0,
+      "sample_count": 2,
+      "reset_detected": false
+    }
+  ],
+  "expiring_48h": [
+    {
+      "provider": "zhipu-2",
+      "account_key": "zhipu-trial-pack",
+      "batch_name": "体验资源包 · 临期快消",
+      "window_kind": "other",
+      "remaining_pct": 64,
+      "expires_at_utc": "2026-12-09T18:00:00.000Z",
+      "hours_remaining": 36.0,
+      "recommended_action": "优先派发轻量调研或文档任务消耗余量"
+    }
+  ]
+}

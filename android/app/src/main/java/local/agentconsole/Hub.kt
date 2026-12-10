@@ -35,7 +35,7 @@ import org.json.JSONObject
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
-data class Connection(val address: String, val token: String) {
+data class Connection(val address: String, val token: String, val relayAddress: String? = null) {
     override fun toString() = "Connection"
 }
 
@@ -77,7 +77,10 @@ class Pairing(context: Context) {
             cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, iv))
             cipher.updateAAD(address.toByteArray())
             val token = cipher.doFinal(Base64.decode(prefs.getString("token", ""), Base64.NO_WRAP))
-            Connection(hubAddress(address), token.toString(Charsets.UTF_8))
+            val savedRelay = prefs.getString("relay_address", null)?.takeIf { it.isNotBlank() }?.let {
+                runCatching { hubAddress(it, allowCleartextTraffic = false) }.getOrNull()
+            }
+            Connection(hubAddress(address), token.toString(Charsets.UTF_8), savedRelay)
         }.getOrNull()
     }
 
@@ -86,9 +89,15 @@ class Pairing(context: Context) {
         cipher.init(Cipher.ENCRYPT_MODE, key())
         cipher.updateAAD(connection.address.toByteArray())
         val encrypted = cipher.doFinal(connection.token.toByteArray())
-        prefs.edit().putString("address", connection.address)
+        val editor = prefs.edit().putString("address", connection.address)
             .putString("iv", Base64.encodeToString(cipher.iv, Base64.NO_WRAP))
-            .putString("token", Base64.encodeToString(encrypted, Base64.NO_WRAP)).apply()
+            .putString("token", Base64.encodeToString(encrypted, Base64.NO_WRAP))
+        if (!connection.relayAddress.isNullOrBlank()) {
+            editor.putString("relay_address", connection.relayAddress)
+        } else {
+            editor.remove("relay_address")
+        }
+        editor.apply()
     }
 
     fun lastSeen(address: String) = prefs.getString("seen-$address", "") ?: ""
@@ -131,6 +140,11 @@ internal fun hubCodeMessage(code: String) = when (code) {
     "BLOCKED_UNVERIFIED_QUOTA" -> "额度或计费限制尚未核验，已暂停派单。"
     "DAILY_RATE_LIMIT_QUARANTINE" -> "目标临期模型今日已受限避让，停止派单以免浪费正常额度。"
     "BLOCKED_DAILY_QUARANTINE" -> "今日可用线路均已触发限流避让。"
+    "input_file_too_large" -> "单个附件不能超过 25MB 上限，请精简后再添加。"
+    "input_total_too_large" -> "单任务附件总大小不能超过 50MB 上限。"
+    "too_many_input_files" -> "单任务最多支持添加 24 个输入附件。"
+    "unsupported_input_type" -> "暂不支持该文件格式，支持常见图片与 Word/Excel/PPT/Markdown/PDF/CSV/TXT/ZIP。"
+    "invalid_image_signature" -> "图片文件格式或签名异常，请重新选择有效图片。"
     else -> "当前执行线路不可用。"
 }
 
@@ -144,13 +158,15 @@ internal fun httpFailure(status: Int, code: String?): HttpFailure {
         "collaboration_disabled", "collaboration_plan_pending",
         "collaboration_review_pending", "collaboration_decision_required", "collaboration_evidence",
         "collaboration_source_unverified", "source_unverified",
-        "AGY_CLI_MISSING", "AGY_AUTH_UNREADY", "AGY_ACCOUNT_MISMATCH", "AGY_AUTH_INCOMPATIBLE", "AGY_AUTH_TIMEOUT" -> hubCodeMessage(code)
+        "AGY_CLI_MISSING", "AGY_AUTH_UNREADY", "AGY_ACCOUNT_MISMATCH", "AGY_AUTH_INCOMPATIBLE", "AGY_AUTH_TIMEOUT",
+        "input_file_too_large", "input_total_too_large", "too_many_input_files", "unsupported_input_type", "invalid_image_signature" -> hubCodeMessage(code)
         else -> when (status) {
             400 -> "请求内容无效，请检查输入。"
             401 -> "配对令牌无效，请检查连接设置。"
             403 -> "当前连接没有操作权限。"
             404 -> "Hub 上找不到此任务或接口。"
             409 -> "任务当前无法执行此操作，请刷新后核对状态。"
+            413 -> "上传文件体积超出上限（单文件 ≤25MB，总计 ≤50MB）。"
             else -> "Hub 请求失败（HTTP $status）。"
         }
     }
@@ -170,7 +186,7 @@ class Hub(connection: Connection) {
             .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(true)
             .connectTimeout(8, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS).build()
         private val apkClient = client.newBuilder()
-            .connectTimeout(10, TimeUnit.SECONDS).readTimeout(120, TimeUnit.SECONDS).build()
+            .connectTimeout(10, TimeUnit.SECONDS).writeTimeout(120, TimeUnit.SECONDS).readTimeout(120, TimeUnit.SECONDS).build()
         private val mediaClient = client.newBuilder()
             .retryOnConnectionFailure(true)
             .connectTimeout(10, TimeUnit.SECONDS).readTimeout(35, TimeUnit.SECONDS).build()
@@ -200,7 +216,8 @@ class Hub(connection: Connection) {
             req.header("If-None-Match", cached.etag)
         }
         if (payload != null) req.post(payload.toString().toRequestBody("application/json".toMediaType()))
-        val call = client.newCall(req.build())
+        val useLongTimeout = payload != null && (path.endsWith("/inputs") || payload.has("input_files"))
+        val call = (if (useLongTimeout) apkClient else client).newCall(req.build())
         continuation.invokeOnCancellation { call.cancel() }
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {

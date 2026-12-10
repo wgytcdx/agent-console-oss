@@ -1,0 +1,183 @@
+[
+  {
+    "contract_version": "2.0",
+    "epoch": "boot-20261208-060000-a1b2c3d4",
+    "seq": 1040,
+    "event": "hello",
+    "ts": "2026-12-08T06:29:00.000Z",
+    "payload": {
+      "hub_version": "0.14.1",
+      "boot_epoch": "boot-20261208-060000-a1b2c3d4",
+      "latest_seq": 1040,
+      "replayed_count": 3,
+      "ring_capacity": 3000
+    }
+  },
+  {
+    "contract_version": "2.0",
+    "epoch": "boot-20261208-060000-a1b2c3d4",
+    "seq": 1041,
+    "event": "task.updated",
+    "ts": "2026-12-08T06:29:15.000Z",
+    "payload": {
+      "task_id": "task-code-001",
+      "status": "待验收",
+      "status_version": 6,
+      "reason": "run_settled",
+      "task": {
+        "id": "task-code-001",
+        "parent_id": null,
+        "title": "开发·落地 Hub API v2 双通道契约与单测",
+        "status": "待验收",
+        "task_type": "general",
+        "task_scope": "mine",
+        "assignee": "codex",
+        "lead": "whale",
+        "execution_node": "mac",
+        "repository": "/Users/example/projects/agent-console",
+        "worktree_path": "/Users/example/agent-console/hub/workspaces/task-code-001/repository",
+        "run_id": null,
+        "run_state": "settled",
+        "waiting_on": "待验收",
+        "blocker_detail": null,
+        "paused_at": null,
+        "active_model": "auto/gpt-6.2-sol",
+        "status_version": 6,
+        "has_pending_question": false,
+        "artifact_count": 2,
+        "changed_files": 5,
+        "ops_badge": {
+          "text": "副本里改的，不用重启",
+          "tone": "info",
+          "code": "worktree_pending",
+          "detail": "检查 3/3 项通过"
+        },
+        "heartbeat_at": null,
+        "created_at": "2026-12-08T05:50:00.000Z",
+        "updated_at": "2026-12-08T06:29:15.000Z"
+      }
+    }
+  },
+  {
+    "contract_version": "2.0",
+    "epoch": "boot-20261208-060000-a1b2c3d4",
+    "seq": 1042,
+    "event": "quota.updated",
+    "ts": "2026-12-08T06:29:30.000Z",
+    "payload": {
+      "collected_at": "2026-12-08T06:29:29.500Z",
+      "tightest_remaining_pct": 71,
+      "tightest_provider": "codex",
+      "tightest_window": "5h",
+      "status_level": "healthy",
+      "expiring_48h_count": 1,
+      "windows": [
+        {
+          "provider": "codex",
+          "account_key": "codex-business-primary",
+          "window_kind": "5h",
+          "window_name": "5 hours",
+          "remaining_pct": 71,
+          "resets_at_utc": "2026-12-08T09:00:00.000Z",
+          "availability": "verified",
+          "healthy": true,
+          "pct_per_hour": -6.5,
+          "estimated_hours_to_20pct": 7.8
+        }
+      ]
+    }
+  },
+  {
+    "contract_version": "2.0",
+    "epoch": "boot-20261208-060000-a1b2c3d4",
+    "seq": 1043,
+    "event": "session.updated",
+    "ts": "2026-12-08T06:29:45.000Z",
+    "payload": {
+      "session_id": "pty-sess-001",
+      "reason": "semantic_state_changed",
+      "session": {
+        "id": "pty-sess-001",
+        "task_id": "task-code-001",
+        "title": "shero · Swift 6 契约层联调",
+        "repo_path": "/Users/example/projects/shero",
+        "worktree_path": "/Users/example/agent-console/hub/workspaces/task-code-001/repository",
+        "branch": "agent-task/task-code-001",
+        "cli": "codex",
+        "sandbox_mode": "off",
+        "allow_network": true,
+        "state": "running",
+        "semantic_state": "waiting_input",
+        "pid": 48912,
+        "cols": 120,
+        "rows": 36,
+        "cursor": 86016,
+        "scrollback_bytes": 4194304,
+        "exit_code": null,
+        "landed_commit": null,
+        "pushed_at": null,
+        "created_at": "2026-12-08T06:05:00.000Z",
+        "updated_at": "2026-12-08T06:29:45.000Z"
+      }
+    }
+  },
+  {
+    "contract_version": "2.0",
+    "epoch": "boot-20261208-060000-a1b2c3d4",
+    "seq": 1044,
+    "event": "session.landed_local",
+    "ts": "2026-12-08T06:31:00.000Z",
+    "payload": {
+      "session_id": "pty-sess-001",
+      "task_id": "task-code-001",
+      "landed_commit": "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
+      "branch": "main",
+      "tests_ran": true,
+      "tests_skipped": false,
+      "summary": "已通过单测门禁并快速合入本地 main（未推送远端）"
+    }
+  },
+  {
+    "contract_version": "2.0",
+    "epoch": "boot-20261208-060000-a1b2c3d4",
+    "seq": 1045,
+    "event": "session.pushed",
+    "ts": "2026-12-08T06:32:10.000Z",
+    "payload": {
+      "session_id": "pty-sess-001",
+      "task_id": "task-code-001",
+      "commit": "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
+      "mode": "push_and_package",
+      "pushed_at": "2026-12-08T06:32:09.000Z",
+      "packaged": true
+    }
+  },
+  {
+    "contract_version": "2.0",
+    "epoch": "boot-20261208-060000-a1b2c3d4",
+    "seq": 1046,
+    "event": "hub.draining",
+    "ts": "2026-12-08T06:35:00.000Z",
+    "payload": {
+      "reason": "drain_restart: self-iterate reload",
+      "grace_ms": 3000,
+      "active_sessions_preserved": true,
+      "restarting_at": "2026-12-08T06:35:03.000Z"
+    }
+  },
+  {
+    "contract_version": "2.0",
+    "epoch": "boot-20261208-063504-f9e8d7c6",
+    "seq": 1,
+    "event": "resync_required",
+    "ts": "2026-12-08T06:35:05.000Z",
+    "payload": {
+      "reason": "epoch_mismatch",
+      "requested_since": 1046,
+      "requested_epoch": "boot-20261208-060000-a1b2c3d4",
+      "current_epoch": "boot-20261208-063504-f9e8d7c6",
+      "oldest_available_seq": 1,
+      "latest_seq": 1
+    }
+  }
+]

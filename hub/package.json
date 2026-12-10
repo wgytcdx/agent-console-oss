@@ -4,7 +4,7 @@
   "private": true,
   "license": "MIT",
   "type": "module",
-  "version": "0.13.6",
+  "version": "0.15.0",
   "engines": {
     "node": ">=22.13.0"
   },
@@ -15,9 +15,12 @@
     "mcp": "node scripts/run-node22.mjs scripts/mcp-server.mjs",
     "start": "node scripts/run-node22.mjs src/server.mjs",
     "test": "node scripts/run-node22.mjs --test test/*.test.mjs",
+    "eval:golden": "node scripts/run-node22.mjs scripts/jarvis-golden-eval.mjs",
     "smoke": "node scripts/run-node22.mjs scripts/smoke-gate.mjs",
     "audit:public": "node scripts/run-node22.mjs scripts/audit-public-history.mjs",
     "oss:sync": "node scripts/run-node22.mjs scripts/oss-sync.mjs",
+    "release:preflight": "node scripts/run-node22.mjs scripts/release-preflight.mjs",
+    "release:boot-drill": "node scripts/run-node22.mjs scripts/isolated-boot-drill.mjs",
     "release:check": "node scripts/run-node22.mjs scripts/release-sync.mjs --check",
     "release:sync": "node scripts/run-node22.mjs scripts/release-sync.mjs",
     "release:promote-oss": "node scripts/run-node22.mjs scripts/release-sync.mjs --promote-oss"

@@ -1,0 +1,22 @@
+{
+  "contract_version": "1.0",
+  "ok": false,
+  "error": {
+    "code": "L3_CONFIRMATION_REQUIRED",
+    "category": "permission_denied",
+    "message": "该操作属于 L3 高风险动作（删除本地文件），必须获得带时效的一次性用户确认令牌后才能执行",
+    "details": {
+      "task_id": "jtask-004-awaiting-confirm",
+      "risk_level": "L3",
+      "capability_id": "mac.files.trash"
+    },
+    "retry_options": [
+      {
+        "action_id": "cancel",
+        "label": "取消本次删除操作",
+        "target_executor": null,
+        "mode": "none"
+      }
+    ]
+  }
+}

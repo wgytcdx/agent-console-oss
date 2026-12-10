@@ -100,8 +100,8 @@ export class Collaboration {
   }
   evidence(task,name,opts={}) {return collaborationEvidence(this.dispatcher.root,task.id,name,this.cfg,opts)}
   packet(task) {
-    const binExt=/\.(png|jpe?g|webp|gif|svg|mp4|webm|mov|pdf|apk|zip)$/i
-    const rawNames=new Set(task.artifacts.filter(name=>name!=='TASK.md' && !name.startsWith('repository/')))
+    const binExt=/\.(png|jpe?g|webp|gif|svg|bmp|ico|avif|tiff?|heic|heif|mp4|webm|mov|pdf|docx?|xlsx?|pptx?|apk|zip|tgz|tar\.gz|7z|rar)$/i
+    const rawNames=new Set(task.artifacts.filter(name=>name!=='TASK.md' && !name.startsWith('repository/') && !name.startsWith('inputs/') && !name.startsWith('.thumbs/')))
     const binaryNames=[...rawNames].filter(n=>binExt.test(n)).sort()
     const names=new Set([...rawNames].filter(n=>!binExt.test(n)))
     let head='', patch='', changedFiles=[]

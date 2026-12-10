@@ -110,6 +110,7 @@ function migrateSweepSchema(db) {
     }
   }
   db.exec(`
+    CREATE INDEX IF NOT EXISTS sweep_runs_created_idx ON sweep_runs(created_at);
     CREATE TABLE IF NOT EXISTS sweep_run_meta (
       sweep_id TEXT PRIMARY KEY REFERENCES sweep_runs(id),
       slot_key TEXT NOT NULL UNIQUE,
@@ -151,6 +152,7 @@ export class Sweep {
     this.projectScanner=projectScanner
     this.notifier=notifier
     this.nonces=new Map()
+    this._autoRunsCache={stamp:'',rows:[]}
     migrateSweepSchema(ledger.db)
   }
 
@@ -216,20 +218,37 @@ export class Sweep {
     ].join('\n'),`breaker-${at.slice(0,16)}`)
   }
 
+  _getAutoRuns() {
+    const stamp=typeof this.ledger.dbStamp==='function' ? this.ledger.dbStamp() : ''
+    if(stamp && this._autoRunsCache.stamp===stamp) return this._autoRunsCache.rows
+    const rows=this.ledger.db.prepare(
+      "SELECT task_id,state,outcome,attribution_mode,tokens,updated_at,launched_at,reserved_at FROM task_runs WHERE idempotency_key LIKE 'sweep-auto:%'"
+    ).all()
+    if(stamp) this._autoRunsCache={stamp,rows}
+    return rows
+  }
+
   checkCircuitBreaker() {
     const current=this.stateGet('breaker',{tripped:false})
     if(current?.tripped) return current
-    const db=this.ledger.db, nowMs=+this.clock()
+    const nowDate=this.clock(), nowMs=+nowDate
     const policy=this.policy()
     const strictReconcile=policy.reconcileRemoteUsage===true
-    const autoRuns=db.prepare("SELECT * FROM task_runs WHERE idempotency_key LIKE 'sweep-auto:%'").all()
-    if(autoRuns.length && this.dispatcher.dashboard) {
-      const board=this.dispatcher.dashboard()
-      if((board.unauthorized_charges || 0)>0) {
+    const autoRuns=this._getAutoRuns()
+    if(autoRuns.length) {
+      let unauthorized=0
+      if(typeof this.dispatcher.unauthorizedChargesCount==='function') {
+        unauthorized=this.dispatcher.unauthorizedChargesCount() || 0
+      } else if(typeof this.dispatcher.auditManagedRuns==='function') {
+        unauthorized=this.dispatcher.auditManagedRuns()?.unauthorized_charges || 0
+      }
+      if(unauthorized>0) {
         this.tripBreaker('检测到未授权计费记录')
         return this.stateGet('breaker')
       }
     }
+    const dayStart=dayFormat.format(nowDate)+'T00:00:00.000Z'
+    let usedToday=0
     for(const r of autoRuns) {
       if(r.state==='reconciling') {
         const ref=Date.parse(r.updated_at || r.launched_at || r.reserved_at)
@@ -242,9 +261,11 @@ export class Sweep {
         this.tripBreaker(`任务 #${String(r.task_id).slice(0,8)} 用量归因非精确（${r.attribution_mode || 'unknown'}）`)
         return this.stateGet('breaker')
       }
+      if(r.reserved_at && r.reserved_at>=dayStart && Number.isFinite(Number(r.tokens))) {
+        usedToday+=Number(r.tokens)
+      }
     }
     const cap=policy.autoSweep?.dailyTokenCap ?? 1200000
-    const usedToday=this.dailyAutoTokens()
     if(usedToday>=cap) {
       this.tripBreaker(`今日自动执行累计 ${usedToday} tokens 已达单日上限 ${cap}`)
       return this.stateGet('breaker')
@@ -369,7 +390,7 @@ export class Sweep {
   poll({force=false,slotOverride=null,kind='hourly'}={}) {
     const date=this.clock(), day=dueSweepDay(date), slot=slotOverride || dueSweepHour(date), db=this.ledger.db
     if(!force && !slotOverride) {
-      const prior=db.prepare("SELECT m.slot_key FROM sweep_run_meta m JOIN sweep_runs r ON r.id=m.sweep_id WHERE m.kind='hourly' ORDER BY r.created_at DESC,r.rowid DESC LIMIT 1").get()
+      const prior=db.prepare("SELECT m.slot_key FROM sweep_runs r CROSS JOIN sweep_run_meta m ON m.sweep_id=r.id WHERE m.kind='hourly' ORDER BY r.created_at DESC,r.rowid DESC LIMIT 1").get()
       if(prior && prior.slot_key>=slot) {
         this.checkCircuitBreaker()
         return null

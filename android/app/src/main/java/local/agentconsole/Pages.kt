@@ -1,6 +1,11 @@
 package local.agentconsole
 
+import android.content.Intent
 import android.widget.Toast
+import androidx.core.content.FileProvider
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -787,6 +792,73 @@ fun Detail(t: JSONObject, all: List<JSONObject>, events: List<JSONObject>, outpu
                     hub = hub,
                     onDismiss = { refLightboxIdx = null }
                 )
+            }
+        }
+        val inputDocNames = remember(specObj, t.optJSONArray("artifacts")) {
+            val docs = linkedSetOf<String>()
+            val inFiles = specObj?.optJSONArray("input_files")
+            if (inFiles != null) {
+                for (i in 0 until inFiles.length()) {
+                    val pth = inFiles.optJSONObject(i)?.optString("path").orEmpty().trim()
+                    if (pth.startsWith("inputs/") && !isImageArtifactName(pth)) docs += pth
+                }
+            }
+            val arts = t.optJSONArray("artifacts")
+            if (arts != null) {
+                for (i in 0 until arts.length()) {
+                    val nm = arts.optString(i).trim()
+                    if (nm.startsWith("inputs/") && !nm.startsWith("inputs/refs/") &&
+                        !nm.matches(Regex("^inputs/[a-f0-9]{8}-\\d+-.*", RegexOption.IGNORE_CASE)) &&
+                        !isImageArtifactName(nm)
+                    ) {
+                        docs += nm
+                    }
+                }
+            }
+            docs.toList()
+        }
+        if (hub != null && inputDocNames.isNotEmpty()) {
+            val docCtx = LocalContext.current
+            val docScope = rememberCoroutineScope()
+            var downloadingDoc by remember(id) { mutableStateOf<String?>(null) }
+            Column(
+                Modifier.fillMaxWidth().clip(tk.shapeSm).background(p.surface2).padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    StatusTag("任务输入文档 (${inputDocNames.size})", Tone.INFO)
+                    Muted("点击下载并用本机应用打开", Modifier.weight(1f), maxLines = 1)
+                }
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for (docRel in inputDocNames) {
+                        val leaf = docRel.substringAfterLast('/')
+                        val meta = classifyAndroidAttachment(leaf)
+                        FilterPill(
+                            label = if (downloadingDoc == docRel) "下载中… $leaf" else "[${meta.badge}] $leaf",
+                            selected = downloadingDoc == docRel,
+                            enabled = downloadingDoc == null,
+                            onClick = {
+                                downloadingDoc = docRel
+                                docScope.launch {
+                                    runCatching {
+                                        val dir = docCtx.cacheDir.resolve("task_downloads")
+                                        val saved = hub.downloadTaskArtifact(id, docRel, dir)
+                                        val uri = FileProvider.getUriForFile(docCtx, "${docCtx.packageName}.fileprovider", saved)
+                                        val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                                            setDataAndType(uri, docCtx.contentResolver.getType(uri) ?: "*/*")
+                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                        }
+                                        runCatching { docCtx.startActivity(Intent.createChooser(viewIntent, leaf)) }
+                                            .onFailure { Toast.makeText(docCtx, "已下载至缓存：${saved.name}", Toast.LENGTH_SHORT).show() }
+                                    }.onFailure {
+                                        Toast.makeText(docCtx, "文档下载失败：${it.message ?: "网络异常"}", Toast.LENGTH_SHORT).show()
+                                    }
+                                    downloadingDoc = null
+                                }
+                            }
+                        )
+                    }
+                }
             }
         }
 

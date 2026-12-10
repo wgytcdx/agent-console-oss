@@ -6,12 +6,12 @@ import zlib from 'node:zlib'
 import {promisify} from 'node:util'
 import {spawn} from 'node:child_process'
 import {output,artifact,rawImage,rawImageThumb,openRawMedia,openTaskDownload,mediaSecurityHeaders} from './output.mjs'
-import {createHash,createHmac,timingSafeEqual} from 'node:crypto'
-import {configure,root,discoverTail,localTail,fail} from './config.mjs'
+import {createHash,createHmac,randomUUID,timingSafeEqual} from 'node:crypto'
+import {configure,root,discoverTail,localTail,fail,now} from './config.mjs'
 import {Dispatcher,redact} from './dispatch.mjs'
 import {AliceMailbox} from './alice.mjs'
 import {Ledger,field,agents} from './ledger.mjs'
-import {health} from './health.mjs'
+import {createHealthMonitor} from './health.mjs'
 import {eventStream} from './ws.mjs'
 import {secretPattern} from './magpie-sync.mjs'
 import {reloginCommandFor} from './provider-probe.mjs'
@@ -21,6 +21,9 @@ import {FeishuNotify} from './feishu-notify.mjs'
 import {Collaboration} from './collaboration.mjs'
 import {AliceFeishu} from './alice-feishu.mjs'
 import {AnomalyNotify} from './anomaly-notify.mjs'
+import {createAnomalyDigestEngine} from './anomaly-digest.mjs'
+import {createAnomalyDigestConsumer} from './anomaly-digest-consumer.mjs'
+import {buildWatchdogReport} from './task-watchdog.mjs'
 import {scanProjects} from './projects.mjs'
 import {listPolicyChanges,loadQuotaPolicy,updateQuotaPolicy} from './quota-policy.mjs'
 import {publicAndroidUpdate,resolveAndroidRelease} from './app-update.mjs'
@@ -45,24 +48,91 @@ import {clearDailyQuarantine,listTodayQuarantined} from './daily-quarantine.mjs'
 import {buildSecretaryBrief,createRsiProposalTask,generateRsiReport,sendSecretaryBrief} from './rsi.mjs'
 import {publicIdentityLabels} from './identity.mjs'
 import {rejectWorktree,repository as verifyGitRepository} from './worktree.mjs'
+import {
+  classifyInputAttachment,
+  inspectExistingWorkspaceInputs,
+  MAX_SINGLE_INPUT_BYTES,
+  MAX_TOTAL_INPUT_BYTES,
+  parseInputAttachmentsPayload,
+  removeTaskInputAttachment,
+  writeTaskInputAttachments
+} from './input-attachments.mjs'
+import {CONTRACT_HEADER,HUB_CONTRACT_VERSION} from './contract-v2.mjs'
+import {createWsV2} from './ws-v2.mjs'
+import {DEFAULT_SAMPLE_INTERVAL_MS,QuotaSampleStore} from './quota-samples.mjs'
+import {DEFAULT_SCROLLBACK_BYTES,PtyClient} from './pty-client.mjs'
+import {PtySessionManager} from './pty-sessions.mjs'
+import {
+  V2_NOT_HANDLED,
+  buildQuotaSummary,
+  buildTaskSummary,
+  createV2Router,
+  formatV2Error,
+  isV2Path
+} from './v2-routes.mjs'
+import {
+  JARVIS_CONTRACT_HEADER,
+  JARVIS_CONTRACT_VERSION,
+  JARVIS_NOT_HANDLED,
+  createJarvisRouter,
+  createJarvisRuntime,
+  isJarvisPath
+} from './jarvis/index.mjs'
 import path from 'node:path'
 
 const STREAMED=Symbol('streamed')
 const bootAt=new Date().toISOString()
+const bootEpoch=`boot-${bootAt.replace(/[-:T.Z]/g,'').slice(0,14)}-${randomUUID().slice(0,8)}`
 const repoRoot=path.resolve(root,'..')
 const bootHead=currentRepoHead(repoRoot)
 
 const uiSmoke=typeof process.send==='function' && process.env.HUB_UI_SMOKE==='1'
 const uiSmokeAssets=uiSmoke && process.env.HUB_UI_SMOKE_ASSETS
 const cfg=configure(), stream=eventStream()
+const wsV2=createWsV2({
+  bootEpoch,
+  ringSize:3000,
+  contractVersion:HUB_CONTRACT_VERSION,
+  hubVersion:MCP_SERVER_INFO.version
+})
 const configuredIdentityLabels=publicIdentityLabels(cfg)
-const ledger=new Ledger(root,ev=>{stream.broadcast(ev); mailbox.mark(ev.task_id)},{cfg})
+let dispatcher=null
+const publishTaskUpdatedV2=(taskId,reason=null)=>{
+  try {
+    if(!taskId || !dispatcher) return
+    const t=ledger.task(taskId)
+    const view=dispatcher.view(t)
+    wsV2.publish('task.updated',{
+      task_id:t.id,
+      status:t.status,
+      status_version:Number(t.status_version || 0),
+      reason:typeof reason==='string' && reason ? reason : null,
+      task:buildTaskSummary(view,t,{cfg,redactText:true})
+    })
+  } catch {}
+}
+const ledger=new Ledger(root,ev=>{
+  stream.broadcast(ev)
+  mailbox.mark(ev.task_id)
+  if(ev?.task_id) publishTaskUpdatedV2(ev.task_id,ev.event || null)
+},{cfg})
 const sweepRecipient=cfg.phase2?.sweepFeishuRecipient || cfg.feishu?.sweepRecipient || ''
 const sweepNotify=sweepRecipient ? new FeishuNotify(ledger.db,sweepRecipient,{
   ...(cfg.feishu?.sweepCredentialsFile ? {credentialsFile:cfg.feishu.sweepCredentialsFile} : {})
 }) : null
 const anomalyNotify=new AnomalyNotify(ledger,cfg,{sweepNotify})
-const dispatcher=new Dispatcher(ledger,cfg,stream.broadcast,{anomalyNotify})
+const anomalyDigest=createAnomalyDigestEngine(ledger,{
+  cfg,
+  policy:()=>dispatcher.policy(),
+  redactFn:text=>redact(text,cfg)
+})
+const dispatcherProgress=ev=>{
+  stream.broadcast(ev)
+  if(ev?.task_id && ev?.event==='自动发布更新') {
+    publishTaskUpdatedV2(ev.task_id,ev.event)
+  }
+}
+dispatcher=new Dispatcher(ledger,cfg,dispatcherProgress,{anomalyNotify})
 const collaboration=dispatcher.collaboration=new Collaboration(ledger,dispatcher,cfg)
 const mailbox=new AliceMailbox(root,ledger,dispatcher)
 const aliceFeishuCfg=typeof cfg.phase2?.aliceFeishu==='object' && cfg.phase2.aliceFeishu
@@ -71,7 +141,139 @@ const aliceFeishuCfg=typeof cfg.phase2?.aliceFeishu==='object' && cfg.phase2.ali
 const aliceFeishu=dispatcher.aliceFeishu=cfg.phase2?.aliceFeishu ? new AliceFeishu(ledger,aliceFeishuCfg) : null
 const sweep=cfg.phase2?.sweepEnabled===true ? new Sweep(ledger,dispatcher,cfg,{notifier:anomalyNotify}) : null
 dispatcher.onRunFinished=()=>{if(sweep) sweep.checkCircuitBreaker()}
-const reloader=new DrainReloader({dispatcher,stream,onShutdown:()=>shutdown()})
+
+const rawSampleInterval=Number(process.env.AGENT_CONSOLE_QUOTA_SAMPLE_INTERVAL_MS ?? cfg.phase2?.quotaSampleIntervalMs)
+const quotaSampleIntervalMs=Number.isFinite(rawSampleInterval) && rawSampleInterval>=0
+  ? rawSampleInterval
+  : DEFAULT_SAMPLE_INTERVAL_MS
+const quotaSamples=new QuotaSampleStore(ledger,{sampleIntervalMs:quotaSampleIntervalMs})
+
+const ptySocketPath=path.resolve(
+  process.env.AGENT_CONSOLE_PTY_SOCK ||
+  process.env.PTY_DAEMON_SOCKET ||
+  cfg.pty?.socketPath ||
+  path.join(root,'data','run','pty.sock')
+)
+const ptyClient=new PtyClient({
+  socketPath:ptySocketPath,
+  connectTimeoutMs:1500,
+  requestTimeoutMs:15000
+})
+const ptyDaemonState={
+  connected:false,
+  arch:'unknown',
+  scrollback_bytes:DEFAULT_SCROLLBACK_BYTES,
+  active_sessions:0,
+  pid:null,
+  socket_path:ptySocketPath,
+  error:null
+}
+function applyPtyPing(ping) {
+  ptyDaemonState.connected=true
+  ptyDaemonState.arch=ping?.arch || 'unknown'
+  ptyDaemonState.scrollback_bytes=Number(ping?.default_scrollback_bytes)>=4096
+    ? Number(ping.default_scrollback_bytes)
+    : DEFAULT_SCROLLBACK_BYTES
+  ptyDaemonState.active_sessions=Number.isFinite(Number(ping?.session_count))
+    ? Math.max(0,Math.trunc(Number(ping.session_count)))
+    : ptyDaemonState.active_sessions
+  ptyDaemonState.pid=Number.isInteger(Number(ping?.pid)) && Number(ping.pid)>=1 ? Number(ping.pid) : null
+  ptyDaemonState.error=null
+}
+ptyClient.on('error',err=>{
+  ptyDaemonState.error=err?.code || err?.message || 'pty_client_error'
+})
+ptyClient.on('close',()=>{
+  ptyDaemonState.connected=false
+  ptyDaemonState.pid=null
+  ptyDaemonState.error='pty_daemon_disconnected'
+})
+const ptySessions=new PtySessionManager({
+  ledger,
+  dispatcher,
+  ptyClient,
+  wsV2,
+  cfg,
+  root
+})
+ptyClient.on('exited',msg=>{
+  if(msg?.id) {
+    try {
+      ptySessions.markSessionExited(msg.id,{
+        exitCode:msg.exit_code ?? null,
+        cursor:msg.cursor ?? null
+      })
+    } catch {}
+  }
+})
+
+async function ensurePtyConnectedAndReconcile({reconcile=true}={}) {
+  if(!fs.existsSync(ptySocketPath)) {
+    ptyDaemonState.connected=false
+    ptyDaemonState.pid=null
+    ptyDaemonState.active_sessions=0
+    ptyDaemonState.error='pty_daemon_socket_not_found'
+    return false
+  }
+  try {
+    const wasConnected=ptyClient.isConnected()
+    if(!wasConnected) {
+      await ptyClient.connect()
+    }
+    const ping=await ptyClient.ping()
+    applyPtyPing(ping)
+    if(reconcile && !wasConnected) {
+      await ptySessions.reconcileWithDaemon()
+    }
+    return true
+  } catch(err) {
+    ptyDaemonState.connected=false
+    ptyDaemonState.pid=null
+    ptyDaemonState.error=err?.code || err?.message || 'pty_daemon_connect_failed'
+    return false
+  }
+}
+
+async function getPtyDaemonStatus() {
+  await ensurePtyConnectedAndReconcile({reconcile:true})
+  return {...ptyDaemonState}
+}
+
+async function getLiveDaemonSessions() {
+  if(!ptyClient.isConnected()) {
+    const ok=await ensurePtyConnectedAndReconcile({reconcile:true})
+    if(!ok) return null
+  }
+  try {
+    return await ptyClient.listSessions()
+  } catch {
+    return null
+  }
+}
+
+let drainingPublished=false
+function publishHubDraining(reason='hub_shutdown',graceMs=260) {
+  if(drainingPublished) return
+  drainingPublished=true
+  try {
+    const safeGrace=Math.max(0,Math.floor(Number(graceMs) || 0))
+    wsV2.publish('hub.draining',{
+      reason:String(reason || 'hub_shutdown'),
+      grace_ms:safeGrace,
+      active_sessions_preserved:true,
+      restarting_at:new Date(Date.now()+safeGrace).toISOString()
+    })
+  } catch {}
+}
+const reloaderStream={
+  broadcast(ev) {
+    stream.broadcast(ev)
+    if(ev?.event==='hub_draining') {
+      publishHubDraining(ev.reason || 'drain_restart',260)
+    }
+  }
+}
+const reloader=new DrainReloader({dispatcher,stream:reloaderStream,onShutdown:()=>shutdown()})
 dispatcher.onTaskApprovedHook=taskId=>{
   if(dispatcher.policy().autoReleaseOnApprove===false) return
   try {
@@ -103,27 +305,60 @@ if(cfg.phase2?.agyEnabled===true) {
   void dispatcher.refreshAgyHealth().catch(()=>{})
 }
 
-let healthHttpCache={at:0,components:null,inflight:null}
-async function cachedHttpHealth(busy,force=false) {
-  const nowMs=Date.now()
-  let components
-  if(!force && healthHttpCache.components && nowMs-healthHttpCache.at<2500) {
-    components=healthHttpCache.components
-  } else if(!force && healthHttpCache.inflight) {
-    components=await healthHttpCache.inflight
-  } else {
-    const p=health(cfg.port,busy,cfg.tailscaleIp,{cloudbasePort:resolveCloudbaseConfig().port,canvasPort:cfg.canvasPort || 3000})
-      .then(res=>{healthHttpCache={at:Date.now(),components:res.components,inflight:null}; return res.components})
-      .finally(()=>{if(healthHttpCache.inflight===p) healthHttpCache.inflight=null})
-    healthHttpCache.inflight=p
-    components=await p
-  }
+const healthMonitor=createHealthMonitor({
+  port:()=>cfg.port,
+  tailIP:()=>cfg.tailscaleIp,
+  cloudbasePort:()=>resolveCloudbaseConfig().port,
+  canvasPort:()=>cfg.canvasPort || 3000,
+  intervalMs:15000
+})
+async function cachedHttpHealth(busy,force=false,{taskWatchdog=null}={}) {
   const customAgentIds=(ledger?.plugins?.listCustomAgents?.() || []).map(a=>a.id)
+  return await healthMonitor.snapshot(busy,{fresh:Boolean(force),extraAgents:customAgentIds,taskWatchdog})
+}
+function redactedWatchdogReport(views) {
+  const rawWatchdog=buildWatchdogReport(views,{thresholds:dispatcher.policy().watchdog})
   return {
-    ts:new Date().toISOString(),
-    components,
-    agents:Object.fromEntries([...new Set(['alice','whale','codex','dot','gemini','claude','grok','cloudbase-image',...customAgentIds])].map(a=>[a,busy.includes(a)?'忙':'空闲']))
+    ...rawWatchdog,
+    stalled_tasks:(rawWatchdog.stalled_tasks || []).map(item=>({
+      ...item,
+      title:redact(item.title || '',cfg)
+    }))
   }
+}
+async function collectAnomalyDigestInputs({fresh=false}={}) {
+  const taskViews=dispatcher.views(ledger.list())
+  const taskWatchdog=redactedWatchdogReport(taskViews)
+  const healthSnapshot=await cachedHttpHealth(ledger.busyAgents(),fresh,{taskWatchdog})
+  return {taskViews,taskWatchdog,healthSnapshot}
+}
+const anomalyDigestConsumer=createAnomalyDigestConsumer({
+  ledger,
+  engine:anomalyDigest,
+  notifier:anomalyNotify,
+  cfg,
+  policy:()=>dispatcher.policy(),
+  collectInputs:({fresh=false}={})=>collectAnomalyDigestInputs({fresh}),
+  redactFn:text=>redact(text,cfg),
+  secretCheck:text=>secretPattern.test(text) || [cfg.token,cfg.readOnlyToken,cfg.dotToken,roSecret,execSecret].filter(Boolean).some(value=>text.includes(value))
+})
+async function evaluateHubAnomalyDigest({commit=false,fresh=false,idempotencyKey=null,healthSnapshot=null,taskViews=null,taskWatchdog=null}={}) {
+  const views=Array.isArray(taskViews) ? taskViews : dispatcher.views(ledger.list())
+  const wd=taskWatchdog || redactedWatchdogReport(views)
+  const snap=healthSnapshot || await cachedHttpHealth(ledger.busyAgents(),fresh,{taskWatchdog:wd})
+  const digest=anomalyDigest.evaluate({
+    taskViews:views,
+    taskWatchdog:wd,
+    healthSnapshot:snap,
+    commit:Boolean(commit),
+    idempotencyKey
+  })
+  const payload={...digest,consumer:anomalyDigestConsumer.status()}
+  const serialized=JSON.stringify(payload)
+  if(secretPattern.test(serialized) || [cfg.token,cfg.readOnlyToken,cfg.dotToken,roSecret,execSecret].filter(Boolean).some(value=>serialized.includes(value))) {
+    fail('异常摘要未通过脱敏校验',503)
+  }
+  return payload
 }
 const roCookieName='dashboard_ro'
 const execCookieName='console_exec'
@@ -180,14 +415,15 @@ function hasRoCookie(req) {
 }
 function execAuthorized(req) {
   if(isDotAuthorized(req)) return true
-  if(req.method==='POST' && !sameOriginWrite(req)) return false
+  const isWrite=req.method==='POST' || req.method==='DELETE' || req.method==='PUT' || req.method==='PATCH'
+  if(isWrite && !sameOriginWrite(req)) return false
   if(authorized(req)) {
     // Preserve m5.test.mjs contract: Bearer exec token on /api/quotas/live or /api/routing/recommend with browser Origin is rejected there,
     // while standard API endpoints accept non-browser Bearer or same-origin console session.
     return true
   }
   if(hasExecCookie(req)) {
-    if(req.method==='POST' && !req.headers.origin) return false
+    if(isWrite && !req.headers.origin) return false
     return allowedOrigin(req)
   }
   return false
@@ -580,21 +816,24 @@ function copyParentInputsToChild(parentId,childId) {
   if(fs.realpathSync(parentInputs)!==parentInputs) fail('母任务参考图目录路径异常',409)
 
   const copied=[]
+  let totalCopiedBytes=0
   const entries=fs.readdirSync(parentInputs,{withFileTypes:true}).sort((a,b)=>a.name.localeCompare(b.name))
   for(const entry of entries) {
-    if(!/^[A-Za-z0-9._-]{1,64}\.(png|jpe?g|webp)$/i.test(entry.name)) continue
+    if(!entry.isFile() || entry.isSymbolicLink() || entry.name.startsWith('.')) continue
+    if(!classifyInputAttachment(entry.name)) continue
     const src=path.resolve(parentInputs,entry.name)
     if(!src.startsWith(parentInputs+path.sep)) continue
     let st
     try {st=fs.lstatSync(src)} catch {continue}
     if(st.isSymbolicLink() || !st.isFile() || st.nlink!==1) continue
-    if(st.size<=0 || st.size>20*1024*1024) continue
+    if(st.size<=0 || st.size>MAX_SINGLE_INPUT_BYTES) continue
+    if(totalCopiedBytes+st.size>MAX_TOTAL_INPUT_BYTES) break
     let fd
     let bytes
     try {
       fd=fs.openSync(src,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW)
       const fst=fs.fstatSync(fd)
-      if(!fst.isFile() || fst.nlink!==1 || fst.size>20*1024*1024) continue
+      if(!fst.isFile() || fst.nlink!==1 || fst.size>MAX_SINGLE_INPUT_BYTES) continue
       bytes=fs.readFileSync(fd)
     } finally {
       if(fd!==undefined) fs.closeSync(fd)
@@ -602,6 +841,7 @@ function copyParentInputsToChild(parentId,childId) {
     const dest=path.resolve(childInputs,entry.name)
     if(!dest.startsWith(childInputs+path.sep)) fail('子任务参考图路径越界',403)
     fs.writeFileSync(dest,bytes,{mode:0o600,flag:fs.constants.O_WRONLY|fs.constants.O_CREAT|fs.constants.O_TRUNC|fs.constants.O_NOFOLLOW})
+    totalCopiedBytes+=bytes.length
     copied.push('inputs/'+entry.name)
   }
   return copied
@@ -699,11 +939,19 @@ function fanoutTask(parentId,data={},actor='admin') {
         ledger.tx(()=>{
           const cur=ledger.task(child.id)
           const nextSpec={...(cur.spec || {})}
-          const preferredRef=parent.spec?.reference_image && copied.includes(parent.spec.reference_image)
-            ? parent.spec.reference_image
-            : copied[0]
-          nextSpec.reference_image=preferredRef
-          nextSpec.reference_images=copied
+          const rasterCopied=copied.filter(p=>/\.(png|jpe?g|webp)$/i.test(p))
+          if(rasterCopied.length) {
+            const preferredRef=parent.spec?.reference_image && rasterCopied.includes(parent.spec.reference_image)
+              ? parent.spec.reference_image
+              : rasterCopied[0]
+            nextSpec.reference_image=preferredRef
+            nextSpec.reference_images=rasterCopied
+          }
+          if(Array.isArray(parent.spec?.input_files)) {
+            const copiedSet=new Set(copied)
+            const childInputsMeta=parent.spec.input_files.filter(f=>f && copiedSet.has(f.path))
+            if(childInputsMeta.length) nextSpec.input_files=childInputsMeta
+          }
           const nextArtifacts=[...new Set([...(cur.artifacts || []),...copied])].sort()
           ledger.db.prepare('UPDATE tasks SET spec_json=?,artifacts=? WHERE id=?')
             .run(JSON.stringify(nextSpec),JSON.stringify(nextArtifacts),child.id)
@@ -784,8 +1032,51 @@ function fanoutTask(parentId,data={},actor='admin') {
   }
 }
 
+const handleV2Route=createV2Router({
+  ledger,
+  dispatcher,
+  collaboration,
+  quotaSamples,
+  ptyClient,
+  ptySessions,
+  wsV2,
+  cfg,
+  root,
+  readOnlyAuthorized,
+  execAuthorized,
+  allowedOrigin,
+  sameOriginWrite,
+  requestActor,
+  body,
+  getPtyDaemonStatus,
+  getLiveDaemonSessions,
+  hubVersion:MCP_SERVER_INFO.version
+})
+
+const jarvisRuntime=createJarvisRuntime({
+  db:ledger.db,
+  rootDir:root,
+  epoch:bootEpoch,
+  cfg,
+  hubLedger:ledger,
+  hubDispatcher:dispatcher,
+  quotaSamples
+})
+const handleJarvisRoute=createJarvisRouter({
+  runtime:jarvisRuntime,
+  readOnlyAuthorized,
+  execAuthorized,
+  sameOriginWrite,
+  requestActor,
+  body
+})
+
 async function route(req,res) {
   const url=new URL(req.url,'http://localhost')
+  const v2Res=await handleV2Route(req,res,url)
+  if(v2Res!==V2_NOT_HANDLED) return v2Res
+  const jarvisRes=await handleJarvisRoute(req,res,url)
+  if(jarvisRes!==JARVIS_NOT_HANDLED) return jarvisRes
 
   // Session & Pairing APIs (pair once like mobile App, or read-only viewer)
   if(url.pathname==='/api/console/me' && req.method==='GET') {
@@ -871,6 +1162,33 @@ async function route(req,res) {
         fail('秘书简报未通过脱敏校验',503)
       }
       return payload
+    }
+    fail('接口仅支持 GET 或 POST',405)
+  }
+  if(url.pathname==='/api/anomalies/digest') {
+    if(req.method==='GET') {
+      if(!readOnlyAuthorized(req) && !execAuthorized(req)) fail('需要鉴权',401)
+      const fresh=url.searchParams.get('fresh')==='1'
+      return await evaluateHubAnomalyDigest({commit:false,fresh})
+    }
+    if(req.method==='POST') {
+      if(!sameOriginWrite(req)) fail('来源不允许',403)
+      if(!execAuthorized(req)) fail('需要配对执行权限',401)
+      const data=await body(req)
+      if(data.dry_run!==undefined && typeof data.dry_run!=='boolean') fail('dry_run 需要布尔值')
+      if(data.fresh!==undefined && typeof data.fresh!=='boolean') fail('fresh 需要布尔值')
+      if(data.idempotency_key!==undefined && data.idempotency_key!==null && typeof data.idempotency_key!=='string') {
+        fail('idempotency_key 需要字符串')
+      }
+      const idempotencyKey=typeof data.idempotency_key==='string' && data.idempotency_key.trim()
+        ? data.idempotency_key.trim()
+        : null
+      if(idempotencyKey && idempotencyKey.length>128) fail('idempotency_key 长度不能超过 128')
+      return await evaluateHubAnomalyDigest({
+        commit:data.dry_run!==true,
+        fresh:data.fresh===true,
+        idempotencyKey
+      })
     }
     fail('接口仅支持 GET 或 POST',405)
   }
@@ -1384,7 +1702,20 @@ async function route(req,res) {
       if(!execAuthorized(req)) fail('需要执行令牌',401)
       const data=await body(req,256*1024)
       const node=dispatcher.nodes.recordHeartbeat(nodeId,data)
-      stream.broadcast({event:'node_status',node_id:node.id,status:node.status,online:node.online,ts:new Date().toISOString()})
+      if(node.statusChanged) {
+        stream.broadcast({event:'node_status',node_id:node.id,status:node.status,online:node.online,ts:new Date().toISOString()})
+        try {
+          const curSeq=wsV2.currentSeq()
+          wsV2.publish('resync_required',{
+            reason:'manual_resync',
+            requested_since:null,
+            requested_epoch:null,
+            current_epoch:wsV2.bootEpoch,
+            oldest_available_seq:0,
+            latest_seq:curSeq+1
+          })
+        } catch {}
+      }
       void dispatcher.reconcileRemoteRuns().catch(()=>{})
       void dispatcher.drainQueue()
       return {ok:true,server_ts:new Date().toISOString(),node,policy:dispatcher.policy()}
@@ -1421,6 +1752,7 @@ async function route(req,res) {
     if(!execAuthorized(req)) fail('需要配对执行权限',401)
     const data=await body(req)
     const next=updateQuotaPolicy(root,ledger.db,data.patch || data,{actor:requestActor(req),summary:data.summary || '更新调度与额度策略'})
+    anomalyDigestConsumer.reschedule()
     return {policy:next,changes:listPolicyChanges(ledger.db,20)}
   }
 
@@ -1431,8 +1763,12 @@ async function route(req,res) {
     if(req.method==='HEAD' && !['raw','download'].includes(sub[1])) fail('接口不存在',405)
     if(sub.length===0) {
       const items=dispatcher.views(ledger.list())
-      const out={tasks:items.map(readOnlyTaskView)}
-      if(items._memoStamp) Object.defineProperty(out,'_memoStamp',{value:`ro:${items._memoStamp}`,enumerable:false})
+      const stalledOnly=['1','true','yes'].includes(String(url.searchParams.get('stalled') || '').toLowerCase())
+      const filtered=stalledOnly ? items.filter(t=>t.watchdog?.stalled===true) : items
+      const out={tasks:filtered.map(readOnlyTaskView)}
+      if(items._memoStamp) {
+        Object.defineProperty(out,'_memoStamp',{value:`${stalledOnly ? 'ro-stalled' : 'ro'}:${items._memoStamp}`,enumerable:false})
+      }
       return out
     }
     const [tid,taction]=sub
@@ -1444,7 +1780,7 @@ async function route(req,res) {
     if(taction==='artifact') return artifact(t,url.searchParams.get('name'),cfg)
     if(taction==='raw') return sendRawImage(req,res,t,url.searchParams.get('name'),url.searchParams.get('thumb')==='1')
     if(taction==='download') return sendTaskDownload(req,res,t,url.searchParams.get('name'))
-    if(taction==='manifest') return dispatcher.manifestDetail(tid)
+    if(taction==='manifest') return dispatcher.manifestDetailAsync(tid)
     if(taction==='diff') return dispatcher.diffDetail(tid)
     if(taction==='archives') return taskArchivesView(tid)
     if(taction==='evaluations') return taskEvaluationsView(tid,{redactText:true})
@@ -1485,11 +1821,11 @@ async function route(req,res) {
   }
 
   // Primary Execution & Task APIs (Android Bearer OR paired Web Console exec cookie)
-  if(req.method==='POST' && !sameOriginWrite(req)) fail('来源不允许',403)
+  if((req.method==='POST' || req.method==='DELETE') && !sameOriginWrite(req)) fail('来源不允许',403)
   if(!execAuthorized(req)) fail('配对令牌无效',401)
   const parts=url.pathname.split('/').filter(Boolean)
   const [resource,id,action]=parts
-  const get=req.method==='GET', post=req.method==='POST'
+  const get=req.method==='GET', post=req.method==='POST', del=req.method==='DELETE'
   if(post && (url.pathname==='/api/console/tasks/normalize-titles' ||
      (parts.length===3 && resource==='tasks' && action==='normalize-title'))) {
     if(req.headers.origin!==undefined && (!allowedOrigin(req) || req.headers.origin!==`http://${req.headers.host}`)) fail('来源不允许',403)
@@ -1511,7 +1847,38 @@ async function route(req,res) {
     if((post && resource==='wake') || (get && resource==='health')) {
       if(cfg.phase2?.agyEnabled===true && !dispatcher.source.live.length) void dispatcher.source.refresh()
       const androidUpdate=publicAndroidUpdate({hubRoot:root,apkDir:cfg.apkDir})
-      return {...await cachedHttpHealth(ledger.busyAgents(),post),codex_dispatch:dispatcher.codexAdmission(),
+      const fresh=post || url.searchParams.get('fresh')==='1'
+      const views=dispatcher.views(ledger.list())
+      const taskWatchdog=redactedWatchdogReport(views)
+      const healthSnap=await cachedHttpHealth(ledger.busyAgents(),fresh,{taskWatchdog})
+      const digestPreview=anomalyDigest.peek({taskViews:views,taskWatchdog,healthSnapshot:healthSnap})
+      const digestConsumerStatus=anomalyDigestConsumer.status()
+      let effectiveHealthStatus=healthSnap.health_status
+      let effectiveHealthSummary=healthSnap.health_summary
+      if(digestConsumerStatus.health==='degraded' && digestConsumerStatus.consecutive_failures>0) {
+        if(effectiveHealthStatus==='ok') effectiveHealthStatus='degraded'
+        const errHint=digestConsumerStatus.last_error ? `（${digestConsumerStatus.last_error}）` : ''
+        const note=`异常摘要推送连续失败 ${digestConsumerStatus.consecutive_failures} 次${errHint}`
+        effectiveHealthSummary=effectiveHealthSummary && effectiveHealthSummary!=='所有核心与可选组件运行正常，无停滞任务'
+          ? `${effectiveHealthSummary}；${note}`
+          : note
+      }
+      return {...healthSnap,
+        health_status:effectiveHealthStatus,
+        health_summary:effectiveHealthSummary,
+        anomaly_digest:{
+          mode:digestPreview.mode,
+          endpoint:'/api/anomalies/digest',
+          has_changes:digestPreview.has_changes,
+          summary:digestPreview.summary,
+          counts:digestPreview.counts,
+          changes:digestPreview.changes,
+          active:digestPreview.active,
+          backlog_aging:digestPreview.backlog_aging,
+          last_committed:digestPreview.last_committed,
+          consumer:digestConsumerStatus
+        },
+        codex_dispatch:dispatcher.codexAdmission(),
         dot_dispatch:dispatcher.dotHealth()?'ready':'cli_missing',
         agy_dispatch:dispatcher.agyAdmission(),agy_auth:dispatcher.agyAuthView({trigger:true}),
         grok_dispatch:dispatcher.grokHealth()?'direct':'unavailable',
@@ -1524,11 +1891,21 @@ async function route(req,res) {
     }
     if(get && resource==='quotas') return ledger.quotas()
     if(get && resource==='dead-letters') return {tasks:dispatcher.views(ledger.deadLetters())}
-    if(get && resource==='tasks') return dispatcher.views(ledger.list())
+    if(get && resource==='tasks') {
+      const items=dispatcher.views(ledger.list())
+      const stalledOnly=['1','true','yes'].includes(String(url.searchParams.get('stalled') || '').toLowerCase())
+      if(!stalledOnly) return items
+      const filtered=items.filter(t=>t.watchdog?.stalled===true)
+      if(items._memoStamp) Object.defineProperty(filtered,'_memoStamp',{value:`stalled:${items._memoStamp}`,enumerable:false})
+      return filtered
+    }
     if(post && resource==='tasks') {
-      const data=await body(req,12*1024*1024)
+      const data=await body(req,76*1024*1024)
       if(data.fanout_channels!==undefined && !Array.isArray(data.fanout_channels)) {
         fail('fanout_channels 必须为数组',400,'invalid_channels')
+      }
+      if(data.input_files!==undefined && !Array.isArray(data.input_files)) {
+        fail('input_files 必须为数组',400,'invalid_input_files')
       }
       const wantsFanout=Array.isArray(data.fanout_channels) && data.fanout_channels.length>0
       if(wantsFanout) {
@@ -1540,6 +1917,14 @@ async function route(req,res) {
             data_url:data.reference_data_url
           })
         : null
+      const preNames=new Set(parsedRef ? [parsedRef.safeName] : [])
+      const parsedInputs=Array.isArray(data.input_files) && data.input_files.length>0
+        ? parseInputAttachmentsPayload(data.input_files,{
+            existingBytes:parsedRef ? parsedRef.bytes.length : 0,
+            existingCount:parsedRef ? 1 : 0,
+            existingNames:preNames
+          })
+        : []
       const createPayload=wantsFanout
         ? {
             ...data,
@@ -1554,6 +1939,9 @@ async function route(req,res) {
       const created=ledger.tx(()=>ledger.create(createPayload,actor))
       if(parsedRef) {
         writeTaskReferenceImage(created.id,parsedRef)
+      }
+      if(parsedInputs.length>0) {
+        writeTaskInputAttachments(ledger,dispatcher,root,created.id,parsedInputs,actor)
       }
       if(wantsFanout) {
         const fanoutRes=fanoutTask(created.id,{
@@ -1608,14 +1996,28 @@ async function route(req,res) {
     if(get && action==='artifact') return artifact(t,url.searchParams.get('name'),cfg)
     if((get || req.method==='HEAD') && action==='raw') return sendRawImage(req,res,t,url.searchParams.get('name'),url.searchParams.get('thumb')==='1')
     if((get || req.method==='HEAD') && action==='download') return sendTaskDownload(req,res,t,url.searchParams.get('name'))
-    if(get && action==='manifest') return dispatcher.manifestDetail(id)
+    if(get && action==='manifest') return dispatcher.manifestDetailAsync(id)
     if(get && action==='diff') return dispatcher.diffDetail(id)
     if(get && action==='archives') return taskArchivesView(id)
     if(get && action==='evaluations') return taskEvaluationsView(id)
     if(get && action==='canvas-handoff') return taskCanvasHandoffView(req,id,{redactText:false})
+    if(del && action==='inputs') {
+      const targetName=url.searchParams.get('name') || ''
+      return removeTaskInputAttachment(ledger,dispatcher,root,id,targetName,requestActor(req))
+    }
     if(post) {
       if(action==='inputs') {
-        const data=await body(req,12*1024*1024)
+        const data=await body(req,76*1024*1024)
+        if(Array.isArray(data.files)) {
+          if(!data.files.length) fail('缺少上传文件列表 files',400,'empty_input_files')
+          const existing=inspectExistingWorkspaceInputs(root,t.id)
+          const parsed=parseInputAttachmentsPayload(data.files,{
+            existingBytes:existing.totalBytes,
+            existingCount:existing.count,
+            existingNames:existing.names
+          })
+          return writeTaskInputAttachments(ledger,dispatcher,root,t.id,parsed,requestActor(req))
+        }
         return saveTaskReferenceImage(t,data)
       }
       const data=await body(req)
@@ -1695,6 +2097,15 @@ async function route(req,res) {
           return resCol
         }
         fail('未知协作操作')
+      }
+      if(action==='heartbeat') {
+        return dispatcher.recordTaskHeartbeat(id,{
+          ts:data.ts || null,
+          source:data.source || 'heartbeat',
+          detail:data.detail || data.summary || '',
+          persist:data.persist!==false,
+          actor:data.actor || actor
+        })
       }
       if(action==='agent-claim') {
         return dispatcher.claimAgentTask(id,{assignee:data.assignee,actor:data.actor || requestActor(req,'mcp')})
@@ -1865,6 +2276,8 @@ const dashboardFiles={
   '/dashboard':['dashboard.html','text/html; charset=utf-8'],
   '/dashboard.css':['dashboard.css','text/css; charset=utf-8'],
   '/dashboard.js':['dashboard.js','text/javascript; charset=utf-8'],
+  '/jarvis-m1.css':['jarvis-m1.css','text/css; charset=utf-8'],
+  '/jarvis-m1.js':['jarvis-m1.js','text/javascript; charset=utf-8'],
   '/favicon.svg':['favicon.svg','image/svg+xml; charset=utf-8'],
   '/icons/remote.png':['icons/remote.png','image/png'],
   '/icons/dsh.png':['icons/dsh.png','image/png'],
@@ -1976,12 +2389,24 @@ function listen(host) {
       res.writeHead(200,{...baseHeaders,'Content-Length':String(entry.raw.length)})
       return res.end(entry.raw)
     }
+    const isV2=isV2Path(cleanUrl)
+    const isJarvis=isJarvisPath(cleanUrl)
     let code=200, result
     try{result=await route(req,res)} catch(e) {
       if(res.headersSent) {res.destroy(); return}
-      code=e.status || 500
-      result={error:e.status?e.message:'Hub 内部错误',...(e.status && e.code ? {code:e.code} : {})}
-      if(!e.status) console.error('请求失败',e.code || e.name)
+      if(isJarvis && e.jarvisPayload) {
+        code=e.status || 500
+        result=e.jarvisPayload
+      } else if(isV2) {
+        const formatted=formatV2Error(e)
+        code=formatted.status
+        result=formatted.body
+        if(!e.status) console.error('v2 请求失败',e.code || e.name)
+      } else {
+        code=e.status || 500
+        result={error:e.status?e.message:'Hub 内部错误',...(e.status && e.code ? {code:e.code} : {})}
+        if(!e.status) console.error('请求失败',e.code || e.name)
+      }
     }
     if(result===STREAMED) return
     const memoStamp=code===200 && req.method==='GET' && result && typeof result==='object' ? result._memoStamp : null
@@ -2011,7 +2436,9 @@ function listen(host) {
       'Cache-Control':'no-store',
       'Vary':'Accept-Encoding',
       'X-Content-Type-Options':'nosniff',
-      'X-Agent-Console':'1'
+      'X-Agent-Console':'1',
+      ...(isV2 ? {[CONTRACT_HEADER]:HUB_CONTRACT_VERSION} : {}),
+      ...(isJarvis ? {[JARVIS_CONTRACT_HEADER]:JARVIS_CONTRACT_VERSION} : {})
     }
     if(etag) {
       baseJsonHeaders['ETag']=etag
@@ -2048,9 +2475,71 @@ function listen(host) {
     res.end(jsonBuf)
   })
   server.on('upgrade',(req,s,head)=>{
+    const u=new URL(req.url || '/','http://localhost')
+    if(u.pathname==='/v2/events') {
+      if(req.headers.origin!==undefined && !allowedOrigin(req)) {
+        s.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
+        return
+      }
+      const ok=readOnlyAuthorized(req) || execAuthorized(req)
+      wsV2.upgradeEvents(req,s,head,ok)
+      return
+    }
+    if(u.pathname==='/jarvis/v1/events') {
+      if(req.headers.origin!==undefined && !allowedOrigin(req)) {
+        s.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
+        return
+      }
+      const ok=readOnlyAuthorized(req) || execAuthorized(req)
+      jarvisRuntime.ws.upgradeEvents(req,s,head,ok)
+      return
+    }
+    const ptyMatch=u.pathname.match(/^\/v2\/pty\/([^/]+)$/)
+    if(ptyMatch) {
+      if(req.headers.origin!==undefined && !allowedOrigin(req)) {
+        s.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
+        return
+      }
+      let sessionId=''
+      try {sessionId=decodeURIComponent(ptyMatch[1])} catch {
+        s.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n')
+        return
+      }
+      const mode=u.searchParams.get('mode')==='observer' ? 'observer' : 'interactive'
+      const isExec=execAuthorized(req)
+      const ok=mode==='observer'
+        ? (isExec || readOnlyAuthorized(req))
+        : isExec
+      const effectivePtyClient=(!isExec && mode==='observer')
+        ? {
+            attachSession:async(sid,opts)=>{
+              const inner=await ptyClient.attachSession(sid,opts)
+              return {
+                ...inner,
+                sendStdin:()=>{},
+                resize:async()=>{throw Object.assign(new Error('observer 模式为只读连接，禁止调整终端尺寸'),{code:'observer_readonly'})},
+                signal:async()=>{throw Object.assign(new Error('observer 模式为只读连接，禁止发送信号'),{code:'observer_readonly'})}
+              }
+            }
+          }
+        : ptyClient
+      wsV2.upgradePty(req,s,head,ok,{
+        sessionId,
+        mode,
+        ptyClient:effectivePtyClient,
+        onActivity:ev=>{
+          if(isExec && ev?.type==='resize' && ev.sessionId && ev.cols && ev.rows) {
+            try {
+              ledger.db.prepare('UPDATE pty_sessions SET cols=?, rows=?, updated_at=? WHERE id=?')
+                .run(ev.cols,ev.rows,new Date().toISOString(),ev.sessionId)
+            } catch {}
+          }
+        }
+      })
+      return
+    }
     const ok=authorized(req) || (allowedOrigin(req) && (hasExecCookie(req) || hasRoCookie(req)))
     // Preserve WebSocket handshake test contract: only emit hub_hello when browser/client requests ?hello=1
-    const u=new URL(req.url || '/','http://localhost')
     if(u.pathname==='/events') req.url='/events'
     const hello=u.searchParams.get('hello')==='1' ? {event:'hub_hello',...buildMeta(),ts:new Date().toISOString()} : null
     stream.upgrade(req,s,head,ok,hello)
@@ -2059,6 +2548,7 @@ function listen(host) {
 }
 
 await dispatcher.recover()
+await ensurePtyConnectedAndReconcile({reconcile:true})
 const loopback=await listen('127.0.0.1')
 if(uiSmoke) {
   cfg.port=loopback.address().port
@@ -2081,6 +2571,8 @@ function syncTail() {
   return binding
 }
 if(!uiSmoke) await syncTail()
+healthMonitor.start()
+if(!uiSmoke) anomalyDigestConsumer.start()
 const tailTimer=uiSmoke ? null : setInterval(()=>syncTail().catch(e=>console.error('尾网监听重试',e.code)),5000)
 
 function pollSweep() {
@@ -2099,12 +2591,31 @@ const onQuotaSyncChange=info=>{
     provider_read_at:info?.provider_read_at || null,
     ts:info?.ts || now()
   })
+  try {
+    const policy=dispatcher.policy()
+    const snap=dispatcher.source.publicSnapshot(policy)
+    quotaSamples.recordSnapshot(snap)
+    const summary=buildQuotaSummary({snapshot:snap,quotaSamples,days:7})
+    wsV2.publish('quota.updated',{
+      collected_at:summary.collected_at,
+      tightest_remaining_pct:summary.tightest_remaining_pct,
+      tightest_provider:summary.tightest_provider ?? null,
+      tightest_window:summary.tightest_window ?? null,
+      status_level:summary.status_level,
+      expiring_48h_count:summary.expiring_48h.length,
+      windows:summary.windows
+    })
+  } catch {}
 }
 if(cfg.phase2?.agyEnabled===true) {
   dispatcher.agyHealth()
 }
 if(!uiSmoke) {
-  void dispatcher.source.refresh({force:true}).then(()=>{if(sweep) pollSweep()})
+  quotaSamples.start(()=>dispatcher.source.publicSnapshot(dispatcher.policy()),{immediate:true})
+  void dispatcher.source.refresh({force:true}).then(()=>{
+    try {quotaSamples.recordSnapshot(dispatcher.source.publicSnapshot(dispatcher.policy()))} catch {}
+    if(sweep) pollSweep()
+  })
 } else if(sweep) {
   pollSweep()
 }
@@ -2131,7 +2642,14 @@ let stopping=false
 async function shutdown() {
   if(stopping) return
   stopping=true
+  publishHubDraining(reloader.reason || 'hub_shutdown',0)
+  wsV2.closeForRestart()
+  jarvisRuntime.ws.closeForRestart()
+  quotaSamples.stop()
+  ptyClient.disconnect()
   clearInterval(timer); clearInterval(tailTimer); clearInterval(refreshTimer)
+  anomalyDigestConsumer.stop()
+  healthMonitor.stop()
   magpieWatcher?.close?.()
   mailbox.stop()
   stream.close()
@@ -2143,6 +2661,7 @@ async function shutdown() {
     return Promise.race([done,new Promise(r=>setTimeout(r,1500))])
   }
   await Promise.all([close(loopback),close(tailServer),dispatcher.stop()])
+  try {dispatcher.nodes?.flushHeartbeats?.()} catch {}
   ledger.db.close()
   process.exit(0)
 }

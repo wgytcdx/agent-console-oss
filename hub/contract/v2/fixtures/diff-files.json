@@ -1,0 +1,60 @@
+{
+  "contract_version": "2.0",
+  "base_head": "fd9fe11a2b3c4d5e6f708192a3b4c5d6e7f80910",
+  "total_files": 5,
+  "total_additions": 248,
+  "total_deletions": 34,
+  "total_bytes": 225280,
+  "files": [
+    {
+      "path": "hub/src/worktree.mjs",
+      "old_path": null,
+      "status": "M",
+      "additions": 142,
+      "deletions": 12,
+      "bytes": 6840,
+      "binary": false,
+      "untracked": false
+    },
+    {
+      "path": "hub/src/quota-samples.mjs",
+      "old_path": null,
+      "status": "A",
+      "additions": 96,
+      "deletions": 0,
+      "bytes": 4120,
+      "binary": false,
+      "untracked": true
+    },
+    {
+      "path": "hub/src/legacy-helper.mjs",
+      "old_path": null,
+      "status": "D",
+      "additions": 0,
+      "deletions": 18,
+      "bytes": 620,
+      "binary": false,
+      "untracked": false
+    },
+    {
+      "path": "hub/src/contract-v2.mjs",
+      "old_path": "hub/src/contract-draft.mjs",
+      "status": "R",
+      "additions": 10,
+      "deletions": 4,
+      "bytes": 1120,
+      "binary": false,
+      "untracked": false
+    },
+    {
+      "path": "docs/assets/preview.png",
+      "old_path": null,
+      "status": "A",
+      "additions": 0,
+      "deletions": 0,
+      "bytes": 212580,
+      "binary": true,
+      "untracked": true
+    }
+  ]
+}

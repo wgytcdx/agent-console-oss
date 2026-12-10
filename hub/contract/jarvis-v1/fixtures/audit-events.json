@@ -1,0 +1,187 @@
+[
+  {
+    "contract_version": "1.0",
+    "event_id": "aud-001",
+    "task_id": "jtask-001-created",
+    "timestamp": "2026-12-09T00:10:02Z",
+    "append_only": true,
+    "initiator": {
+      "actor_id": "owner",
+      "surface": "mac",
+      "device_id": "mac-primary"
+    },
+    "routed_to": {
+      "executor_id": "mac-local-executor",
+      "executor_type": "device",
+      "capability_id": "mac.disk.scan",
+      "model_id": null
+    },
+    "risk_level": "L0",
+    "action_scope": {
+      "summary": "只读扫描 ~/Downloads 磁盘占用",
+      "targets": ["~/Downloads"],
+      "scope_sha256": "2222222222222222222222222222222222222222222222222222222222222222"
+    },
+    "confirmation": {
+      "required": false,
+      "decision": "not_required",
+      "confirmed_by": null,
+      "confirmed_at": null,
+      "confirmation_device": null,
+      "token_hash": null
+    },
+    "outcome": {
+      "status": "succeeded",
+      "error_code": null,
+      "reason_text": "L0 只读扫描执行完成"
+    }
+  },
+  {
+    "contract_version": "1.0",
+    "event_id": "aud-002",
+    "task_id": "jtask-005-completed",
+    "timestamp": "2026-12-09T00:14:04Z",
+    "append_only": true,
+    "initiator": {
+      "actor_id": "owner",
+      "surface": "web",
+      "device_id": "mac-primary"
+    },
+    "routed_to": {
+      "executor_id": "dsh",
+      "executor_type": "agent",
+      "capability_id": "agent.content.generate",
+      "model_id": "local/dsh"
+    },
+    "risk_level": "L1",
+    "action_scope": {
+      "summary": "生成本地配额简报至 outputs/jtask-005-completed/quota-brief.md",
+      "targets": ["outputs/jtask-005-completed/quota-brief.md"],
+      "scope_sha256": "3333333333333333333333333333333333333333333333333333333333333333"
+    },
+    "confirmation": {
+      "required": false,
+      "decision": "not_required",
+      "confirmed_by": null,
+      "confirmed_at": null,
+      "confirmation_device": null,
+      "token_hash": null
+    },
+    "outcome": {
+      "status": "succeeded",
+      "error_code": null,
+      "reason_text": "L1 产物已隔离落盘 outputs/"
+    }
+  },
+  {
+    "contract_version": "1.0",
+    "event_id": "aud-003",
+    "task_id": "jtask-004-awaiting-confirm",
+    "timestamp": "2026-12-09T00:13:20Z",
+    "append_only": true,
+    "initiator": {
+      "actor_id": "owner",
+      "surface": "android",
+      "device_id": "android-primary"
+    },
+    "routed_to": {
+      "executor_id": "mac-local-executor",
+      "executor_type": "device",
+      "capability_id": "mac.files.trash",
+      "model_id": null
+    },
+    "risk_level": "L3",
+    "action_scope": {
+      "summary": "将 ~/Downloads 中 12 个旧安装包移入废纸篓",
+      "targets": ["~/Downloads/old-installer-1.dmg", "~/Downloads/old-installer-2.pkg"],
+      "scope_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    },
+    "confirmation": {
+      "required": true,
+      "decision": "approved",
+      "confirmed_by": "owner",
+      "confirmed_at": "2026-12-09T00:13:19Z",
+      "confirmation_device": "android-primary",
+      "token_hash": "4444444444444444444444444444444444444444444444444444444444444444"
+    },
+    "outcome": {
+      "status": "succeeded",
+      "error_code": null,
+      "reason_text": "通过 Core 与执行器双重验签放行并完成清理"
+    }
+  },
+  {
+    "contract_version": "1.0",
+    "event_id": "aud-004",
+    "task_id": "jtask-007-cancelled",
+    "timestamp": "2026-12-09T00:16:12Z",
+    "append_only": true,
+    "initiator": {
+      "actor_id": "owner",
+      "surface": "mac",
+      "device_id": "mac-primary"
+    },
+    "routed_to": {
+      "executor_id": "mac-local-executor",
+      "executor_type": "device",
+      "capability_id": "mac.files.trash",
+      "model_id": null
+    },
+    "risk_level": "L3",
+    "action_scope": {
+      "summary": "删除旧备份归档目录",
+      "targets": ["~/Archives/2025-backup"],
+      "scope_sha256": "5555555555555555555555555555555555555555555555555555555555555555"
+    },
+    "confirmation": {
+      "required": true,
+      "decision": "rejected",
+      "confirmed_by": "owner",
+      "confirmed_at": "2026-12-09T00:16:12Z",
+      "confirmation_device": "mac-primary",
+      "token_hash": null
+    },
+    "outcome": {
+      "status": "cancelled",
+      "error_code": "USER_REJECTED",
+      "reason_text": "用户明确拒绝 L3 操作，任务安全终止"
+    }
+  },
+  {
+    "contract_version": "1.0",
+    "event_id": "aud-005",
+    "task_id": "jtask-008-timeout-l3",
+    "timestamp": "2026-12-09T00:25:00Z",
+    "append_only": true,
+    "initiator": {
+      "actor_id": "owner",
+      "surface": "android",
+      "device_id": "android-primary"
+    },
+    "routed_to": {
+      "executor_id": "cloud-server-executor",
+      "executor_type": "cloud",
+      "capability_id": "cloud.service.restart",
+      "model_id": null
+    },
+    "risk_level": "L3",
+    "action_scope": {
+      "summary": "重启云服务器受控服务",
+      "targets": ["relay.service"],
+      "scope_sha256": "6666666666666666666666666666666666666666666666666666666666666666"
+    },
+    "confirmation": {
+      "required": true,
+      "decision": "expired_fail_closed",
+      "confirmed_by": null,
+      "confirmed_at": null,
+      "confirmation_device": null,
+      "token_hash": null
+    },
+    "outcome": {
+      "status": "denied",
+      "error_code": "CONFIRMATION_EXPIRED_FAIL_CLOSED",
+      "reason_text": "超过 300 秒未确认，默认安全拒绝并转为 cancelled"
+    }
+  }
+]

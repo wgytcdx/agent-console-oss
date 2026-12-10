@@ -85,23 +85,30 @@ private fun StyleCard(style: AppStyle, selected: Boolean, modifier: Modifier, on
 @Composable
 private fun ConnectionForm(current: Connection?, busy: Boolean, save: (Connection) -> Unit) {
     var address by rememberSaveable { mutableStateOf(current?.address.orEmpty()) }
+    var relayAddress by rememberSaveable { mutableStateOf(current?.relayAddress.orEmpty()) }
     var token by remember { mutableStateOf(current?.token.orEmpty()) }
     var error by remember { mutableStateOf("") }
     Panel {
-        Heading("Hub 连接")
-        Muted("先将手机 VPN 切换到 Tailscale，再输入 Mac 上的 Hub 地址和配对令牌。")
+        Heading("Hub 与中继连接")
+        Muted("局域网/Tailscale 优先直连 Mac Hub；可选填写 HTTPS 443 加密中继地址，切蜂窝网或 Clash 开启时无缝切换。")
         Field(address, { address = it }, "Hub 地址", placeholder = "https://hub.example.org",
+            keyboard = KeyboardOptions(keyboardType = KeyboardType.Uri), isError = error.isNotEmpty())
+        Field(relayAddress, { relayAddress = it }, "可选 HTTPS 443 中继地址", placeholder = "https://relay.example.org（留空仅直连）",
             keyboard = KeyboardOptions(keyboardType = KeyboardType.Uri), isError = error.isNotEmpty())
         Field(token, { token = it }, "配对令牌", password = true,
             keyboard = KeyboardOptions(keyboardType = KeyboardType.Password), isError = error.isNotEmpty())
         if (error.isNotEmpty()) Text(error, color = tk.p.err, fontSize = 12.sp)
-        if (current != null) StatusTag("已保存 ${current.address.removePrefix("http://").removePrefix("https://")}", Tone.OK)
+        if (current != null) {
+            val relayTag = if (!current.relayAddress.isNullOrBlank()) " · 已配中继" else ""
+            StatusTag("已保存 ${current.address.removePrefix("http://").removePrefix("https://")}$relayTag", Tone.OK)
+        }
         AppButton("连接并保存", {
             try {
                 val base = hubAddress(address)
+                val relay = relayAddress.trim().takeIf { it.isNotEmpty() }?.let { hubAddress(it, allowCleartextTraffic = false) }
                 require(token.trim().length >= 32) { "请输入完整配对令牌" }
-                error = ""; save(Connection(base, token.trim()))
-            } catch (_: Exception) { error = "请检查 Hub 地址和配对令牌格式。" }
+                error = ""; save(Connection(base, token.trim(), relay))
+            } catch (_: Exception) { error = "请检查 Hub 地址、HTTPS 中继地址与配对令牌格式。" }
         }, Modifier.fillMaxWidth(), enabled = !busy, loading = busy)
     }
 }

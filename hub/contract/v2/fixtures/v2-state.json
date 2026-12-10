@@ -1,0 +1,309 @@
+{
+  "contract_version": "2.0",
+  "boot_epoch": "boot-20261208-060000-a1b2c3d4",
+  "seq": 1042,
+  "generated_at": "2026-12-08T06:30:00.000Z",
+  "hub_version": "0.14.1",
+  "pty_daemon": {
+    "connected": true,
+    "arch": "arm64",
+    "scrollback_bytes": 4194304,
+    "active_sessions": 2,
+    "pid": 48210,
+    "socket_path": "/Users/example/agent-console/hub/data/run/pty.sock",
+    "error": null
+  },
+  "urgent_counts": {
+    "waiting_input": 1,
+    "pending_review": 1,
+    "pending_gate": 0,
+    "failed_or_blocked": 0,
+    "expiring_48h": 1,
+    "total_urgent": 3
+  },
+  "tasks": [
+    {
+      "id": "task-code-001",
+      "parent_id": null,
+      "title": "开发·落地 Hub API v2 双通道契约与单测",
+      "status": "执行中",
+      "task_type": "general",
+      "task_scope": "mine",
+      "assignee": "codex",
+      "lead": "whale",
+      "execution_node": "mac",
+      "repository": "/Users/example/projects/agent-console",
+      "worktree_path": "/Users/example/agent-console/hub/workspaces/task-code-001/repository",
+      "run_id": "run-20261208-001",
+      "run_state": "running",
+      "waiting_on": null,
+      "blocker_detail": null,
+      "paused_at": null,
+      "active_model": "auto/gpt-6.2-sol",
+      "status_version": 4,
+      "has_pending_question": false,
+      "artifact_count": 2,
+      "changed_files": 5,
+      "ops_badge": {
+        "text": "副本里改的，不用重启",
+        "tone": "info",
+        "code": "worktree_pending",
+        "detail": "检查 2/3 项通过"
+      },
+      "heartbeat_at": "2026-12-08T06:29:52.000Z",
+      "created_at": "2026-12-08T05:50:00.000Z",
+      "updated_at": "2026-12-08T06:29:52.000Z"
+    },
+    {
+      "id": "task-split-parent-002",
+      "parent_id": null,
+      "title": "编排·Phase 1 底座并行建设父任务",
+      "status": "执行中",
+      "task_type": "general",
+      "task_scope": "mine",
+      "assignee": null,
+      "lead": "whale",
+      "execution_node": "mac",
+      "repository": "/Users/example/projects/agent-console",
+      "worktree_path": null,
+      "run_id": null,
+      "run_state": null,
+      "waiting_on": "跟进子任务",
+      "blocker_detail": null,
+      "paused_at": null,
+      "active_model": null,
+      "status_version": 2,
+      "has_pending_question": false,
+      "artifact_count": 0,
+      "changed_files": 0,
+      "ops_badge": null,
+      "heartbeat_at": null,
+      "created_at": "2026-12-08T05:40:00.000Z",
+      "updated_at": "2026-12-08T06:15:00.000Z"
+    },
+    {
+      "id": "task-img-003",
+      "parent_id": null,
+      "title": "生图·Shero 深石墨灰应用图标候选方案",
+      "status": "待验收",
+      "task_type": "image",
+      "task_scope": "mine",
+      "assignee": "cloudbase-image",
+      "lead": "whale",
+      "execution_node": "mac",
+      "repository": null,
+      "worktree_path": null,
+      "run_id": null,
+      "run_state": "settled",
+      "waiting_on": "待验收",
+      "blocker_detail": null,
+      "paused_at": null,
+      "active_model": "cloudbase/hy-image-v3.5-preview",
+      "status_version": 5,
+      "has_pending_question": false,
+      "artifact_count": 4,
+      "changed_files": 0,
+      "ops_badge": null,
+      "heartbeat_at": null,
+      "created_at": "2026-12-08T04:10:00.000Z",
+      "updated_at": "2026-12-08T06:20:00.000Z"
+    }
+  ],
+  "sessions": [
+    {
+      "id": "pty-sess-001",
+      "task_id": "task-code-001",
+      "title": "shero · Swift 6 契约层联调",
+      "repo_path": "/Users/example/projects/shero",
+      "worktree_path": "/Users/example/agent-console/hub/workspaces/task-code-001/repository",
+      "branch": "agent-task/task-code-001",
+      "cli": "codex",
+      "sandbox_mode": "off",
+      "allow_network": true,
+      "state": "running",
+      "semantic_state": "waiting_input",
+      "pid": 48912,
+      "cols": 120,
+      "rows": 36,
+      "cursor": 81920,
+      "scrollback_bytes": 4194304,
+      "exit_code": null,
+      "landed_commit": null,
+      "pushed_at": null,
+      "created_at": "2026-12-08T06:05:00.000Z",
+      "updated_at": "2026-12-08T06:29:50.000Z"
+    },
+    {
+      "id": "pty-sess-002",
+      "task_id": null,
+      "title": "agent-console · Go pty-daemon 压测",
+      "repo_path": "/Users/example/projects/agent-console",
+      "worktree_path": "/Users/example/agent-console/hub/workspaces/pty-sess-002/repository",
+      "branch": "agent-task/pty-sess-002",
+      "cli": "shell",
+      "sandbox_mode": "seatbelt",
+      "allow_network": false,
+      "state": "running",
+      "semantic_state": "running",
+      "pid": 49104,
+      "cols": 140,
+      "rows": 42,
+      "cursor": 245760,
+      "scrollback_bytes": 4194304,
+      "exit_code": null,
+      "landed_commit": null,
+      "pushed_at": null,
+      "created_at": "2026-12-08T06:12:00.000Z",
+      "updated_at": "2026-12-08T06:29:58.000Z"
+    }
+  ],
+  "quotas": {
+    "collected_at": "2026-12-08T06:29:45.000Z",
+    "tightest_remaining_pct": 72,
+    "tightest_provider": "codex",
+    "tightest_window": "5h",
+    "status_level": "healthy",
+    "windows": [
+      {
+        "provider": "codex",
+        "account_key": "codex-business-primary",
+        "window_kind": "5h",
+        "window_name": "5 hours",
+        "remaining_pct": 72,
+        "resets_at_utc": "2026-12-08T09:00:00.000Z",
+        "availability": "verified",
+        "healthy": true,
+        "pct_per_hour": -6.5,
+        "estimated_hours_to_20pct": 8.0
+      },
+      {
+        "provider": "codex",
+        "account_key": "codex-business-primary",
+        "window_kind": "7d",
+        "window_name": "7 days",
+        "remaining_pct": 84,
+        "resets_at_utc": "2026-12-14T00:00:00.000Z",
+        "availability": "verified",
+        "healthy": true,
+        "pct_per_hour": -0.45,
+        "estimated_hours_to_20pct": 142.2
+      },
+      {
+        "provider": "antigravity",
+        "account_key": "antigravity-ultra-primary",
+        "window_kind": "5h",
+        "window_name": "Gemini · 5 hours",
+        "remaining_pct": 91,
+        "resets_at_utc": "2026-12-08T10:30:00.000Z",
+        "availability": "verified",
+        "healthy": true,
+        "pct_per_hour": -2.1,
+        "estimated_hours_to_20pct": 33.8
+      },
+      {
+        "provider": "antigravity",
+        "account_key": "antigravity-ultra-primary",
+        "window_kind": "7d",
+        "window_name": "Claude & GPT · 7 days",
+        "remaining_pct": 78,
+        "resets_at_utc": "2026-12-13T16:00:00.000Z",
+        "availability": "verified",
+        "healthy": true,
+        "pct_per_hour": -0.8,
+        "estimated_hours_to_20pct": 72.5
+      }
+    ],
+    "expiring_48h": [
+      {
+        "provider": "zhipu-2",
+        "account_key": "zhipu-trial-pack",
+        "batch_name": "体验资源包 · 临期快消",
+        "window_kind": "other",
+        "remaining_pct": 64,
+        "expires_at_utc": "2026-12-09T18:00:00.000Z",
+        "hours_remaining": 35.5,
+        "recommended_action": "优先派发轻量调研或文档任务消耗余量"
+      }
+    ],
+    "quota_samples": {
+      "days": 7,
+      "series": [
+        {
+          "provider": "codex",
+          "account_key": "codex-business-primary",
+          "window_kind": "7d",
+          "points": [
+            {
+              "sampled_at": "2026-12-06T06:00:00.000Z",
+              "sampled_ms": 1796536800000,
+              "remaining_pct": 96
+            },
+            {
+              "sampled_at": "2026-12-07T06:00:00.000Z",
+              "sampled_ms": 1796623200000,
+              "remaining_pct": 90
+            },
+            {
+              "sampled_at": "2026-12-08T06:00:00.000Z",
+              "sampled_ms": 1796709600000,
+              "remaining_pct": 84
+            }
+          ]
+        }
+      ],
+      "slopes": [
+        {
+          "provider": "codex",
+          "account_key": "codex-business-primary",
+          "window_kind": "7d",
+          "current_pct": 84,
+          "pct_per_hour": -0.25,
+          "estimated_hours_to_20pct": 256.0,
+          "sample_count": 3,
+          "reset_detected": false
+        }
+      ]
+    }
+  },
+  "nodes": [
+    {
+      "id": "mac",
+      "name": "mac-hub",
+      "hostname": "mac-studio-local",
+      "platform": "darwin",
+      "is_local": true,
+      "status": "online",
+      "online": true,
+      "tailscale_online": true,
+      "worker_online": true,
+      "magpie_ok": true,
+      "heartbeat_fresh": true,
+      "heartbeat_age_seconds": 0,
+      "last_heartbeat_at": "2026-12-08T06:30:00.000Z",
+      "version": "0.14.1",
+      "active_task_count": 1
+    },
+    {
+      "id": "win",
+      "name": "win-worker",
+      "hostname": "win-worker-01",
+      "platform": "win32",
+      "is_local": false,
+      "status": "online",
+      "online": true,
+      "tailscale_online": true,
+      "worker_online": true,
+      "magpie_ok": true,
+      "heartbeat_fresh": true,
+      "heartbeat_age_seconds": 12.4,
+      "last_heartbeat_at": "2026-12-08T06:29:47.600Z",
+      "version": "0.14.1",
+      "active_task_count": 0
+    }
+  ],
+  "automation": {
+    "dispatch": true,
+    "auto_approve": true,
+    "auto_publish": true
+  }
+}

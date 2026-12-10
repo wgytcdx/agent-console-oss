@@ -1,0 +1,48 @@
+[
+  {
+    "type": "resize",
+    "cols": 132,
+    "rows": 40
+  },
+  {
+    "type": "signal",
+    "signal": "SIGINT"
+  },
+  {
+    "type": "replay_end",
+    "session_id": "pty-sess-001",
+    "cursor": 94500,
+    "valid_start": 0,
+    "cols": 132,
+    "rows": 40,
+    "exited": false,
+    "exit_code": null,
+    "truncated": false
+  },
+  {
+    "type": "exited",
+    "session_id": "pty-sess-001",
+    "exit_code": 0,
+    "signal": null,
+    "cursor": 102400,
+    "exited_at": "2026-12-08T06:40:12.000Z"
+  },
+  {
+    "type": "backpressure",
+    "session_id": "pty-sess-002",
+    "action": "paused",
+    "mode": "interactive",
+    "buffered_bytes": 2162688,
+    "high_water_bytes": 2097152,
+    "dropped_bytes": 0
+  },
+  {
+    "type": "error",
+    "code": "pty_session_not_found",
+    "message": "PTY session pty-sess-999 does not exist on pty-daemon",
+    "recoverable": false,
+    "details": {
+      "session_id": "pty-sess-999"
+    }
+  }
+]

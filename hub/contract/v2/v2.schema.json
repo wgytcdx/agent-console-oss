@@ -1,0 +1,1388 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agent-console.local/contract/v2/v2.schema.json",
+  "title": "Agent Console Hub API v2 Contract",
+  "description": "Single source of truth JSON Schema (Draft 2020-12) for Agent Console Hub v2 HTTP and dual-channel WebSocket contracts shared with Shero macOS native client, Web console, and Android client. Contract version 2.0 (DEC-02 Go arm64 pty-daemon, DEC-07 two-step land/push with skip_tests and push_only/push_and_package, DEC-08 4 MiB default scrollback).",
+  "anyOf": [
+    { "$ref": "#/$defs/V2StateResponse" },
+    { "$ref": "#/$defs/TaskBundleResponse" },
+    { "$ref": "#/$defs/WsV2EventFrame" },
+    { "$ref": "#/$defs/WsV2PtyControlFrame" },
+    { "$ref": "#/$defs/DiffFilesResponse" },
+    { "$ref": "#/$defs/DiffFileResponse" },
+    { "$ref": "#/$defs/QuotaSamplesResponse" },
+    { "$ref": "#/$defs/PtySession" },
+    { "$ref": "#/$defs/SessionLandResponse" },
+    { "$ref": "#/$defs/SessionPushResponse" },
+    { "$ref": "#/$defs/SessionSandboxResponse" },
+    { "$ref": "#/$defs/V2ErrorResponse" }
+  ],
+  "$defs": {
+    "ContractVersion": {
+      "type": "string",
+      "const": "2.0",
+      "description": "Hub v2 API contract version matching X-Hub-Contract-Version header and CONTRACT_VERSION file."
+    },
+    "IsoTimestamp": {
+      "type": "string",
+      "format": "date-time",
+      "minLength": 20,
+      "description": "RFC 3339 / ISO-8601 UTC timestamp string."
+    },
+    "NullableIsoTimestamp": {
+      "type": ["string", "null"],
+      "format": "date-time",
+      "description": "Nullable RFC 3339 / ISO-8601 UTC timestamp string."
+    },
+    "DiffStatus": {
+      "type": "string",
+      "enum": ["M", "A", "D", "R", "C", "T", "U", "?"],
+      "description": "Git file change status code."
+    },
+    "PtyCliKind": {
+      "type": "string",
+      "enum": ["codex", "dot", "claude", "gemini", "agy", "dsh", "shell", "custom"],
+      "description": "Interactive PTY CLI preset identifier."
+    },
+    "SandboxMode": {
+      "type": "string",
+      "enum": ["off", "seatbelt", "codex_native"],
+      "description": "Effective sandbox mode applied to an interactive PTY session."
+    },
+    "PtySessionState": {
+      "type": "string",
+      "enum": ["starting", "running", "exited", "landed_local", "pushed", "closed", "error"],
+      "description": "Lifecycle state of an interactive PTY session."
+    },
+    "PtySemanticState": {
+      "type": "string",
+      "enum": ["running", "waiting_input", "idle", "error", "pending_review", "exited"],
+      "description": "User-facing HUD semantic indicator for an interactive PTY session."
+    },
+    "QuotaWindowKind": {
+      "type": "string",
+      "enum": ["5h", "7d", "24h", "daily", "monthly", "other"],
+      "description": "Normalized quota window duration category."
+    },
+    "QuotaStatusLevel": {
+      "type": "string",
+      "enum": ["healthy", "warn", "critical", "unknown"],
+      "description": "Discrete Pulse status tier for zero-idle-redraw menu bar fingerprinting."
+    },
+    "PushMode": {
+      "type": "string",
+      "enum": ["push_only", "push_and_package"],
+      "description": "Step 2 explicit push mode per Gate 0.5 DEC-07."
+    },
+    "PtyDaemonStatus": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["connected", "arch", "scrollback_bytes", "active_sessions"],
+      "properties": {
+        "connected": { "type": "boolean" },
+        "arch": {
+          "type": "string",
+          "enum": ["arm64", "x86_64", "unknown"],
+          "description": "Native CPU architecture of pty-daemon binary (DEC-02: Go native arm64)."
+        },
+        "scrollback_bytes": {
+          "type": "integer",
+          "minimum": 4096,
+          "description": "Default per-session byte-bounded ring buffer size (DEC-08: 4194304 = 4 MiB)."
+        },
+        "active_sessions": { "type": "integer", "minimum": 0 },
+        "pid": { "type": ["integer", "null"], "minimum": 1 },
+        "socket_path": { "type": ["string", "null"] },
+        "error": { "type": ["string", "null"] }
+      }
+    },
+    "UrgentCounts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "waiting_input",
+        "pending_review",
+        "pending_gate",
+        "failed_or_blocked",
+        "expiring_48h",
+        "total_urgent"
+      ],
+      "properties": {
+        "waiting_input": { "type": "integer", "minimum": 0 },
+        "pending_review": { "type": "integer", "minimum": 0 },
+        "pending_gate": { "type": "integer", "minimum": 0 },
+        "failed_or_blocked": { "type": "integer", "minimum": 0 },
+        "expiring_48h": { "type": "integer", "minimum": 0 },
+        "total_urgent": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "OpsBadge": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["text", "tone", "code", "detail"],
+      "properties": {
+        "text": { "type": "string", "minLength": 1 },
+        "tone": { "type": "string", "enum": ["ok", "info", "warn", "err"] },
+        "code": { "type": "string", "minLength": 1 },
+        "detail": { "type": "string" }
+      }
+    },
+    "TaskSummary": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Lightweight active task summary returned in GET /v2/state without large description or artifacts arrays.",
+      "required": [
+        "id",
+        "parent_id",
+        "title",
+        "status",
+        "task_type",
+        "task_scope",
+        "assignee",
+        "execution_node",
+        "repository",
+        "run_id",
+        "status_version",
+        "has_pending_question",
+        "artifact_count",
+        "changed_files",
+        "created_at",
+        "updated_at"
+      ],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "parent_id": { "type": ["string", "null"] },
+        "title": { "type": "string", "minLength": 1 },
+        "status": {
+          "type": "string",
+          "enum": ["待拆解", "已分派", "执行中", "待验收", "已通过", "已打回"]
+        },
+        "task_type": { "type": "string", "enum": ["general", "image", "video"] },
+        "task_scope": { "type": "string", "enum": ["mine", "system"] },
+        "assignee": { "type": ["string", "null"] },
+        "lead": { "type": ["string", "null"] },
+        "execution_node": { "type": "string", "enum": ["mac", "win"] },
+        "repository": { "type": ["string", "null"] },
+        "worktree_path": { "type": ["string", "null"] },
+        "run_id": { "type": ["string", "null"] },
+        "run_state": { "type": ["string", "null"] },
+        "waiting_on": { "type": ["string", "null"] },
+        "blocker_detail": { "type": ["string", "null"] },
+        "paused_at": { "$ref": "#/$defs/NullableIsoTimestamp" },
+        "active_model": { "type": ["string", "null"] },
+        "status_version": { "type": "integer", "minimum": 0 },
+        "has_pending_question": { "type": "boolean" },
+        "artifact_count": { "type": "integer", "minimum": 0 },
+        "changed_files": { "type": "integer", "minimum": 0 },
+        "ops_badge": {
+          "oneOf": [
+            { "$ref": "#/$defs/OpsBadge" },
+            { "type": "null" }
+          ]
+        },
+        "heartbeat_at": { "$ref": "#/$defs/NullableIsoTimestamp" },
+        "created_at": { "$ref": "#/$defs/IsoTimestamp" },
+        "updated_at": { "$ref": "#/$defs/IsoTimestamp" }
+      }
+    },
+    "GateQuestion": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "kind", "question", "reason", "requested_repository", "created_at"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "kind": { "type": "string", "enum": ["network_access", "repository_access", "custom"] },
+        "question": { "type": "string", "minLength": 1 },
+        "reason": { "type": ["string", "null"] },
+        "requested_repository": { "type": ["string", "null"] },
+        "created_at": { "$ref": "#/$defs/IsoTimestamp" }
+      }
+    },
+    "MediaPreviewItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "kind", "mime_type", "size_bytes", "score", "thumb_url", "raw_url"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "kind": { "type": "string", "enum": ["image", "svg", "video"] },
+        "mime_type": { "type": "string", "minLength": 1 },
+        "size_bytes": { "type": "integer", "minimum": 0 },
+        "score": { "type": ["number", "null"], "minimum": 0, "maximum": 100 },
+        "thumb_url": { "type": ["string", "null"] },
+        "raw_url": { "type": "string", "minLength": 1 }
+      }
+    },
+    "TaskDetail": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Full task record returned inside GET /tasks/:id/bundle.",
+      "required": [
+        "id",
+        "parent_id",
+        "title",
+        "description",
+        "status",
+        "task_type",
+        "task_scope",
+        "assignee",
+        "lead",
+        "execution_node",
+        "repository",
+        "worktree_path",
+        "run_id",
+        "status_version",
+        "artifacts",
+        "created_at",
+        "updated_at"
+      ],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "parent_id": { "type": ["string", "null"] },
+        "title": { "type": "string", "minLength": 1 },
+        "description": { "type": "string" },
+        "acceptance_criteria": { "type": ["string", "null"] },
+        "status": {
+          "type": "string",
+          "enum": ["待拆解", "已分派", "执行中", "待验收", "已通过", "已打回"]
+        },
+        "task_type": { "type": "string", "enum": ["general", "image", "video"] },
+        "task_scope": { "type": "string", "enum": ["mine", "system"] },
+        "assignee": { "type": ["string", "null"] },
+        "lead": { "type": ["string", "null"] },
+        "execution_node": { "type": "string", "enum": ["mac", "win"] },
+        "repository": { "type": ["string", "null"] },
+        "worktree_path": { "type": ["string", "null"] },
+        "branch": { "type": ["string", "null"] },
+        "base_head": { "type": ["string", "null"] },
+        "run_id": { "type": ["string", "null"] },
+        "run_state": { "type": ["string", "null"] },
+        "waiting_on": { "type": ["string", "null"] },
+        "blocker_detail": { "type": ["string", "null"] },
+        "paused_at": { "$ref": "#/$defs/NullableIsoTimestamp" },
+        "active_provider": { "type": ["string", "null"] },
+        "active_model": { "type": ["string", "null"] },
+        "execution_model": { "type": ["string", "null"] },
+        "manual_model": { "type": ["string", "null"] },
+        "model_source": { "type": ["string", "null"] },
+        "status_version": { "type": "integer", "minimum": 0 },
+        "reject_count": { "type": "integer", "minimum": 0 },
+        "auto_approve": { "type": "boolean" },
+        "auto_release": { "type": "boolean" },
+        "duration_seconds": { "type": ["number", "null"], "minimum": 0 },
+        "tokens_known": { "type": ["integer", "null"], "minimum": 0 },
+        "actual_cost_usd": { "type": ["number", "null"], "minimum": 0 },
+        "artifacts": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "alice_note": { "type": ["string", "null"] },
+        "pending_question": {
+          "oneOf": [
+            { "$ref": "#/$defs/GateQuestion" },
+            { "type": "null" }
+          ]
+        },
+        "media_previews": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/MediaPreviewItem" }
+        },
+        "ops_badge": {
+          "oneOf": [
+            { "$ref": "#/$defs/OpsBadge" },
+            { "type": "null" }
+          ]
+        },
+        "heartbeat_at": { "$ref": "#/$defs/NullableIsoTimestamp" },
+        "created_at": { "$ref": "#/$defs/IsoTimestamp" },
+        "updated_at": { "$ref": "#/$defs/IsoTimestamp" }
+      }
+    },
+    "TaskCheck": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "status", "detail"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "status": { "type": "string", "enum": ["pass", "fail", "pending"] },
+        "detail": { "type": "string" }
+      }
+    },
+    "ReviewVerdict": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["blockers", "suggestions"],
+      "properties": {
+        "blockers": { "type": "array", "items": { "type": "string" } },
+        "suggestions": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "CollaborationJob": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "kind", "label", "assignee", "round", "status", "updated_at"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "kind": { "type": "string", "minLength": 1 },
+        "label": { "type": "string", "minLength": 1 },
+        "assignee": { "type": ["string", "null"] },
+        "round": { "type": "integer", "minimum": 1 },
+        "status": { "type": "string", "minLength": 1 },
+        "updated_at": { "$ref": "#/$defs/IsoTimestamp" },
+        "duration_seconds": { "type": ["number", "null"], "minimum": 0 },
+        "tokens_known": { "type": ["integer", "null"], "minimum": 0 },
+        "verdict": {
+          "oneOf": [
+            { "$ref": "#/$defs/ReviewVerdict" },
+            { "type": "null" }
+          ]
+        }
+      }
+    },
+    "CollaborationView": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["blind", "review", "sides", "managed_job", "state", "resolution", "jobs"],
+      "properties": {
+        "blind": { "type": "boolean" },
+        "review": { "type": "boolean" },
+        "sides": { "type": "array", "items": { "type": "string" } },
+        "managed_job": { "type": "boolean" },
+        "state": { "type": ["string", "null"] },
+        "resolution": { "type": ["string", "null"] },
+        "next_guide": { "type": ["string", "null"] },
+        "jobs": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/CollaborationJob" }
+        }
+      }
+    },
+    "ManifestPackage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "kind", "badge", "platform", "size_bytes", "download_url"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "kind": { "type": "string", "minLength": 1 },
+        "badge": { "type": "string", "minLength": 1 },
+        "platform": { "type": "string", "minLength": 1 },
+        "size_bytes": { "type": ["integer", "null"], "minimum": 0 },
+        "download_url": { "type": "string", "minLength": 1 }
+      }
+    },
+    "ManifestEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "kind", "size_bytes", "mime_type", "modified_at"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "kind": { "type": "string", "minLength": 1 },
+        "size_bytes": { "type": ["integer", "null"], "minimum": 0 },
+        "mime_type": { "type": ["string", "null"] },
+        "modified_at": { "$ref": "#/$defs/NullableIsoTimestamp" }
+      }
+    },
+    "TaskManifest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["summary", "packages", "entries"],
+      "properties": {
+        "summary": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["total_entries", "package_count", "default_expanded"],
+          "properties": {
+            "total_entries": { "type": "integer", "minimum": 0 },
+            "package_count": { "type": "integer", "minimum": 0 },
+            "default_expanded": { "type": "boolean" }
+          }
+        },
+        "packages": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/ManifestPackage" }
+        },
+        "entries": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/ManifestEntry" }
+        }
+      }
+    },
+    "DiffSummary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["base_head", "changed_files", "additions", "deletions", "total_bytes", "truncated"],
+      "properties": {
+        "base_head": { "type": ["string", "null"] },
+        "changed_files": { "type": "integer", "minimum": 0 },
+        "additions": { "type": "integer", "minimum": 0 },
+        "deletions": { "type": "integer", "minimum": 0 },
+        "total_bytes": { "type": "integer", "minimum": 0 },
+        "truncated": { "type": "boolean" }
+      }
+    },
+    "TaskEvent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "task_id", "actor", "event", "detail", "ts"],
+      "properties": {
+        "id": { "type": "integer", "minimum": 1 },
+        "task_id": { "type": "string", "minLength": 1 },
+        "actor": { "type": "string", "minLength": 1 },
+        "event": { "type": "string", "minLength": 1 },
+        "detail": { "type": ["string", "null"] },
+        "ts": { "$ref": "#/$defs/IsoTimestamp" }
+      }
+    },
+    "TaskOutputs": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["progress", "log"],
+      "properties": {
+        "progress": { "type": "string" },
+        "log": { "type": "string" },
+        "reply": { "type": ["string", "null"] }
+      }
+    },
+    "QuotaWindow": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "provider",
+        "account_key",
+        "window_kind",
+        "window_name",
+        "remaining_pct",
+        "resets_at_utc",
+        "availability",
+        "healthy"
+      ],
+      "properties": {
+        "provider": { "type": "string", "minLength": 1 },
+        "account_key": { "type": "string", "minLength": 1 },
+        "window_kind": { "$ref": "#/$defs/QuotaWindowKind" },
+        "window_name": { "type": "string", "minLength": 1 },
+        "remaining_pct": { "type": ["number", "null"], "minimum": 0, "maximum": 100 },
+        "resets_at_utc": { "$ref": "#/$defs/NullableIsoTimestamp" },
+        "availability": {
+          "type": "string",
+          "enum": ["verified", "stale", "unknown", "exhausted"]
+        },
+        "healthy": { "type": "boolean" },
+        "pct_per_hour": { "type": ["number", "null"] },
+        "estimated_hours_to_20pct": { "type": ["number", "null"], "minimum": 0 }
+      }
+    },
+    "ExpiringBatch": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "provider",
+        "account_key",
+        "remaining_pct",
+        "expires_at_utc",
+        "hours_remaining"
+      ],
+      "properties": {
+        "provider": { "type": "string", "minLength": 1 },
+        "account_key": { "type": "string", "minLength": 1 },
+        "batch_name": { "type": ["string", "null"] },
+        "window_kind": { "type": ["string", "null"] },
+        "remaining_pct": { "type": ["number", "null"], "minimum": 0, "maximum": 100 },
+        "expires_at_utc": { "$ref": "#/$defs/IsoTimestamp" },
+        "hours_remaining": { "type": "number", "minimum": 0 },
+        "recommended_action": { "type": ["string", "null"] }
+      }
+    },
+    "QuotaSamplePoint": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sampled_at",
+        "sampled_ms",
+        "provider",
+        "account_key",
+        "window_kind",
+        "remaining_pct",
+        "resets_at_utc",
+        "expiring_48h"
+      ],
+      "properties": {
+        "id": { "type": "integer", "minimum": 1 },
+        "sampled_at": { "$ref": "#/$defs/IsoTimestamp" },
+        "sampled_ms": { "type": "integer", "minimum": 0 },
+        "provider": { "type": "string", "minLength": 1 },
+        "account_key": { "type": "string", "minLength": 1 },
+        "window_kind": { "$ref": "#/$defs/QuotaWindowKind" },
+        "remaining_pct": { "type": ["number", "null"], "minimum": 0, "maximum": 100 },
+        "resets_at_utc": { "$ref": "#/$defs/NullableIsoTimestamp" },
+        "expiring_48h": { "type": "boolean" }
+      }
+    },
+    "QuotaSeriesPoint": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sampled_at", "sampled_ms", "remaining_pct"],
+      "properties": {
+        "sampled_at": { "$ref": "#/$defs/IsoTimestamp" },
+        "sampled_ms": { "type": "integer", "minimum": 0 },
+        "remaining_pct": { "type": ["number", "null"], "minimum": 0, "maximum": 100 },
+        "resets_at_utc": { "$ref": "#/$defs/NullableIsoTimestamp" },
+        "expiring_48h": { "type": "boolean" }
+      }
+    },
+    "QuotaSeries": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["provider", "account_key", "window_kind", "points"],
+      "properties": {
+        "provider": { "type": "string", "minLength": 1 },
+        "account_key": { "type": "string", "minLength": 1 },
+        "window_kind": { "$ref": "#/$defs/QuotaWindowKind" },
+        "points": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/QuotaSeriesPoint" }
+        }
+      }
+    },
+    "QuotaSlope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "provider",
+        "account_key",
+        "window_kind",
+        "current_pct",
+        "pct_per_hour",
+        "estimated_hours_to_20pct",
+        "sample_count"
+      ],
+      "properties": {
+        "provider": { "type": "string", "minLength": 1 },
+        "account_key": { "type": "string", "minLength": 1 },
+        "window_kind": { "$ref": "#/$defs/QuotaWindowKind" },
+        "current_pct": { "type": ["number", "null"], "minimum": 0, "maximum": 100 },
+        "pct_per_hour": { "type": ["number", "null"] },
+        "estimated_hours_to_20pct": { "type": ["number", "null"], "minimum": 0 },
+        "sample_count": { "type": "integer", "minimum": 0 },
+        "reset_detected": { "type": "boolean" }
+      }
+    },
+    "QuotaSamplesPreview": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["days", "series", "slopes"],
+      "properties": {
+        "days": { "type": "integer", "minimum": 1, "maximum": 90 },
+        "series": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/QuotaSeries" }
+        },
+        "slopes": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/QuotaSlope" }
+        }
+      }
+    },
+    "QuotaSummary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "collected_at",
+        "tightest_remaining_pct",
+        "status_level",
+        "windows",
+        "expiring_48h",
+        "quota_samples"
+      ],
+      "properties": {
+        "collected_at": { "$ref": "#/$defs/NullableIsoTimestamp" },
+        "tightest_remaining_pct": { "type": ["number", "null"], "minimum": 0, "maximum": 100 },
+        "tightest_provider": { "type": ["string", "null"] },
+        "tightest_window": { "type": ["string", "null"] },
+        "status_level": { "$ref": "#/$defs/QuotaStatusLevel" },
+        "windows": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/QuotaWindow" }
+        },
+        "expiring_48h": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/ExpiringBatch" }
+        },
+        "quota_samples": { "$ref": "#/$defs/QuotaSamplesPreview" }
+      }
+    },
+    "NodeStatus": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "name",
+        "platform",
+        "is_local",
+        "status",
+        "online",
+        "magpie_ok",
+        "heartbeat_fresh",
+        "version"
+      ],
+      "properties": {
+        "id": { "type": "string", "enum": ["mac", "win"] },
+        "name": { "type": "string", "minLength": 1 },
+        "hostname": { "type": ["string", "null"] },
+        "platform": { "type": "string", "minLength": 1 },
+        "is_local": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["online", "degraded", "offline"] },
+        "online": { "type": "boolean" },
+        "tailscale_online": { "type": "boolean" },
+        "worker_online": { "type": "boolean" },
+        "magpie_ok": { "type": "boolean" },
+        "heartbeat_fresh": { "type": "boolean" },
+        "heartbeat_age_seconds": { "type": ["number", "null"], "minimum": 0 },
+        "last_heartbeat_at": { "$ref": "#/$defs/NullableIsoTimestamp" },
+        "version": { "type": "string" },
+        "active_task_count": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "AutomationSwitches": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["dispatch", "auto_approve", "auto_publish"],
+      "properties": {
+        "dispatch": { "type": "boolean" },
+        "auto_approve": { "type": "boolean" },
+        "auto_publish": { "type": "boolean" }
+      }
+    },
+    "DiffFileItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "old_path",
+        "status",
+        "additions",
+        "deletions",
+        "bytes",
+        "binary",
+        "untracked"
+      ],
+      "properties": {
+        "path": { "type": "string", "minLength": 1 },
+        "old_path": { "type": ["string", "null"] },
+        "status": { "$ref": "#/$defs/DiffStatus" },
+        "additions": { "type": "integer", "minimum": 0 },
+        "deletions": { "type": "integer", "minimum": 0 },
+        "bytes": { "type": "integer", "minimum": 0 },
+        "binary": { "type": "boolean" },
+        "untracked": { "type": "boolean" }
+      }
+    },
+    "PackageResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "ok", "installed_app", "artifacts", "summary"],
+      "properties": {
+        "kind": { "type": "string", "minLength": 1 },
+        "ok": { "type": "boolean" },
+        "installed_app": { "type": ["string", "null"] },
+        "binary_sha256": { "type": ["string", "null"] },
+        "artifacts": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "summary": { "type": "string" }
+      }
+    },
+    "EffectiveSandbox": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mode", "allow_network", "cli", "wrapper", "nested_sandbox_disabled"],
+      "properties": {
+        "mode": { "$ref": "#/$defs/SandboxMode" },
+        "allow_network": { "type": "boolean" },
+        "cli": { "$ref": "#/$defs/PtyCliKind" },
+        "wrapper": { "type": ["string", "null"] },
+        "nested_sandbox_disabled": { "type": "boolean" }
+      }
+    },
+    "ErrorObject": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "message", "details"],
+      "properties": {
+        "code": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^[A-Za-z][A-Za-z0-9_.-]*$"
+        },
+        "message": { "type": "string", "minLength": 1 },
+        "details": {
+          "type": ["object", "null"],
+          "additionalProperties": true
+        }
+      }
+    },
+    "V2StateResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "GET /v2/state initial snapshot payload.",
+      "required": [
+        "contract_version",
+        "boot_epoch",
+        "seq",
+        "generated_at",
+        "hub_version",
+        "pty_daemon",
+        "urgent_counts",
+        "tasks",
+        "sessions",
+        "quotas",
+        "nodes",
+        "automation"
+      ],
+      "properties": {
+        "contract_version": { "$ref": "#/$defs/ContractVersion" },
+        "boot_epoch": { "type": "string", "minLength": 1 },
+        "seq": { "type": "integer", "minimum": 0 },
+        "generated_at": { "$ref": "#/$defs/IsoTimestamp" },
+        "hub_version": { "type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+$" },
+        "pty_daemon": { "$ref": "#/$defs/PtyDaemonStatus" },
+        "urgent_counts": { "$ref": "#/$defs/UrgentCounts" },
+        "tasks": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/TaskSummary" }
+        },
+        "sessions": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/PtySession" }
+        },
+        "quotas": { "$ref": "#/$defs/QuotaSummary" },
+        "nodes": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/NodeStatus" }
+        },
+        "automation": { "$ref": "#/$defs/AutomationSwitches" }
+      }
+    },
+    "TaskBundleResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "GET /tasks/:id/bundle single-task inspection aggregate payload.",
+      "required": [
+        "contract_version",
+        "task",
+        "checks",
+        "collaboration",
+        "manifest",
+        "diff_summary",
+        "events",
+        "outputs"
+      ],
+      "properties": {
+        "contract_version": { "$ref": "#/$defs/ContractVersion" },
+        "task": { "$ref": "#/$defs/TaskDetail" },
+        "checks": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/TaskCheck" }
+        },
+        "collaboration": {
+          "oneOf": [
+            { "$ref": "#/$defs/CollaborationView" },
+            { "type": "null" }
+          ]
+        },
+        "manifest": {
+          "oneOf": [
+            { "$ref": "#/$defs/TaskManifest" },
+            { "type": "null" }
+          ]
+        },
+        "diff_summary": {
+          "oneOf": [
+            { "$ref": "#/$defs/DiffSummary" },
+            { "type": "null" }
+          ]
+        },
+        "events": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/TaskEvent" }
+        },
+        "outputs": { "$ref": "#/$defs/TaskOutputs" }
+      }
+    },
+    "WsV2EventFrame": {
+      "description": "Polymorphic control-plane JSON frame pushed on WS /v2/events.",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["contract_version", "epoch", "seq", "event", "ts", "payload"],
+          "properties": {
+            "contract_version": { "$ref": "#/$defs/ContractVersion" },
+            "epoch": { "type": "string", "minLength": 1 },
+            "seq": { "type": "integer", "minimum": 0 },
+            "event": { "type": "string", "const": "hello" },
+            "ts": { "$ref": "#/$defs/IsoTimestamp" },
+            "payload": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["hub_version", "boot_epoch", "latest_seq", "replayed_count", "ring_capacity"],
+              "properties": {
+                "hub_version": { "type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+$" },
+                "boot_epoch": { "type": "string", "minLength": 1 },
+                "latest_seq": { "type": "integer", "minimum": 0 },
+                "replayed_count": { "type": "integer", "minimum": 0 },
+                "ring_capacity": { "type": "integer", "minimum": 1 }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["contract_version", "epoch", "seq", "event", "ts", "payload"],
+          "properties": {
+            "contract_version": { "$ref": "#/$defs/ContractVersion" },
+            "epoch": { "type": "string", "minLength": 1 },
+            "seq": { "type": "integer", "minimum": 0 },
+            "event": { "type": "string", "const": "task.updated" },
+            "ts": { "$ref": "#/$defs/IsoTimestamp" },
+            "payload": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["task_id", "status", "status_version", "task"],
+              "properties": {
+                "task_id": { "type": "string", "minLength": 1 },
+                "status": {
+                  "type": "string",
+                  "enum": ["待拆解", "已分派", "执行中", "待验收", "已通过", "已打回"]
+                },
+                "status_version": { "type": "integer", "minimum": 0 },
+                "reason": { "type": ["string", "null"] },
+                "task": {
+                  "oneOf": [
+                    { "$ref": "#/$defs/TaskSummary" },
+                    { "type": "null" }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["contract_version", "epoch", "seq", "event", "ts", "payload"],
+          "properties": {
+            "contract_version": { "$ref": "#/$defs/ContractVersion" },
+            "epoch": { "type": "string", "minLength": 1 },
+            "seq": { "type": "integer", "minimum": 0 },
+            "event": { "type": "string", "const": "quota.updated" },
+            "ts": { "$ref": "#/$defs/IsoTimestamp" },
+            "payload": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "collected_at",
+                "tightest_remaining_pct",
+                "status_level",
+                "expiring_48h_count",
+                "windows"
+              ],
+              "properties": {
+                "collected_at": { "$ref": "#/$defs/NullableIsoTimestamp" },
+                "tightest_remaining_pct": { "type": ["number", "null"], "minimum": 0, "maximum": 100 },
+                "tightest_provider": { "type": ["string", "null"] },
+                "tightest_window": { "type": ["string", "null"] },
+                "status_level": { "$ref": "#/$defs/QuotaStatusLevel" },
+                "expiring_48h_count": { "type": "integer", "minimum": 0 },
+                "windows": {
+                  "type": "array",
+                  "items": { "$ref": "#/$defs/QuotaWindow" }
+                }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["contract_version", "epoch", "seq", "event", "ts", "payload"],
+          "properties": {
+            "contract_version": { "$ref": "#/$defs/ContractVersion" },
+            "epoch": { "type": "string", "minLength": 1 },
+            "seq": { "type": "integer", "minimum": 0 },
+            "event": { "type": "string", "const": "session.updated" },
+            "ts": { "$ref": "#/$defs/IsoTimestamp" },
+            "payload": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["session_id", "session"],
+              "properties": {
+                "session_id": { "type": "string", "minLength": 1 },
+                "reason": { "type": ["string", "null"] },
+                "session": { "$ref": "#/$defs/PtySession" }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["contract_version", "epoch", "seq", "event", "ts", "payload"],
+          "properties": {
+            "contract_version": { "$ref": "#/$defs/ContractVersion" },
+            "epoch": { "type": "string", "minLength": 1 },
+            "seq": { "type": "integer", "minimum": 0 },
+            "event": { "type": "string", "const": "session.landed_local" },
+            "ts": { "$ref": "#/$defs/IsoTimestamp" },
+            "payload": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "session_id",
+                "task_id",
+                "landed_commit",
+                "branch",
+                "tests_ran",
+                "tests_skipped",
+                "summary"
+              ],
+              "properties": {
+                "session_id": { "type": "string", "minLength": 1 },
+                "task_id": { "type": ["string", "null"] },
+                "landed_commit": { "type": "string", "minLength": 7 },
+                "branch": { "type": "string", "minLength": 1 },
+                "tests_ran": { "type": "boolean" },
+                "tests_skipped": { "type": "boolean" },
+                "summary": { "type": "string" }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["contract_version", "epoch", "seq", "event", "ts", "payload"],
+          "properties": {
+            "contract_version": { "$ref": "#/$defs/ContractVersion" },
+            "epoch": { "type": "string", "minLength": 1 },
+            "seq": { "type": "integer", "minimum": 0 },
+            "event": { "type": "string", "const": "session.pushed" },
+            "ts": { "$ref": "#/$defs/IsoTimestamp" },
+            "payload": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["session_id", "task_id", "commit", "mode", "pushed_at", "packaged"],
+              "properties": {
+                "session_id": { "type": "string", "minLength": 1 },
+                "task_id": { "type": ["string", "null"] },
+                "commit": { "type": "string", "minLength": 7 },
+                "mode": { "$ref": "#/$defs/PushMode" },
+                "pushed_at": { "$ref": "#/$defs/IsoTimestamp" },
+                "packaged": { "type": "boolean" }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["contract_version", "epoch", "seq", "event", "ts", "payload"],
+          "properties": {
+            "contract_version": { "$ref": "#/$defs/ContractVersion" },
+            "epoch": { "type": "string", "minLength": 1 },
+            "seq": { "type": "integer", "minimum": 0 },
+            "event": { "type": "string", "const": "hub.draining" },
+            "ts": { "$ref": "#/$defs/IsoTimestamp" },
+            "payload": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["reason", "grace_ms", "active_sessions_preserved"],
+              "properties": {
+                "reason": { "type": "string", "minLength": 1 },
+                "grace_ms": { "type": "integer", "minimum": 0 },
+                "active_sessions_preserved": { "type": "boolean" },
+                "restarting_at": { "$ref": "#/$defs/NullableIsoTimestamp" }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["contract_version", "epoch", "seq", "event", "ts", "payload"],
+          "properties": {
+            "contract_version": { "$ref": "#/$defs/ContractVersion" },
+            "epoch": { "type": "string", "minLength": 1 },
+            "seq": { "type": "integer", "minimum": 0 },
+            "event": { "type": "string", "const": "resync_required" },
+            "ts": { "$ref": "#/$defs/IsoTimestamp" },
+            "payload": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "reason",
+                "requested_since",
+                "requested_epoch",
+                "current_epoch",
+                "oldest_available_seq",
+                "latest_seq"
+              ],
+              "properties": {
+                "reason": {
+                  "type": "string",
+                  "enum": ["epoch_mismatch", "seq_out_of_window", "ring_evicted", "manual_resync"]
+                },
+                "requested_since": { "type": ["integer", "null"], "minimum": 0 },
+                "requested_epoch": { "type": ["string", "null"] },
+                "current_epoch": { "type": "string", "minLength": 1 },
+                "oldest_available_seq": { "type": "integer", "minimum": 0 },
+                "latest_seq": { "type": "integer", "minimum": 0 }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "WsV2PtyControlFrame": {
+      "description": "Polymorphic JSON Text control frame exchanged on WS /v2/pty/:sessionId.",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "cols", "rows"],
+          "properties": {
+            "type": { "type": "string", "const": "resize" },
+            "cols": { "type": "integer", "minimum": 1, "maximum": 1000 },
+            "rows": { "type": "integer", "minimum": 1, "maximum": 500 }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "signal"],
+          "properties": {
+            "type": { "type": "string", "const": "signal" },
+            "signal": {
+              "type": "string",
+              "enum": ["SIGINT", "SIGTERM", "SIGKILL", "SIGHUP", "SIGWINCH", "SIGTSTP", "SIGCONT"]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "cursor", "cols", "rows", "exited", "exit_code"],
+          "properties": {
+            "type": { "type": "string", "const": "replay_end" },
+            "session_id": { "type": "string", "minLength": 1 },
+            "cursor": { "type": "integer", "minimum": 0 },
+            "valid_start": { "type": "integer", "minimum": 0 },
+            "cols": { "type": "integer", "minimum": 1, "maximum": 1000 },
+            "rows": { "type": "integer", "minimum": 1, "maximum": 500 },
+            "exited": { "type": "boolean" },
+            "exit_code": { "type": ["integer", "null"] },
+            "truncated": { "type": "boolean" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "session_id", "exit_code", "signal", "cursor", "exited_at"],
+          "properties": {
+            "type": { "type": "string", "const": "exited" },
+            "session_id": { "type": "string", "minLength": 1 },
+            "exit_code": { "type": ["integer", "null"] },
+            "signal": { "type": ["string", "null"] },
+            "cursor": { "type": "integer", "minimum": 0 },
+            "exited_at": { "$ref": "#/$defs/IsoTimestamp" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "session_id",
+            "action",
+            "mode",
+            "buffered_bytes",
+            "high_water_bytes",
+            "dropped_bytes"
+          ],
+          "properties": {
+            "type": { "type": "string", "const": "backpressure" },
+            "session_id": { "type": "string", "minLength": 1 },
+            "action": {
+              "type": "string",
+              "enum": ["paused", "resumed", "degraded_summary"]
+            },
+            "mode": {
+              "type": "string",
+              "enum": ["interactive", "observer"]
+            },
+            "buffered_bytes": { "type": "integer", "minimum": 0 },
+            "high_water_bytes": { "type": "integer", "minimum": 1 },
+            "dropped_bytes": { "type": "integer", "minimum": 0 }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "code", "message", "recoverable"],
+          "properties": {
+            "type": { "type": "string", "const": "error" },
+            "code": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "^[A-Za-z][A-Za-z0-9_.-]*$"
+            },
+            "message": { "type": "string", "minLength": 1 },
+            "recoverable": { "type": "boolean" },
+            "details": {
+              "type": ["object", "null"],
+              "additionalProperties": true
+            }
+          }
+        }
+      ]
+    },
+    "DiffFilesResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "GET /v2/sessions/:id/diff/files and GET /v2/tasks/:id/diff/files response.",
+      "required": [
+        "contract_version",
+        "base_head",
+        "total_files",
+        "total_additions",
+        "total_deletions",
+        "total_bytes",
+        "files"
+      ],
+      "properties": {
+        "contract_version": { "$ref": "#/$defs/ContractVersion" },
+        "base_head": { "type": ["string", "null"] },
+        "total_files": { "type": "integer", "minimum": 0 },
+        "total_additions": { "type": "integer", "minimum": 0 },
+        "total_deletions": { "type": "integer", "minimum": 0 },
+        "total_bytes": { "type": "integer", "minimum": 0 },
+        "files": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/DiffFileItem" }
+        }
+      }
+    },
+    "DiffFileResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "GET /v2/sessions/:id/diff/file single-file unified diff response.",
+      "required": [
+        "contract_version",
+        "path",
+        "status",
+        "binary",
+        "truncated",
+        "bytes",
+        "diff"
+      ],
+      "properties": {
+        "contract_version": { "$ref": "#/$defs/ContractVersion" },
+        "path": { "type": "string", "minLength": 1 },
+        "old_path": { "type": ["string", "null"] },
+        "base_head": { "type": ["string", "null"] },
+        "status": { "$ref": "#/$defs/DiffStatus" },
+        "additions": { "type": "integer", "minimum": 0 },
+        "deletions": { "type": "integer", "minimum": 0 },
+        "untracked": { "type": "boolean" },
+        "binary": { "type": "boolean" },
+        "truncated": { "type": "boolean" },
+        "bytes": { "type": "integer", "minimum": 0 },
+        "diff": { "type": "string" }
+      }
+    },
+    "QuotaSamplesResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "GET /v2/quotas/samples 7-day trend series and consumption slope response.",
+      "required": [
+        "contract_version",
+        "days",
+        "samples",
+        "series",
+        "slopes",
+        "expiring_48h"
+      ],
+      "properties": {
+        "contract_version": { "$ref": "#/$defs/ContractVersion" },
+        "days": { "type": "integer", "minimum": 1, "maximum": 90 },
+        "samples": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/QuotaSamplePoint" }
+        },
+        "series": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/QuotaSeries" }
+        },
+        "slopes": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/QuotaSlope" }
+        },
+        "expiring_48h": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/ExpiringBatch" }
+        }
+      }
+    },
+    "PtySession": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Single interactive PTY session state object.",
+      "required": [
+        "id",
+        "task_id",
+        "title",
+        "repo_path",
+        "worktree_path",
+        "branch",
+        "cli",
+        "sandbox_mode",
+        "allow_network",
+        "state",
+        "semantic_state",
+        "pid",
+        "cols",
+        "rows",
+        "cursor",
+        "scrollback_bytes",
+        "exit_code",
+        "landed_commit",
+        "pushed_at",
+        "created_at",
+        "updated_at"
+      ],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "task_id": { "type": ["string", "null"] },
+        "title": { "type": "string", "minLength": 1 },
+        "repo_path": { "type": ["string", "null"] },
+        "worktree_path": { "type": ["string", "null"] },
+        "branch": { "type": ["string", "null"] },
+        "cli": { "$ref": "#/$defs/PtyCliKind" },
+        "sandbox_mode": { "$ref": "#/$defs/SandboxMode" },
+        "allow_network": { "type": "boolean" },
+        "state": { "$ref": "#/$defs/PtySessionState" },
+        "semantic_state": { "$ref": "#/$defs/PtySemanticState" },
+        "pid": { "type": ["integer", "null"], "minimum": 1 },
+        "cols": { "type": "integer", "minimum": 1, "maximum": 1000 },
+        "rows": { "type": "integer", "minimum": 1, "maximum": 500 },
+        "cursor": { "type": "integer", "minimum": 0 },
+        "scrollback_bytes": {
+          "type": "integer",
+          "minimum": 4096,
+          "description": "Per-session scrollback buffer capacity in bytes (DEC-08 default: 4194304)."
+        },
+        "exit_code": { "type": ["integer", "null"] },
+        "landed_commit": { "type": ["string", "null"] },
+        "pushed_at": { "$ref": "#/$defs/NullableIsoTimestamp" },
+        "created_at": { "$ref": "#/$defs/IsoTimestamp" },
+        "updated_at": { "$ref": "#/$defs/IsoTimestamp" }
+      }
+    },
+    "SessionLandResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "POST /v2/sessions/:id/land Step 1 local merge response (DEC-07: never pushes).",
+      "required": [
+        "contract_version",
+        "ok",
+        "session_id",
+        "state",
+        "landed_commit",
+        "branch",
+        "tests_ran",
+        "tests_skipped",
+        "already_landed",
+        "summary"
+      ],
+      "properties": {
+        "contract_version": { "$ref": "#/$defs/ContractVersion" },
+        "ok": { "type": "boolean", "const": true },
+        "session_id": { "type": "string", "minLength": 1 },
+        "state": { "type": "string", "const": "landed_local" },
+        "landed_commit": { "type": "string", "minLength": 7 },
+        "branch": { "type": "string", "minLength": 1 },
+        "tests_ran": { "type": "boolean" },
+        "tests_skipped": { "type": "boolean" },
+        "already_landed": { "type": "boolean" },
+        "summary": { "type": "string" }
+      }
+    },
+    "SessionPushResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "POST /v2/sessions/:id/push Step 2 explicit push / package response (DEC-07).",
+      "required": [
+        "contract_version",
+        "ok",
+        "session_id",
+        "state",
+        "commit",
+        "mode",
+        "pushed_at",
+        "packaged",
+        "package_result",
+        "already_pushed"
+      ],
+      "properties": {
+        "contract_version": { "$ref": "#/$defs/ContractVersion" },
+        "ok": { "type": "boolean", "const": true },
+        "session_id": { "type": "string", "minLength": 1 },
+        "state": { "type": "string", "const": "pushed" },
+        "commit": { "type": "string", "minLength": 7 },
+        "mode": { "$ref": "#/$defs/PushMode" },
+        "pushed_at": { "$ref": "#/$defs/IsoTimestamp" },
+        "packaged": { "type": "boolean" },
+        "package_result": {
+          "oneOf": [
+            { "$ref": "#/$defs/PackageResult" },
+            { "type": "null" }
+          ]
+        },
+        "already_pushed": { "type": "boolean" }
+      }
+    },
+    "SessionSandboxResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "POST /v2/sessions/:id/sandbox CLI-aware sandbox toggle response.",
+      "required": [
+        "contract_version",
+        "ok",
+        "session",
+        "effective_sandbox",
+        "restarted",
+        "worktree_preserved"
+      ],
+      "properties": {
+        "contract_version": { "$ref": "#/$defs/ContractVersion" },
+        "ok": { "type": "boolean", "const": true },
+        "session": { "$ref": "#/$defs/PtySession" },
+        "effective_sandbox": { "$ref": "#/$defs/EffectiveSandbox" },
+        "restarted": { "type": "boolean" },
+        "worktree_preserved": { "type": "boolean" }
+      }
+    },
+    "V2ErrorResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Unified Hub API v2 error response envelope.",
+      "required": ["contract_version", "ok", "error"],
+      "properties": {
+        "contract_version": { "$ref": "#/$defs/ContractVersion" },
+        "ok": { "type": "boolean", "const": false },
+        "error": { "$ref": "#/$defs/ErrorObject" }
+      }
+    }
+  }
+}

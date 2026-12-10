@@ -262,6 +262,12 @@ internal fun NavTabVectorIcon(kind: String, color: Color) {
                 drawCircle(color = color, radius = 1.4.dp.toPx(), center = Offset(w * 0.28f, h * 0.30f))
                 drawCircle(color = color, radius = 1.4.dp.toPx(), center = Offset(w * 0.28f, h * 0.70f))
             }
+            "jarvis" -> {
+                drawCircle(color = color, radius = w * 0.36f, center = Offset(w * 0.50f, h * 0.50f), style = Stroke(width = sw))
+                drawCircle(color = color, radius = 2.0.dp.toPx(), center = Offset(w * 0.50f, h * 0.50f))
+                drawLine(color = color, start = Offset(w * 0.50f, h * 0.14f), end = Offset(w * 0.50f, h * 0.28f), strokeWidth = sw, cap = StrokeCap.Round)
+                drawLine(color = color, start = Offset(w * 0.50f, h * 0.72f), end = Offset(w * 0.50f, h * 0.86f), strokeWidth = sw, cap = StrokeCap.Round)
+            }
             "sweep" -> {
                 drawCircle(color = color, radius = w * 0.29f, center = Offset(w * 0.44f, h * 0.44f), style = Stroke(width = sw))
                 drawLine(

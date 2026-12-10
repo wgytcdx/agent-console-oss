@@ -24,16 +24,20 @@ import {bailianImageAvailable,bailianImageRun,normalizeBailianImageModel,probeBa
 import {isAliceBrowserOnlySpec} from './external-assets.mjs'
 import {hasVerifiedAliceMediaFiles,MEDIA_DELIVERABLE_RE,requiresAliceMediaDeliverable} from './alice.mjs'
 import {evaluateTaskImages,listTaskEvaluations} from './image-eval.mjs'
-import {buildTaskArtifactManifest,resolveTaskFileCandidate} from './output.mjs'
+import * as outputMod from './output.mjs'
+const {buildTaskArtifactManifest,resolveTaskFileCandidate}=outputMod
 import {buildRemoteRepository} from './remote-repository.mjs'
 import {buildWorkspaceBaselineBrief,consolidateWorktree,diffWorktree,prepareTaskWorktree,rejectWorktree,repository,snapshotSourceUncommitted,snapshotWorktreeProgress,worktree,worktreeArtifacts} from './worktree.mjs'
 import {isRemoteGitUrl,isWindowsAbsPath,NodeManager,projectNodeCompatibility,winAgentBlockReason} from './nodes.mjs'
 import {patchTaskReleaseSpec,registerPackagedDeliverables,releaseTarget} from './self-iterate.mjs'
 import {buildGateQuestionBrief,extractPendingGateQuestion,formatQuestionAnswerMarkdown,hasPendingGateQuestion} from './gate-question.mjs'
 import {buildCrossWorkspaceRefsBrief,extractCrossWorkspaceRefs,materializeCrossWorkspaceRefs} from './workspace-refs.mjs'
+import {buildTaskInputFilesBrief,collectRemoteInputAttachments} from './input-attachments.mjs'
 import {BREAKER_CATEGORIES} from './failure-taxonomy.mjs'
 import {computeOpsBadge,settledViewSpecStamp,taskUiSmoke} from './ops-badge.mjs'
 export {computeOpsBadge,settledViewSpecStamp} from './ops-badge.mjs'
+import {buildWatchdogReport,evaluateTaskWatchdog,resolveWatchdogThresholds} from './task-watchdog.mjs'
+export {buildWatchdogReport,evaluateTaskWatchdog,resolveWatchdogThresholds} from './task-watchdog.mjs'
 
 export function parseRemoteTokensHint(text) {
   const clean=String(text || '').replace(/\x1b\[[0-9;]*[A-Za-z]/g,'')
@@ -104,6 +108,21 @@ function putBounded(map,key,value,max=512) {
   else while(map.size>=max) map.delete(map.keys().next().value)
   map.set(key,value)
   return value
+}
+
+function queryInChunks(db,buildSql,ids,chunkSize=400) {
+  if(!ids || !ids.length) return []
+  if(ids.length<=chunkSize) {
+    const ph=ids.map(()=>'?').join(',')
+    return db.prepare(buildSql(ph)).all(...ids)
+  }
+  const out=[]
+  for(let i=0;i<ids.length;i+=chunkSize) {
+    const slice=ids.slice(i,i+chunkSize)
+    const ph=slice.map(()=>'?').join(',')
+    out.push(...db.prepare(buildSql(ph)).all(...slice))
+  }
+  return out
 }
 
 function settledViewKey(task,link=null,opt=null,collabRecords=null,tasksById=null) {
@@ -404,6 +423,8 @@ export class Dispatcher {
     this.progress=progress
     this.jobs=new Map()
     this.remoteJobs=new Map()
+    this.taskHeartbeats=new Map()
+    this._watchdogClock=typeof services.clock==='function' ? ()=>services.clock() : ()=>Date.now()
     this.stopIntents=new Map()
     this.remoteConvergence={
       ...REMOTE_CONVERGENCE_DEFAULTS,
@@ -476,6 +497,10 @@ export class Dispatcher {
     this.sourceCheckCache=new Map()
     this.viewsMemo={stamp:'',items:[]}
     this.dashboardCache={stamp:'',at:0,value:null}
+    this._managedAuditCache=null
+    this._buildTaskArtifactManifestAsync=typeof services.buildTaskArtifactManifestAsync==='function'
+      ? services.buildTaskArtifactManifestAsync
+      : null
     this.codexRoute=services.codexRoute || ((authorization={})=>{
       if(!this.codexHealth()) return null
       if(this.cfg.phase2?.codexFullRouting!==false || this.directConfig().enabled) {
@@ -494,6 +519,9 @@ export class Dispatcher {
       return this.recommend(role,snapshot).candidates[0] || null
     })
     this.nodes=services.nodes || new NodeManager(ledger.db,cfg,{
+      recordHeartbeatOnlyWrite:typeof ledger?.recordHeartbeatOnlyWrite==='function'
+        ? fn=>ledger.recordHeartbeatOnlyWrite(fn)
+        : null,
       localHealthProvider:()=>{
         const agyAuth=this.agyAuthInfo({trigger:true})
         return {
@@ -538,8 +566,219 @@ export class Dispatcher {
     }
   }
   noteSettled(task,{error,category}={}) {
+    if(task?.id) this.taskHeartbeats.delete(task.id)
     this.noteBreaker(task,{error,category})
     if(error) this.noteDeadLetter(task)
+  }
+  touchTaskHeartbeat(taskId,{ts=null,source='heartbeat',detail=''}={}) {
+    if(!taskId) return null
+    const parsed=ts ? Date.parse(ts) : NaN
+    const ms=Number.isFinite(parsed) && parsed>0 ? parsed : this._watchdogClock()
+    const iso=new Date(ms).toISOString()
+    const prev=this.taskHeartbeats.get(taskId)
+    if(prev && prev.ms>ms) return prev
+    const entry={ms,ts:iso,source:String(source || 'heartbeat').slice(0,40),detail:String(detail || '').slice(0,200)}
+    putBounded(this.taskHeartbeats,taskId,entry,1024)
+    return entry
+  }
+  recordTaskHeartbeat(taskId,{ts=null,source='heartbeat',detail='',persist=true,actor='agent'}={}) {
+    const l=this.ledger
+    const t=l.task(taskId)
+    if(!['执行中','已分派'].includes(t.status)) {
+      fail(`任务当前处于「${t.status}」，仅「执行中 / 已分派」任务接受心跳续命`,409,'heartbeat_invalid_status')
+    }
+    const parsed=ts ? Date.parse(ts) : NaN
+    if(ts && (!Number.isFinite(parsed) || parsed<=0)) {
+      fail('心跳时间戳 ts 格式无效，需要 ISO 8601 字符串',400,'invalid_heartbeat_ts')
+    }
+    const ms=Number.isFinite(parsed) && parsed>0 ? parsed : this._watchdogClock()
+    const iso=new Date(ms).toISOString()
+    const cleanSource=String(source || 'heartbeat').trim().slice(0,40) || 'heartbeat'
+    const cleanDetail=redact(String(detail || '').trim(),this.cfg).slice(0,200)
+    this.touchTaskHeartbeat(taskId,{ts:iso,source:cleanSource,detail:cleanDetail})
+    if(persist) {
+      const writeFn=()=>{
+        l.tx(()=>{
+          const cur=l.task(taskId)
+          const nextSpec={
+            ...(cur.spec || {}),
+            last_heartbeat_at:iso,
+            last_heartbeat_source:cleanSource,
+            ...(cleanDetail ? {last_heartbeat_detail:cleanDetail} : {})
+          }
+          l.db.prepare('UPDATE tasks SET spec_json=? WHERE id=?').run(JSON.stringify(nextSpec),taskId)
+          if(cur.run_id) {
+            l.db.prepare("UPDATE task_runs SET updated_at=? WHERE id=? AND state<>'settled'").run(iso,cur.run_id)
+          }
+        })
+      }
+      if(typeof l.recordHeartbeatOnlyWrite==='function') {
+        l.recordHeartbeatOnlyWrite(writeFn)
+      } else {
+        writeFn()
+      }
+    }
+    const updated=l.task(taskId)
+    const view=this.view(updated)
+    return {
+      ok:true,
+      task_id:taskId,
+      actor,
+      heartbeat_at:iso,
+      source:cleanSource,
+      watchdog:view.watchdog
+    }
+  }
+  _evaluateWatchdogForTask(task,{run=null,waiting=null,interrupted=null,hasPriorRuns=false,batchCtx=null}={}) {
+    const nowMs=batchCtx?.nowMs ?? this._watchdogClock()
+    const policy=batchCtx?.policy || this.policy()
+    const queue=batchCtx?.queueByTask
+      ? (batchCtx.queueByTask.get(task.id) || null)
+      : (['执行中','已分派'].includes(task.status)
+          ? (this.ledger.db.prepare('SELECT task_id,queued_at,pool,reason,detail FROM dispatch_queue WHERE task_id=?').get(task.id) || null)
+          : null)
+
+    const isMonitored=task.status==='执行中' || task.status==='已分派'
+    let children=[]
+    let latestChildActivityAt=null
+    if(task.status==='执行中' && !task.run_id) {
+      children=batchCtx?.childrenByParent
+        ? (batchCtx.childrenByParent.get(task.id) || [])
+        : this.ledger.children(task.id)
+      let maxChildMs=0
+      for(const c of children) {
+        if(!c || c.status==='已通过' || c.status==='已打回') continue
+        const cMem=this.taskHeartbeats.get(c.id)?.ms || 0
+        const cSpecHb=c.spec?.last_heartbeat_at ? (Date.parse(c.spec.last_heartbeat_at) || 0) : 0
+        const cUpd=Date.parse(c.updated_at || c.created_at || '') || 0
+        const m=Math.max(cMem,cSpecHb,cUpd)
+        if(m>maxChildMs) maxChildMs=m
+      }
+      if(maxChildMs>0) latestChildActivityAt=new Date(maxChildMs).toISOString()
+    }
+
+    let winNodeActiveForTask=false
+    let winNodeLastHeartbeatAt=null
+    if(task.status==='执行中' && (task.execution_node || 'mac')==='win' && this.nodes) {
+      const winNode=batchCtx && 'winNode' in batchCtx ? batchCtx.winNode : this.nodes.get('win')
+      if(winNode && winNode.online && this.nodes.isHeartbeatFresh(winNode.last_heartbeat_at,nowMs)) {
+        const activeTasks=Array.isArray(winNode.meta?.active_tasks) ? winNode.meta.active_tasks : []
+        if(activeTasks.includes(task.id)) {
+          winNodeActiveForTask=true
+          winNodeLastHeartbeatAt=winNode.last_heartbeat_at || null
+        }
+      }
+    }
+
+    let isCustomAsync=false
+    if(isMonitored && task.assignee) {
+      if(batchCtx?.asyncCustomAgents) {
+        isCustomAsync=batchCtx.asyncCustomAgents.has(task.assignee)
+      } else {
+        try {
+          const customDef=this.ledger?.plugins?.getCustomAgent?.(task.assignee)
+          if(customDef && ['mcp-worker','webhook'].includes(customDef.driver)) isCustomAsync=true
+        } catch {}
+      }
+    }
+
+    let dependencyActive=false
+    if(task.status==='已分派' && task.depends_on) {
+      let dep=batchCtx?.tasksById ? (batchCtx.tasksById.get(task.depends_on) || null) : null
+      if(!dep && !batchCtx?.tasksById) {try {dep=this.ledger.task(task.depends_on)} catch {}}
+      if(dep && dep.status==='执行中') {
+        const depThr=resolveWatchdogThresholds(policy?.watchdog)
+        const depMem=this.taskHeartbeats.get(dep.id)?.ms || 0
+        const depSpecHb=dep.spec?.last_heartbeat_at ? (Date.parse(dep.spec.last_heartbeat_at) || 0) : 0
+        const depUpd=Date.parse(dep.updated_at || dep.created_at || '') || 0
+        const depLastMs=Math.max(depMem,depSpecHb,depUpd)
+        if(depLastMs>0 && (nowMs-depLastMs)<depThr.runningStaleSeconds*1000) {
+          dependencyActive=true
+        }
+      }
+    }
+
+    let latestEventAt=null
+    if(isMonitored) {
+      if(batchCtx?.latestEventAtByTask) {
+        latestEventAt=batchCtx.latestEventAtByTask.get(task.id) || null
+      } else {
+        try {
+          latestEventAt=this.ledger.db.prepare('SELECT MAX(ts) AS ts FROM task_events WHERE task_id=?').get(task.id)?.ts || null
+        } catch {}
+      }
+    }
+
+    let logMtimeMs=0
+    if(task.status==='执行中' && this.jobs.has(task.id)) {
+      try {
+        const st=fs.statSync(path.join(this.root,'logs',`${task.id}.log`))
+        if(st.mtimeMs>0) logMtimeMs=st.mtimeMs
+      } catch {}
+    }
+
+    const wd=evaluateTaskWatchdog(task,{
+      nowMs,
+      policy,
+      run,
+      children,
+      latestChildActivityAt,
+      memoryHeartbeat:this.taskHeartbeats.get(task.id) || null,
+      remoteLastProgressAt:this.remoteJobs.get(task.id)?.last_progress_at || null,
+      hasLocalJob:this.jobs.has(task.id),
+      isCustomAsync,
+      winNodeActiveForTask,
+      winNodeLastHeartbeatAt,
+      waitingOn:waiting?.waiting_on || null,
+      blockerDetail:waiting?.blocker_detail || '',
+      queueReason:queue?.reason || null,
+      interrupted,
+      hasPriorRuns,
+      dependencyActive,
+      latestEventAt,
+      logMtimeMs
+    })
+    if(wd.reason) wd.reason=redact(wd.reason,this.cfg)
+    if(wd.stuck_at) wd.stuck_at=redact(wd.stuck_at,this.cfg)
+    return wd
+  }
+  _computeWatchdogStamp(tasks,policy,nowMs) {
+    const thr=resolveWatchdogThresholds(policy?.watchdog)
+    const minRunningMs=Math.min(thr.runningStaleSeconds,thr.reservedStaleSeconds,thr.orphanRunningStaleSeconds,thr.asyncRunningStaleSeconds)*1000
+    const assignedMs=thr.assignedStaleSeconds*1000
+    const parts=[]
+    let hasStalled=false
+    for(const t of tasks) {
+      if(t.status!=='执行中' && t.status!=='已分派') continue
+      if(t.paused_at) continue
+      const memHb=this.taskHeartbeats.get(t.id)
+      if(memHb) parts.push(`h:${t.id}:${memHb.ms}`)
+      const overrideSec=Number(t.spec?.watchdog_threshold_seconds)
+      const thresholdMs=Number.isFinite(overrideSec) && overrideSec>0
+        ? Math.max(1000,Math.round(overrideSec*1000))
+        : (t.status==='执行中' ? minRunningMs : assignedMs)
+      const specHbMs=t.spec?.last_heartbeat_at ? (Date.parse(t.spec.last_heartbeat_at) || 0) : 0
+      const updMs=Date.parse(t.updated_at || t.created_at || '') || 0
+      const latestKnownMs=Math.max(memHb?.ms || 0,specHbMs,updMs)
+      if(latestKnownMs>0 && (nowMs-latestKnownMs)>=thresholdMs) {
+        hasStalled=true
+        parts.push(`s:${t.id}`)
+      }
+    }
+    if(hasStalled) parts.push(`m:${Math.floor(nowMs/60000)}`)
+    return parts.join(',')
+  }
+  watchdogReport({nowMs=null,maxItems=50}={}) {
+    const effectiveNow=typeof nowMs==='number' && Number.isFinite(nowMs) ? nowMs : this._watchdogClock()
+    const list=this.ledger.list()
+    const taskViews=nowMs!==null
+      ? this.views(list,{nowMs:effectiveNow})
+      : this.views(list)
+    return buildWatchdogReport(taskViews,{
+      nowMs:effectiveNow,
+      thresholds:this.policy().watchdog,
+      maxItems
+    })
   }
   noteBreaker(task,{error,category}={}) {
     const cfg=this.breakerConfig()
@@ -1371,8 +1610,10 @@ export class Dispatcher {
   }
   waitingMetadata(task,waiting,batchCtx=null) {
     const db=this.ledger.db
-    const queueRows=batchCtx?.queueRows ?? db.prepare("SELECT task_id,queued_at,pool,reason,detail FROM dispatch_queue ORDER BY COALESCE(queued_at,''),rowid").all()
-    const queue=queueRows.find(row=>row.task_id===task.id) || null
+    const queue=batchCtx?.queueByTask
+      ? (batchCtx.queueByTask.get(task.id) || null)
+      : ((batchCtx?.queueRows ?? db.prepare("SELECT task_id,queued_at,pool,reason,detail FROM dispatch_queue ORDER BY COALESCE(queued_at,''),rowid").all())
+          .find(row=>row.task_id===task.id) || null)
     const queueDefaults={
       waiting_dependency:{reason:'waiting_dependency',recovery:'automatic',actions:['cancel']},
       waiting_node_health:{reason:'waiting_node_health',recovery:'automatic_or_manual',actions:['switch_node','cancel']},
@@ -1446,7 +1687,7 @@ export class Dispatcher {
       }
     }
     const queueRows=batchCtx?.queueRows ?? db.prepare('SELECT task_id,queued_at,pool,reason,detail FROM dispatch_queue ORDER BY COALESCE(queued_at,\'\'),rowid').all()
-    const qIdx=queueRows.findIndex(q=>q.task_id===task.id)
+    const qIdx=batchCtx?.queueIndexByTask ? (batchCtx.queueIndexByTask.get(task.id) ?? -1) : queueRows.findIndex(q=>q.task_id===task.id)
     if(qIdx>=0 && task.status==='已分派') {
       const q=queueRows[qIdx]
       const qSec=q.queued_at ? Math.max(0,Math.round((Date.now()-Date.parse(q.queued_at))/1000)) : 0
@@ -1493,7 +1734,9 @@ export class Dispatcher {
           return {waiting_on:'未就绪',blocker_detail:`任务书未达就绪线，缺少：${missing.join('、')}`,queue_position:null,queued_seconds:null}
         }
       }
-      const recentEvs=db.prepare("SELECT event,detail FROM task_events WHERE task_id=? AND event<>'标题整理' ORDER BY id DESC LIMIT 2").all(task.id)
+      const recentEvs=batchCtx?.recentNonTitleEventsByTask
+        ? (batchCtx.recentNonTitleEventsByTask.get(task.id) || [])
+        : db.prepare("SELECT event,detail FROM task_events WHERE task_id=? AND event<>'标题整理' ORDER BY id DESC LIMIT 2").all(task.id)
       const lastReject=recentEvs[0]?.event==='拒绝派单'
         ? recentEvs[0]
         : (recentEvs[0]?.event==='自动流水线异常' && recentEvs[1]?.event==='拒绝派单' ? recentEvs[1] : null)
@@ -1527,7 +1770,9 @@ export class Dispatcher {
         return {waiting_on:'待父任务',blocker_detail:'等待全部子任务验收通过',queue_position:null,queued_seconds:null}
       }
       if(pausedTask(task)) {
-        const pEv=db.prepare("SELECT detail FROM task_events WHERE task_id=? AND event='已暂停' ORDER BY id DESC LIMIT 1").get(task.id)
+        const pEv=batchCtx?.pausedEventByTask
+          ? (batchCtx.pausedEventByTask.get(task.id) || null)
+          : db.prepare("SELECT detail FROM task_events WHERE task_id=? AND event='已暂停' ORDER BY id DESC LIMIT 1").get(task.id)
         return {waiting_on:'已暂停',blocker_detail:pEv?.detail || '任务已手动暂停，点击「继续执行」恢复运行',queue_position:null,queued_seconds:null}
       }
       return {waiting_on:'待启动',blocker_detail:'已分派，点击「开始执行」或等智能巡检',queue_position:null,queued_seconds:null}
@@ -1613,13 +1858,29 @@ export class Dispatcher {
     if(cacheKey) putBounded(this.diffDetailCache,cacheKey,{at:Date.now(),value:out},96)
     return out
   }
+  _manifestCacheKey(task) {
+    const isTerminal=(task.status==='已通过' || task.status==='已打回') && !task.run_id
+    return isTerminal ? `${task.id}:${task.status_version}:${(task.artifacts || []).length}` : null
+  }
   manifestDetail(id) {
     const task=this.ledger.task(id)
-    const isTerminal=(task.status==='已通过' || task.status==='已打回') && !task.run_id
-    const cacheKey=isTerminal ? `${task.id}:${task.status_version}:${(task.artifacts || []).length}` : null
+    const cacheKey=this._manifestCacheKey(task)
     if(cacheKey && this.manifestCache.has(cacheKey)) return this.manifestCache.get(cacheKey)
     const diff=task.worktree_path ? diffWorktree(task,path.join(this.root,'workspaces',task.id),{includePatch:false}) : null
     const manifest=buildTaskArtifactManifest(task,diff)
+    if(cacheKey) putBounded(this.manifestCache,cacheKey,manifest,256)
+    return manifest
+  }
+  async manifestDetailAsync(id) {
+    const task=this.ledger.task(id)
+    const cacheKey=this._manifestCacheKey(task)
+    if(cacheKey && this.manifestCache.has(cacheKey)) return this.manifestCache.get(cacheKey)
+    const diff=task.worktree_path ? diffWorktree(task,path.join(this.root,'workspaces',task.id),{includePatch:false}) : null
+    const asyncBuilder=this._buildTaskArtifactManifestAsync ||
+      (typeof outputMod.buildTaskArtifactManifestAsync==='function' ? outputMod.buildTaskArtifactManifestAsync : null)
+    const manifest=asyncBuilder
+      ? await asyncBuilder(task,diff)
+      : buildTaskArtifactManifest(task,diff)
     if(cacheKey) putBounded(this.manifestCache,cacheKey,manifest,256)
     return manifest
   }
@@ -1664,13 +1925,17 @@ export class Dispatcher {
     const collaboration=this.collaboration?.status(task.id,batchCtx)
     const interrupted=this.interruption(task,batchCtx)
     const waiting=this.computeWaiting(task,run,collaboration,interrupted,batchCtx)
-    const metrics=this.computeMetrics(task,run,batchCtx?.runsByTask?.get(task.id))
+    const metrics=this.computeMetrics(task,run,batchCtx?.runsByTask ? (batchCtx.runsByTask.get(task.id) || []) : null)
     const modelInfo=this.resolveTaskModelInfo(task,run,metrics.latest_run,batchCtx?.defaultModels)
     const diff_summary=this.diffSummaryFor(task)
     const opsBadge=link ? null : computeOpsBadge(task,checksList,diff_summary,collabPipeline)
     if(opsBadge) opsBadge.detail=redact(opsBadge.detail,this.cfg)
     const pol=batchCtx?.policy || this.policy()
     const missingIssues=this.readinessIssues(task)
+    const hasPriorRuns=batchCtx?.runsByTask
+      ? (batchCtx.runsByTask.get(task.id) || []).length>0
+      : Boolean(metrics.latest_run)
+    const watchdog=this._evaluateWatchdogForTask(task,{run,waiting,interrupted,hasPriorRuns,batchCtx})
     const core={
       task_scope:taskScope(task,link),
       ...(task.status==='待验收' && {auto_release_target:pol.autoReleaseOnApprove!==false ? releaseTarget(task,this.root) : null}),
@@ -1696,6 +1961,8 @@ export class Dispatcher {
       execution_model:modelInfo.execution_model,
       manual_model:modelInfo.manual_model,
       model_source:modelInfo.model_source,
+      heartbeat_at:watchdog.heartbeat_at,
+      watchdog,
       ...(diff_summary && {diff_summary}),
       ops_badge:opsBadge
     }
@@ -1708,35 +1975,48 @@ export class Dispatcher {
       ...(media_evaluations!==null && {media_evaluations})
     }
   }
-  views(tasks=this.ledger.list()) {
+  views(tasks=this.ledger.list(),opts={}) {
     if(!tasks.length) return []
     const db=this.ledger.db
     const policy=this.policy()
-    const fullListStamp=tasks._fullListStamp || null
+    const explicitNowMs=typeof opts?.nowMs==='number' && Number.isFinite(opts.nowMs) ? opts.nowMs : null
+    const nowMs=explicitNowMs ?? this._watchdogClock()
+    const fullListStamp=explicitNowMs===null ? (tasks._fullListStamp || null) : null
     const queueRows=db.prepare("SELECT task_id,queued_at,pool,reason,detail FROM dispatch_queue ORDER BY COALESCE(queued_at,''),rowid").all()
     if(fullListStamp) {
       const hasLiveClock=queueRows.length>0 || tasks.some(t=>t.status==='执行中' && Boolean(t.run_id))
-      const timeBucket=hasLiveClock ? Math.floor(Date.now()/1000) : Math.floor(Date.now()/15000)
+      const timeBucket=hasLiveClock ? String(Math.floor(nowMs/1000)) : 'static'
       const agyStamp=this.agyAuthInfo({trigger:false})?.checkedAt || ''
       const breakerStamp=this.breakers.size
-        ? [...this.breakers.entries()].map(([k,v])=>`${k}:${v.state}:${v.failures}:${v.openedAt}`).join(',')
+        ? [...this.breakers.entries()].map(([k,v])=>{
+            const eff=this.breakerState(k)
+            return `${k}:${eff.state}:${v.failures}:${v.openedAt}`
+          }).join(',')
         : ''
-      const memoStamp=`${fullListStamp}|${this.source?.lastFingerprint || ''}|${policy._stamp || ''}|${agyStamp}|${breakerStamp}|${timeBucket}`
+      const watchdogStamp=this._computeWatchdogStamp(tasks,policy,nowMs)
+      const memoStamp=`${fullListStamp}|${this.source?.lastFingerprint || ''}|${policy._stamp || ''}|${agyStamp}|${breakerStamp}|${watchdogStamp}|${timeBucket}`
       if(this.viewsMemo.stamp===memoStamp) {
         const copy=this.viewsMemo.items.map(v=>({...v}))
         Object.defineProperty(copy,'_memoStamp',{value:memoStamp,enumerable:false})
         return copy
       }
-      const computed=this._computeViewsBatch(tasks,db,policy,queueRows,true)
+      const computed=this._computeViewsBatch(tasks,db,policy,queueRows,true,nowMs)
       this.viewsMemo={stamp:memoStamp,items:computed}
       const copy=computed.map(v=>({...v}))
       Object.defineProperty(copy,'_memoStamp',{value:memoStamp,enumerable:false})
       return copy
     }
-    return this._computeViewsBatch(tasks,db,policy,queueRows,false)
+    return this._computeViewsBatch(tasks,db,policy,queueRows,false,nowMs)
   }
-  _computeViewsBatch(tasks,db,policy,queueRows,isFullList) {
+  _computeViewsBatch(tasks,db,policy,queueRows,isFullList,nowMs=this._watchdogClock()) {
     const tasksById=new Map(tasks.map(t=>[t.id,t]))
+    const queueByTask=new Map()
+    const queueIndexByTask=new Map()
+    for(let i=0;i<queueRows.length;i++) {
+      const q=queueRows[i]
+      queueByTask.set(q.task_id,q)
+      queueIndexByTask.set(q.task_id,i)
+    }
     let childrenByParent=null
     if(isFullList) {
       childrenByParent=new Map()
@@ -1765,10 +2045,12 @@ export class Dispatcher {
       } catch {}
     }
     const evalsByTask=new Map()
-    const hasAnyOutputImg=tasks.some(t=>isGenerativeMediaTask(t) && (t.artifacts || []).some(a=>/\.(png|jpe?g|webp)$/i.test(a) && !a.startsWith('inputs/')))
-    if(hasAnyOutputImg) {
+    const imgTaskIds=tasks
+      .filter(t=>isGenerativeMediaTask(t) && (t.artifacts || []).some(a=>/\.(png|jpe?g|webp)$/i.test(a) && !a.startsWith('inputs/')))
+      .map(t=>t.id)
+    if(imgTaskIds.length>0) {
       try {
-        const allEvals=db.prepare('SELECT * FROM media_evaluations ORDER BY artifact ASC').all()
+        const allEvals=queryInChunks(db,ph=>`SELECT * FROM media_evaluations WHERE task_id IN (${ph}) ORDER BY artifact ASC`,imgTaskIds)
         for(const row of allEvals) {
           let anomalies=[]
           try {const p=JSON.parse(row.anomalies_json || '[]'); if(Array.isArray(p)) anomalies=p} catch {}
@@ -1792,7 +2074,7 @@ export class Dispatcher {
         }
       } catch {}
     }
-    const activeIds=tasks.filter(t=>{
+    const activeTasks=tasks.filter(t=>{
       const link=collabLinksByJob.get(t.id) || null
       const opt=collabOptionsByTask.get(t.id) || null
       const recs=(!link && (opt?.blind || opt?.review)) ? (collabRecordsByTask.get(t.id) || []) : null
@@ -1800,29 +2082,167 @@ export class Dispatcher {
       if(!key) return true
       const hit=this.settledViewCache.get(t.id)
       return !hit || hit.key!==key
-    }).map(t=>t.id)
+    })
+    const activeIds=activeTasks.map(t=>t.id)
+    if(!isFullList && activeIds.length>0) {
+      childrenByParent=new Map()
+      const childRows=queryInChunks(db,ph=>`SELECT id,parent_id,status,paused_at,updated_at,created_at,spec_json FROM tasks WHERE parent_id IN (${ph})`,activeIds)
+      for(const c of childRows) {
+        let spec={}
+        try {const p=JSON.parse(c.spec_json || '{}'); if(p && typeof p==='object' && !Array.isArray(p)) spec=p} catch {}
+        const hydratedChild={...c,spec}
+        let arr=childrenByParent.get(c.parent_id)
+        if(!arr) {arr=[]; childrenByParent.set(c.parent_id,arr)}
+        arr.push(hydratedChild)
+      }
+      const missingDepIds=[...new Set(activeTasks.map(t=>t.depends_on).filter(depId=>depId && !tasksById.has(depId)))]
+      if(missingDepIds.length>0) {
+        for(const depRow of queryInChunks(db,ph=>`SELECT id,title,status,reject_count,updated_at,created_at,spec_json FROM tasks WHERE id IN (${ph})`,missingDepIds)) {
+          let spec={}
+          try {const p=JSON.parse(depRow.spec_json || '{}'); if(p && typeof p==='object' && !Array.isArray(p)) spec=p} catch {}
+          tasksById.set(depRow.id,{...depRow,spec})
+        }
+      }
+    }
     const runsByTask=new Map()
     const runsById=new Map()
+    const latestOutcomeEventByTask=new Map()
+    const latestEventAtByTask=new Map()
+    const interruptionByTask=new Map()
+    const recentNonTitleEventsByTask=new Map()
+    const pausedEventByTask=new Map()
     if(activeIds.length>0) {
-      const allRuns=db.prepare('SELECT * FROM task_runs ORDER BY reserved_at').all()
-      for(const r of allRuns) {
+      const batchRuns=queryInChunks(db,ph=>`SELECT * FROM task_runs WHERE task_id IN (${ph}) ORDER BY reserved_at`,activeIds)
+      for(const r of batchRuns) {
         runsById.set(r.id,r)
         if(!runsByTask.has(r.task_id)) runsByTask.set(r.task_id,[])
         runsByTask.get(r.task_id).push(r)
       }
+      const needOutcomeEventIds=activeIds.filter(tid=>!(runsByTask.get(tid) || []).some(r=>r.state==='settled'))
+      if(needOutcomeEventIds.length>0) {
+        try {
+          const outcomeRows=queryInChunks(
+            db,
+            ph=>`SELECT e.task_id, e.event FROM task_events e JOIN (
+              SELECT task_id, MAX(id) AS max_id FROM task_events
+              WHERE task_id IN (${ph}) AND event IN ('待验收','执行中断')
+              GROUP BY task_id
+            ) latest ON latest.max_id = e.id`,
+            needOutcomeEventIds
+          )
+          for(const r of outcomeRows) latestOutcomeEventByTask.set(r.task_id,r.event)
+        } catch {}
+      }
+      const assignedIds=activeTasks.filter(t=>t.status==='已分派').map(t=>t.id)
+      if(assignedIds.length>0) {
+        try {
+          const intRows=queryInChunks(
+            db,
+            ph=>`SELECT task_id, event, actor, detail, ts FROM (
+              SELECT task_id, event, actor, detail, ts,
+                ROW_NUMBER() OVER (PARTITION BY task_id ORDER BY id DESC) AS rn
+              FROM task_events
+              WHERE task_id IN (${ph}) AND event IN ('执行中','执行中断','已分派')
+            ) WHERE rn <= 4 ORDER BY task_id, rn`,
+            assignedIds
+          )
+          const recentByTask=new Map()
+          for(const r of intRows) {
+            let list=recentByTask.get(r.task_id)
+            if(!list) {list=[]; recentByTask.set(r.task_id,list)}
+            list.push(r)
+          }
+          const interruptedPending=new Map()
+          for(const tid of assignedIds) {
+            const recent=recentByTask.get(tid) || []
+            const idx=recent.findIndex(e=>e.event==='执行中断')
+            if(idx>=0 && recent.slice(0,idx).every(e=>e.event==='已分派' && e.actor==='hub')) {
+              interruptedPending.set(tid,{detail:recent[idx].detail,ts:recent[idx].ts})
+            } else {
+              interruptionByTask.set(tid,null)
+            }
+          }
+          if(interruptedPending.size>0) {
+            const failCatByTask=new Map()
+            try {
+              const failRows=queryInChunks(
+                db,
+                ph=>`SELECT f.task_id, f.category FROM task_failures f JOIN (
+                  SELECT task_id, MAX(id) AS max_id FROM task_failures
+                  WHERE task_id IN (${ph}) GROUP BY task_id
+                ) latest ON latest.max_id = f.id`,
+                [...interruptedPending.keys()]
+              )
+              for(const f of failRows) failCatByTask.set(f.task_id,f.category)
+            } catch {}
+            for(const [tid,info] of interruptedPending.entries()) {
+              interruptionByTask.set(tid,{detail:info.detail,ts:info.ts,category:failCatByTask.get(tid) || 'unknown'})
+            }
+          }
+        } catch {}
+        try {
+          const nonTitleRows=queryInChunks(
+            db,
+            ph=>`SELECT task_id, event, detail FROM (
+              SELECT task_id, event, detail,
+                ROW_NUMBER() OVER (PARTITION BY task_id ORDER BY id DESC) AS rn
+              FROM task_events
+              WHERE task_id IN (${ph}) AND event <> '标题整理'
+            ) WHERE rn <= 2 ORDER BY task_id, rn`,
+            assignedIds
+          )
+          for(const r of nonTitleRows) {
+            let list=recentNonTitleEventsByTask.get(r.task_id)
+            if(!list) {list=[]; recentNonTitleEventsByTask.set(r.task_id,list)}
+            list.push(r)
+          }
+        } catch {}
+      }
+      const monitoredIds=activeTasks.filter(t=>t.status==='执行中' || t.status==='已分派').map(t=>t.id)
+      if(monitoredIds.length>0) {
+        try {
+          const evRows=queryInChunks(
+            db,
+            ph=>`SELECT task_id, MAX(ts) AS last_ts FROM task_events WHERE task_id IN (${ph}) GROUP BY task_id`,
+            monitoredIds
+          )
+          for(const r of evRows) {
+            if(r.last_ts) latestEventAtByTask.set(r.task_id,r.last_ts)
+          }
+        } catch {}
+      }
+    }
+    const hasWinRunning=activeTasks.some(t=>t.status==='执行中' && (t.execution_node || 'mac')==='win')
+    const winNode=hasWinRunning && this.nodes ? this.nodes.get('win') : null
+    const asyncCustomAgents=new Set()
+    if(activeIds.length>0) {
+      try {
+        for(const a of (this.ledger?.plugins?.listCustomAgents?.() || [])) {
+          if(a && ['mcp-worker','webhook'].includes(a.driver) && a.id) asyncCustomAgents.add(a.id)
+        }
+      } catch {}
     }
     const defaultModels=activeIds.length>0 ? this.defaultModelsSnapshot() : null
     const batchCtx={
+      nowMs,
+      winNode,
+      asyncCustomAgents,
       queueRows,
+      queueByTask,
+      queueIndexByTask,
       evalsByTask,
       runsByTask,
       runsById,
+      latestOutcomeEventByTask,
+      latestEventAtByTask,
+      recentNonTitleEventsByTask,
+      pausedEventByTask,
       tasksById,
       childrenByParent,
       collabOptionsByTask,
       collabRecordsByTask,
       collabLinksByJob,
-      interruptionByTask:new Map(),
+      interruptionByTask,
       policy,
       defaultModels
     }
@@ -2378,13 +2798,17 @@ export class Dispatcher {
           }
         }
       }
-      if(t.assignee==='alice' && (t.depends_on || crossRefsResult)) {
+      const hasUserInputs=Boolean(Array.isArray(t.spec?.input_files) && t.spec.input_files.length) ||
+        (t.artifacts || []).some(a=>typeof a==='string' && a.startsWith('inputs/'))
+      if(t.assignee==='alice' && (t.depends_on || crossRefsResult || hasUserInputs)) {
         const workspace=path.join(fs.realpathSync(this.root),'workspaces',id)
         fs.mkdirSync(workspace,{recursive:true,mode:0o700})
         if(fs.realpathSync(workspace)!==workspace) fail('任务工作区禁止符号链接',403)
-        const depBrief=t.depends_on ? this.dependencyBrief(t,undefined,{workspace}) : ''
+        const depDocs=[]
+        const depBrief=t.depends_on ? this.dependencyBrief(t,undefined,{workspace,inputDocuments:depDocs}) : ''
+        const inputBrief=buildTaskInputFilesBrief(t,workspace,{excludeNames:new Set(depDocs.map(d=>d.name))})
         const refsBrief=crossRefsResult ? buildCrossWorkspaceRefsBrief(crossRefsResult) : ''
-        fs.writeFileSync(path.join(workspace,'TASK.md'),redact(['# '+t.title,t.description,refsBrief,depBrief].filter(Boolean).join('\n\n'),this.cfg),
+        fs.writeFileSync(path.join(workspace,'TASK.md'),redact(['# '+t.title,t.description,inputBrief,refsBrief,depBrief].filter(Boolean).join('\n\n'),this.cfg),
           {mode:0o600,flag:fs.constants.O_WRONLY|fs.constants.O_CREAT|fs.constants.O_TRUNC|fs.constants.O_NOFOLLOW})
       }
       l.db.prepare('DELETE FROM dispatch_queue WHERE task_id=?').run(id)
@@ -2509,10 +2933,15 @@ export class Dispatcher {
       try { latest=this.ledger.db.prepare("SELECT outcome FROM task_runs WHERE task_id=? AND state='settled' ORDER BY reserved_at DESC LIMIT 1").get(task.id) } catch {}
     }
     if(!latest) {
-      try {
-        const ev=this.ledger.db.prepare("SELECT event FROM task_events WHERE task_id=? AND event IN ('待验收','执行中断') ORDER BY id DESC LIMIT 1").get(task.id)
-        if(ev) latest={outcome:ev.event==='待验收' ? 'complete' : 'failed'}
-      } catch {}
+      if(batchCtx?.latestOutcomeEventByTask) {
+        const evName=batchCtx.latestOutcomeEventByTask.get(task.id)
+        if(evName) latest={outcome:evName==='待验收' ? 'complete' : 'failed'}
+      } else {
+        try {
+          const ev=this.ledger.db.prepare("SELECT event FROM task_events WHERE task_id=? AND event IN ('待验收','执行中断') ORDER BY id DESC LIMIT 1").get(task.id)
+          if(ev) latest={outcome:ev.event==='待验收' ? 'complete' : 'failed'}
+        } catch {}
+      }
     }
     checks.push({name:'最近运行成功',status:!latest ? 'pending' : (latest.outcome==='complete' ? 'pass' : 'fail'),
       detail:latest ? `最近已结算运行结果：${latest.outcome}` : '尚无已结算运行'})
@@ -2739,13 +3168,16 @@ export class Dispatcher {
   }
   composeSelfContainedBrief(task,workspace,{targetDir=null}={}) {
     const synthesis=this.collaboration?.planSummary?.(task.id)
-    const depBrief=task.depends_on ? this.dependencyBrief(task,undefined,{workspace}) : ''
+    const depDocs=[]
+    const depBrief=task.depends_on ? this.dependencyBrief(task,undefined,{workspace,inputDocuments:depDocs}) : ''
+    const inputFilesBrief=buildTaskInputFilesBrief(task,workspace,{targetDir,excludeNames:new Set(depDocs.map(d=>d.name))})
     const latestSpecRefs=task.spec?.cross_workspace_refs || null
     const crossRefsBrief=latestSpecRefs ? buildCrossWorkspaceRefsBrief(latestSpecRefs) : ''
     const gateBrief=buildGateQuestionBrief(task)
     const lifecycleBrief=buildLifecycleDocBrief(task,{targetDir})
     return '# '+task.title+'\n\n'+task.description+(task.acceptance_criteria?'\n\n## 验收标准\n\n'+task.acceptance_criteria:'')+
       '\n\n## 上次验收意见\n\n'+(task.review_note || '首次执行')+'\n'+
+      (inputFilesBrief?'\n'+inputFilesBrief+'\n':'')+
       (lifecycleBrief?'\n'+lifecycleBrief+'\n':'')+
       (gateBrief?'\n'+gateBrief+'\n':'')+
       (crossRefsBrief?'\n'+crossRefsBrief+'\n':'')+
@@ -2817,11 +3249,18 @@ export class Dispatcher {
     fs.appendFileSync(progFile,`${header}- ${now()} [${actor}] ${text.replace(/\s+/g,' ')}\n`,{mode:0o600})
     const logfile=path.join(this.root,'logs',`${id}.log`)
     fs.appendFileSync(logfile,`${now()} [${actor}] ${text}\n`,{mode:0o600})
+    const progTs=now()
     if(t.run_id) {
-      l.db.prepare('UPDATE task_runs SET updated_at=? WHERE id=?').run(now(),t.run_id)
+      l.db.prepare('UPDATE task_runs SET updated_at=? WHERE id=?').run(progTs,t.run_id)
     }
-    l.tx(()=>l.event(id,actor,'远端进度',text.slice(0,240)))
-    this.progress({task_id:id,event:'进度更新',ts:now()})
+    l.tx(()=>{
+      const cur=l.task(id)
+      const nextSpec={...(cur.spec || {}),last_heartbeat_at:progTs,last_heartbeat_source:'progress'}
+      l.db.prepare('UPDATE tasks SET spec_json=?,updated_at=? WHERE id=?').run(JSON.stringify(nextSpec),progTs,id)
+      l.event(id,actor,'远端进度',text.slice(0,240))
+    })
+    this.touchTaskHeartbeat(id,{ts:progTs,source:'progress',detail:text.slice(0,200)})
+    this.progress({task_id:id,event:'进度更新',ts:progTs})
     return {ok:true,task:this.view(l.task(id))}
   }
   askAgentGateQuestion(id,{question='',reason='',actor='mcp'}={}) {
@@ -2983,6 +3422,9 @@ export class Dispatcher {
     const inputDocuments=[]
     const referencedDocuments=[]
     const depBrief=this.dependencyBrief(task,undefined,{workspace,inputDocuments})
+    const depNames=new Set(inputDocuments.map(d=>d.name))
+    const inputFilesBrief=buildTaskInputFilesBrief(task,workspace,{excludeNames:depNames})
+    const remoteInputAttachments=collectRemoteInputAttachments(workspace,{excludeNames:depNames})
     const crossRefs=extractCrossWorkspaceRefs(task).length
       ? materializeCrossWorkspaceRefs({
           task,
@@ -2998,6 +3440,7 @@ export class Dispatcher {
     const lifecycleBrief=buildLifecycleDocBrief(task)
     const brief='# '+task.title+'\n\n'+task.description+(task.acceptance_criteria?'\n\n## 验收标准\n\n'+task.acceptance_criteria:'')+
       '\n\n## 上次验收意见\n\n'+(task.review_note || '首次执行')+'\n'+
+      (inputFilesBrief?'\n'+inputFilesBrief+'\n':'')+
       (lifecycleBrief?'\n'+lifecycleBrief+'\n':'')+
       (gateBrief?'\n'+gateBrief+'\n':'')+
       (crossRefsBrief?'\n'+crossRefsBrief+'\n':'')+
@@ -3021,6 +3464,7 @@ export class Dispatcher {
       spec:task.spec || {},
       brief:safeBrief,
       dependency_documents:inputDocuments,
+      input_attachments:remoteInputAttachments,
       referenced_documents:referencedDocuments,
       execution_budget:taskBudget(task),
       route:{
@@ -3123,6 +3567,7 @@ export class Dispatcher {
     const jobEntry=this.remoteJobs.get(taskId)
     if(jobEntry) jobEntry.last_progress_at=ts
     else if(rId) this.remoteJobs.set(taskId,{run_id:rId,node_id:nodeId,started_at:t.updated_at || ts,last_progress_at:ts})
+    this.touchTaskHeartbeat(taskId,{ts,source:'progress'})
     this.progress({task_id:taskId,event:'进度更新',node_id:nodeId,ts})
     return {ok:true,task_id:taskId}
   }
@@ -3315,7 +3760,9 @@ export class Dispatcher {
     const emitProgress=()=>{
       if(flushTimer) {clearTimeout(flushTimer); flushTimer=null}
       lastUpdate=Date.now()
-      this.progress({task_id:id,event:'进度更新',ts:now()})
+      const ts=now()
+      this.touchTaskHeartbeat(id,{ts,source:'progress'})
+      this.progress({task_id:id,event:'进度更新',ts})
     }
     const log=line=>{
       const safe=redact(line,this.cfg).replaceAll(key?.key || '\0','[已隐藏]')
@@ -3364,7 +3811,9 @@ export class Dispatcher {
         if(inspectTarget) target=inspectTarget
       }
       const synthesis=this.collaboration?.planSummary(id)
-      const depBrief=this.dependencyBrief(task,undefined,{workspace:fs.realpathSync(workspace)})
+      const depDocs=[]
+      const depBrief=this.dependencyBrief(task,undefined,{workspace:fs.realpathSync(workspace),inputDocuments:depDocs})
+      const inputFilesBrief=buildTaskInputFilesBrief(task,workspace,{targetDir:target!==workspace ? target : null,excludeNames:new Set(depDocs.map(d=>d.name))})
       const latestSpecRefs=l.task(id).spec?.cross_workspace_refs || null
       const crossRefsBrief=latestSpecRefs ? buildCrossWorkspaceRefsBrief(latestSpecRefs) : ''
       if(latestSpecRefs?.warnings?.length) {
@@ -3389,6 +3838,7 @@ export class Dispatcher {
       const brief='# '+task.title+'\n\n'+task.description+(task.acceptance_criteria?'\n\n## 验收标准\n\n'+task.acceptance_criteria:'')+
         targetPackBrief+
         '\n\n## 上次验收意见\n\n'+(task.review_note || '首次执行')+'\n'+
+        (inputFilesBrief?'\n'+inputFilesBrief+'\n':'')+
         (dotBrief?'\n'+dotBrief+'\n':'')+
         (lifecycleBrief?'\n'+lifecycleBrief+'\n':'')+
         (gateBrief?'\n'+gateBrief+'\n':'')+
@@ -3472,7 +3922,10 @@ export class Dispatcher {
         db:l.db,magpieDir:this.source?.directory,hubRoot:this.root,hubPort:this.cfg?.port || 42861,isolated:dotIsolated,directConfig:this.directConfig(),
         clean:text=>redact(text,this.cfg),proxy:this.cfg.phase2?.agyProxy,
         checkRoute:makeCodexCheck(route),
-        beforeRequest:()=>l.db.prepare('UPDATE task_runs SET request_count=request_count+1 WHERE id=?').run(run_id)})
+        beforeRequest:()=>{
+          this.touchTaskHeartbeat(id,{source:'llm_request'})
+          l.db.prepare('UPDATE task_runs SET request_count=request_count+1 WHERE id=?').run(run_id)
+        }})
 
       // Check whether executor initiated a sandbox gate ask_question pause before treating non-zero/no-reply as failure
       const pendingQuestion=extractPendingGateQuestion({
@@ -3597,7 +4050,10 @@ export class Dispatcher {
         result=await this.executors[task.assignee]({task,cwd:target,workspace,privateDir:path.join(this.root,'data'),brief:safeBrief,route:alt,key:key?.key,signal,log,timeoutMs:remainingMs,maxCeilingMs:remainingMs,idleTimeoutMs,
           clean:text=>redact(text,this.cfg),proxy:this.cfg.phase2?.agyProxy,
           checkRoute:makeCodexCheck(alt),
-          beforeRequest:()=>l.db.prepare('UPDATE task_runs SET request_count=request_count+1 WHERE id=?').run(run_id)})
+          beforeRequest:()=>{
+          this.touchTaskHeartbeat(id,{source:'llm_request'})
+          l.db.prepare('UPDATE task_runs SET request_count=request_count+1 WHERE id=?').run(run_id)
+        }})
       }
       if(!recordedCurrentRouteFailure && result?.error && route?.provider) {
         try {
@@ -4236,14 +4692,60 @@ export class Dispatcher {
     }
     return l.task(id)
   }
+  _computeManagedAudit(managed,usageRows) {
+    const usageByKey=new Map()
+    for(const row of usageRows) {
+      if(!row?.callerKeyId) continue
+      if(!usageByKey.has(row.callerKeyId)) usageByKey.set(row.callerKeyId,[])
+      usageByKey.get(row.callerKeyId).push(row)
+    }
+    let unauthorized_charges=0,unverified_runs=0
+    for(const run of managed) {
+      const rows=usageByKey.get(run.gateway_key_id) || []
+      const audit=auditRun(run,rows)
+      unauthorized_charges+=new Set(rows.filter(row=>!row.rejected && (success(row) || metered(row)) &&
+        outsideScope(row,run)).map(row=>row.requestId || row)).size
+      if((!audit.complete && (run.request_count>0 || rows.length>0)) || run.state==='reconciling') unverified_runs++
+    }
+    return {unauthorized_charges,unverified_runs}
+  }
+  auditManagedRuns() {
+    const l=this.ledger
+    const dbStamp=typeof l.dbStamp==='function' ? l.dbStamp() : ''
+    const cached=this._managedAuditCache
+    if(dbStamp && cached && cached.dbStamp===dbStamp) {
+      if(!cached.hasManaged) return cached.value
+      const usageRows=typeof this.source?.usage==='function' ? (this.source.usage() || []) : []
+      const usageStamp=`${usageRows.length}:${this.source?.usageSize ?? ''}:${this.source?.usageMtime ?? ''}:${this.source?.usageOffset ?? ''}`
+      if(cached.usageRef===usageRows && cached.usageStamp===usageStamp) return cached.value
+      const val=this._computeManagedAudit(cached.managed,usageRows)
+      this._managedAuditCache={dbStamp,hasManaged:true,managed:cached.managed,usageRef:usageRows,usageStamp,value:val}
+      return val
+    }
+    const managed=l.db.prepare("SELECT id,gateway_key_id,provider,model,account,session_id,request_count,state FROM task_runs WHERE gateway_key_id IS NOT NULL OR state='reconciling'").all()
+    if(!managed.length) {
+      const zero={unauthorized_charges:0,unverified_runs:0}
+      if(dbStamp) this._managedAuditCache={dbStamp,hasManaged:false,managed:[],usageRef:null,usageStamp:'',value:zero}
+      return zero
+    }
+    const usageRows=typeof this.source?.usage==='function' ? (this.source.usage() || []) : []
+    const usageStamp=`${usageRows.length}:${this.source?.usageSize ?? ''}:${this.source?.usageMtime ?? ''}:${this.source?.usageOffset ?? ''}`
+    const val=this._computeManagedAudit(managed,usageRows)
+    if(dbStamp) this._managedAuditCache={dbStamp,hasManaged:true,managed,usageRef:usageRows,usageStamp,value:val}
+    return val
+  }
+  unauthorizedChargesCount() {
+    return this.auditManagedRuns().unauthorized_charges
+  }
   dashboard() {
     const l=this.ledger
     const policy=this.policy()
     let dbStamp=''
     try {
-      const tc=l.db.prepare('SELECT total_changes() AS c').get()?.c ?? 0
-      const dv=l.db.prepare('PRAGMA data_version').get()?.data_version ?? 0
-      dbStamp=`${tc}:${dv}:${JSON.stringify(policy.poolConcurrency || {})}:${Object.keys(this.source?.probes || {}).length}`
+      const baseStamp=typeof l.dbStamp==='function'
+        ? l.dbStamp()
+        : `${l.db.prepare('SELECT total_changes() AS c').get()?.c ?? 0}:${l.db.prepare('PRAGMA data_version').get()?.data_version ?? 0}`
+      dbStamp=`${baseStamp}:${JSON.stringify(policy.poolConcurrency || {})}:${Object.keys(this.source?.probes || {}).length}`
     } catch {}
     const nowMs=Date.now()
     if(dbStamp && this.dashboardCache.value && this.dashboardCache.stamp===dbStamp &&
@@ -4262,21 +4764,7 @@ export class Dispatcher {
       count(*) FILTER (WHERE actual_cost_usd IS NULL) AS unknown_runs FROM task_runs WHERE provider='codex-pool'`).get()
     const recommendation=this.recommend('dsh')
     const route=recommendation.candidates[0]
-    const usageByKey=new Map()
-    for(const row of this.source.usage()) {
-      if(!row.callerKeyId) continue
-      if(!usageByKey.has(row.callerKeyId)) usageByKey.set(row.callerKeyId,[])
-      usageByKey.get(row.callerKeyId).push(row)
-    }
-    let unauthorized_charges=0,unverified_runs=0
-    const managed=l.db.prepare("SELECT * FROM task_runs WHERE gateway_key_id IS NOT NULL OR state='reconciling'").all()
-    for(const run of managed) {
-      const rows=usageByKey.get(run.gateway_key_id) || []
-      const audit=auditRun(run,rows)
-      unauthorized_charges+=new Set(rows.filter(row=>!row.rejected && (success(row) || metered(row)) &&
-        outsideScope(row,run)).map(row=>row.requestId || row)).size
-      if((!audit.complete && (run.request_count>0 || rows.length>0)) || run.state==='reconciling') unverified_runs++
-    }
+    const {unauthorized_charges,unverified_runs}=this.auditManagedRuns()
     const reconciling_runs=l.db.prepare("SELECT count(*) AS n FROM task_runs WHERE state='reconciling'").get().n
     const quarantined_today=listTodayQuarantined(l.db)
     const node_agent_usage=this.nodes.usageMatrix()
@@ -4285,10 +4773,14 @@ export class Dispatcher {
       route_status:recommendation.code,unauthorized_charges,unverified_runs,reconciling_runs,route_decisions:recommendation.traces,
       quarantined_today,pool_concurrency:policy.poolConcurrency,node_agent_usage,nodes}
     if(dbStamp) {
-      let postTc=null
-      try {postTc=l.db.prepare('SELECT total_changes() AS c').get()?.c ?? 0} catch {}
-      const finalStamp=postTc!==null
-        ? `${postTc}:${l.db.prepare('PRAGMA data_version').get()?.data_version ?? 0}:${JSON.stringify(policy.poolConcurrency || {})}:${Object.keys(this.source?.probes || {}).length}`
+      let finalBase=null
+      try {
+        finalBase=typeof l.dbStamp==='function'
+          ? l.dbStamp()
+          : `${l.db.prepare('SELECT total_changes() AS c').get()?.c ?? 0}:${l.db.prepare('PRAGMA data_version').get()?.data_version ?? 0}`
+      } catch {}
+      const finalStamp=finalBase!==null
+        ? `${finalBase}:${JSON.stringify(policy.poolConcurrency || {})}:${Object.keys(this.source?.probes || {}).length}`
         : dbStamp
       this.dashboardCache={stamp:finalStamp,liveRef:this.source?.live,at:Date.now(),value:val}
     }
@@ -4408,5 +4900,6 @@ export class Dispatcher {
     for(const job of jobs) job.ctl.abort()
     await Promise.allSettled(jobs.map(j=>j.done))
     await this.reconciling
+    try {this.nodes?.flushHeartbeats?.()} catch {}
   }
 }

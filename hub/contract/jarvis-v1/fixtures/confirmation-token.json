@@ -1,0 +1,60 @@
+[
+  {
+    "contract_version": "1.0",
+    "token_id": "tok-cfm-001-l2",
+    "task_id": "jtask-201-organize",
+    "step_id": "step-move-25-files",
+    "risk_level": "L2",
+    "action_scope": {
+      "capability_id": "mac.files.move",
+      "targets": [
+        "~/Desktop/report-2026-01.pdf",
+        "~/Desktop/report-2026-02.pdf"
+      ],
+      "summary": "将 25 个报告文件批量归档至 ~/Documents/Reports/2026/",
+      "irreversible": false,
+      "estimated_cost_usd": 0
+    },
+    "action_scope_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+    "target_device_id": "mac-primary",
+    "nonce": "nonce-l2-20261209-0001",
+    "issued_at": "2026-12-09T00:13:00Z",
+    "expires_at": "2026-12-09T00:18:00Z",
+    "single_use": true,
+    "fail_closed": true,
+    "confirmed_by": "owner",
+    "confirmation_device": "mac-primary",
+    "confirmed_at": "2026-12-09T00:13:05Z",
+    "signature_alg": "hmac-sha256",
+    "signature": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  },
+  {
+    "contract_version": "1.0",
+    "token_id": "tok-cfm-002-l3",
+    "task_id": "jtask-004-awaiting-confirm",
+    "step_id": "step-trash-downloads",
+    "risk_level": "L3",
+    "action_scope": {
+      "capability_id": "mac.files.trash",
+      "targets": [
+        "~/Downloads/old-installer-1.dmg",
+        "~/Downloads/old-installer-2.pkg"
+      ],
+      "summary": "将 ~/Downloads 中 12 个超过 30 天的旧安装包（共 1.8 GB）移入废纸篓",
+      "irreversible": true,
+      "estimated_cost_usd": 0
+    },
+    "action_scope_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "target_device_id": "mac-primary",
+    "nonce": "nonce-l3-20261209-0002",
+    "issued_at": "2026-12-09T00:13:03Z",
+    "expires_at": "2026-12-09T00:18:03Z",
+    "single_use": true,
+    "fail_closed": true,
+    "confirmed_by": "owner",
+    "confirmation_device": "android-primary",
+    "confirmed_at": "2026-12-09T00:13:19Z",
+    "signature_alg": "ed25519",
+    "signature": "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+  }
+]

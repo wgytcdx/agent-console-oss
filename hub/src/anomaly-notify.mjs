@@ -2,7 +2,7 @@ import os from 'node:os'
 import path from 'node:path'
 import {now,privateJson} from './config.mjs'
 import {identityLabels} from './identity.mjs'
-import {sendPluggableWebhook} from './webhook-notify.mjs'
+import {resolveWebhookNotifyConfig,sendPluggableWebhook} from './webhook-notify.mjs'
 
 const feishuBase='https://open.feishu.cn/open-apis'
 const defaultChatId=process.env.AGENT_CONSOLE_FEISHU_CHAT_ID || ''
@@ -182,6 +182,46 @@ export class AnomalyNotify {
       `• 问题简述：${summary}`,
       `• 处理责任方：${owner}`
     ].join('\n')
+  }
+
+  hasDigestChannel() {
+    if(this.enabled && this.chatId) return true
+    if(this.sweepNotify && typeof this.sweepNotify.notifyText==='function') return true
+    return resolveWebhookNotifyConfig(this.cfg).enabled
+  }
+
+  async sendDigest(text,{uuid=null,meta={}}={}) {
+    const cleanText=String(text || '').trim()
+    if(!cleanText) throw new Error('异常摘要消息内容为空')
+
+    if(this.enabled && this.chatId) {
+      const sent=await this.sendChatText(cleanText,uuid || undefined)
+      if(!sent) throw new Error('飞书群异常摘要发送未完成')
+      return {sent:true,configured:true,channel:'feishu_room'}
+    }
+    if(this.sweepNotify && typeof this.sweepNotify.notifyText==='function') {
+      const sent=await this.sweepNotify.notifyText(cleanText,uuid || undefined)
+      if(!sent) throw new Error('飞书巡检通道异常摘要发送未完成')
+      return {sent:true,configured:true,channel:'sweep_feishu'}
+    }
+    const webhookCfg=resolveWebhookNotifyConfig(this.cfg)
+    if(webhookCfg.enabled) {
+      const res=await sendPluggableWebhook(cleanText,this.cfg,{
+        meta:{event:'anomaly.digest',...meta},
+        fetchImpl:this.request
+      })
+      if(!res?.sent) throw new Error('Webhook 异常摘要发送未完成')
+      return {sent:true,configured:true,channel:'webhook'}
+    }
+    if(this.enabled && !this.chatId) {
+      throw new Error('飞书群 ID 未配置')
+    }
+    return {
+      sent:false,
+      configured:false,
+      channel:null,
+      error:'未配置 AnomalyNotify / 飞书或 Webhook 通知通道'
+    }
   }
 
   async check(view) {

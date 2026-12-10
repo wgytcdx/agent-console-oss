@@ -1,6 +1,6 @@
 {
   "name": "agent-console-win-worker",
-  "version": "0.13.6",
+  "version": "0.15.0",
   "license": "MIT",
   "private": true,
   "type": "module",

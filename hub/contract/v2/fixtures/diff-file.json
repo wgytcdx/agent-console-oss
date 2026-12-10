@@ -1,0 +1,14 @@
+{
+  "contract_version": "2.0",
+  "path": "hub/src/worktree.mjs",
+  "old_path": null,
+  "base_head": "fd9fe11a2b3c4d5e6f708192a3b4c5d6e7f80910",
+  "status": "M",
+  "additions": 3,
+  "deletions": 1,
+  "untracked": false,
+  "binary": false,
+  "truncated": false,
+  "bytes": 389,
+  "diff": "diff --git a/hub/src/worktree.mjs b/hub/src/worktree.mjs\nindex 1234567..89abcdef 100644\n--- a/hub/src/worktree.mjs\n+++ b/hub/src/worktree.mjs\n@@ -10,4 +10,6 @@ export function diffWorktree(task, workspace, opts = {}) {\n-  const maxBytes = opts.maxBytes ?? 65536\n+  const maxBytes = opts.maxBytes ?? 65536\n+  // Per-file v2 API uses listWorktreeDiffFiles / getWorktreeFileDiff without 64 KiB cap\n+  return runDiff(task, workspace, { ...opts, maxBytes })\n }\n"
+}

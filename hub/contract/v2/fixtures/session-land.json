@@ -1,0 +1,12 @@
+{
+  "contract_version": "2.0",
+  "ok": true,
+  "session_id": "pty-sess-001",
+  "state": "landed_local",
+  "landed_commit": "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
+  "branch": "main",
+  "tests_ran": true,
+  "tests_skipped": false,
+  "already_landed": false,
+  "summary": "已固化未提交改动、通过仓库单测门禁并合入本地 main（未推送远端）"
+}

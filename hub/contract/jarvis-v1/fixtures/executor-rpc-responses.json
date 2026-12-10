@@ -1,0 +1,53 @@
+[
+  {
+    "jsonrpc": "2.0",
+    "id": "rpc-req-001",
+    "result": {
+      "status": "heartbeat_ack",
+      "progress_percent": 100,
+      "current_step": "心跳已记录（隔离通道，不击穿任务列表缓存）",
+      "reversible_snapshot_id": null,
+      "artifacts": [],
+      "quota_usage": null,
+      "audit_summary": "mac-local-executor heartbeat ok"
+    },
+    "error": null
+  },
+  {
+    "jsonrpc": "2.0",
+    "id": "rpc-req-002",
+    "result": {
+      "status": "completed",
+      "progress_percent": 100,
+      "current_step": "已完成文件整理并生成逆向回滚快照",
+      "reversible_snapshot_id": "snap-move-20261209-001",
+      "artifacts": [
+        {
+          "id": "art-move-manifest",
+          "kind": "report",
+          "storage_ref": "outputs/jtask-201-organize/move-manifest.json",
+          "sha256": "7777777777777777777777777777777777777777777777777777777777777777",
+          "size_bytes": 512,
+          "mime_type": "application/json"
+        }
+      ],
+      "quota_usage": null,
+      "audit_summary": "L2 文件整理完成，支持一键回滚 snap-move-20261209-001"
+    },
+    "error": null
+  },
+  {
+    "jsonrpc": "2.0",
+    "id": "rpc-req-004",
+    "result": null,
+    "error": {
+      "code": -32003,
+      "message": "执行器本地二次校验拒绝：L3 删除动作缺少有效且未过期的确认令牌",
+      "data": {
+        "capability_id": "mac.files.trash",
+        "risk_level": "L3",
+        "fail_closed": true
+      }
+    }
+  }
+]

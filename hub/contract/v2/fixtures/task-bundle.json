@@ -1,0 +1,161 @@
+{
+  "contract_version": "2.0",
+  "task": {
+    "id": "task-code-001",
+    "parent_id": null,
+    "title": "开发·落地 Hub API v2 双通道契约与单测",
+    "description": "建立 hub/contract/v2/ 单一事实源 Schema 与黄金样例固件，并补齐零外部依赖校验器与单元测试。",
+    "acceptance_criteria": "12 组 $defs 与全部黄金固件 100% 通过校验，破坏必填字段与错误类型必被拦截，release:check 绿灯。",
+    "status": "待验收",
+    "task_type": "general",
+    "task_scope": "mine",
+    "assignee": "codex",
+    "lead": "whale",
+    "execution_node": "mac",
+    "repository": "/Users/example/projects/agent-console",
+    "worktree_path": "/Users/example/agent-console/hub/workspaces/task-code-001/repository",
+    "branch": "agent-task/task-code-001",
+    "base_head": "fd9fe11a2b3c4d5e6f708192a3b4c5d6e7f80910",
+    "run_id": null,
+    "run_state": "settled",
+    "waiting_on": "待验收",
+    "blocker_detail": null,
+    "paused_at": null,
+    "active_provider": "codex",
+    "active_model": "auto/gpt-6.2-sol",
+    "execution_model": "auto/gpt-6.2-sol",
+    "manual_model": null,
+    "model_source": "route",
+    "status_version": 6,
+    "reject_count": 0,
+    "auto_approve": false,
+    "auto_release": false,
+    "duration_seconds": 184.5,
+    "tokens_known": 42810,
+    "actual_cost_usd": 0.0,
+    "artifacts": [
+      "REPLY.md",
+      "outputs/contract-summary.md"
+    ],
+    "alice_note": null,
+    "pending_question": null,
+    "media_previews": [],
+    "ops_badge": {
+      "text": "副本里改的，不用重启 · 已查",
+      "tone": "ok",
+      "code": "worktree_pending",
+      "detail": "检查 3/3 项通过"
+    },
+    "heartbeat_at": null,
+    "created_at": "2026-12-08T05:50:00.000Z",
+    "updated_at": "2026-12-08T06:28:15.000Z"
+  },
+  "checks": [
+    {
+      "name": "产物已提交",
+      "status": "pass",
+      "detail": "2 项产物"
+    },
+    {
+      "name": "改动非空",
+      "status": "pass",
+      "detail": "未检出空交付"
+    },
+    {
+      "name": "最近运行成功",
+      "status": "pass",
+      "detail": "最近一次执行已正常结算"
+    }
+  ],
+  "collaboration": {
+    "blind": false,
+    "review": true,
+    "sides": [],
+    "managed_job": false,
+    "state": "审查通过",
+    "resolution": null,
+    "next_guide": "只读二审零阻断，可直接验收或按需落仓。",
+    "jobs": [
+      {
+        "id": "job-review-001",
+        "kind": "review",
+        "label": "Codex 只读审查",
+        "assignee": "codex-review",
+        "round": 1,
+        "status": "已通过",
+        "updated_at": "2026-12-08T06:28:00.000Z",
+        "duration_seconds": 28.4,
+        "tokens_known": 9120,
+        "verdict": {
+          "blockers": [],
+          "suggestions": [
+            "可在 Phase 2 同步脚本中顺带校验 CONTRACT_VERSION 与 schema const 一致"
+          ]
+        }
+      }
+    ]
+  },
+  "manifest": {
+    "summary": {
+      "total_entries": 2,
+      "package_count": 0,
+      "default_expanded": true
+    },
+    "packages": [],
+    "entries": [
+      {
+        "name": "REPLY.md",
+        "kind": "markdown",
+        "size_bytes": 2410,
+        "mime_type": "text/markdown",
+        "modified_at": "2026-12-08T06:26:50.000Z"
+      },
+      {
+        "name": "outputs/contract-summary.md",
+        "kind": "markdown",
+        "size_bytes": 1180,
+        "mime_type": "text/markdown",
+        "modified_at": "2026-12-08T06:26:48.000Z"
+      }
+    ]
+  },
+  "diff_summary": {
+    "base_head": "fd9fe11a2b3c4d5e6f708192a3b4c5d6e7f80910",
+    "changed_files": 5,
+    "additions": 412,
+    "deletions": 18,
+    "total_bytes": 19456,
+    "truncated": false
+  },
+  "events": [
+    {
+      "id": 101,
+      "task_id": "task-code-001",
+      "actor": "admin",
+      "event": "新建任务",
+      "detail": "指派给 codex（节点 mac）",
+      "ts": "2026-12-08T05:50:00.000Z"
+    },
+    {
+      "id": 102,
+      "task_id": "task-code-001",
+      "actor": "hub",
+      "event": "开始执行",
+      "detail": "挂载隔离 Worktree agent-task/task-code-001",
+      "ts": "2026-12-08T05:50:04.000Z"
+    },
+    {
+      "id": 103,
+      "task_id": "task-code-001",
+      "actor": "codex",
+      "event": "待验收",
+      "detail": "已完成契约与单测校验",
+      "ts": "2026-12-08T06:27:00.000Z"
+    }
+  ],
+  "outputs": {
+    "progress": "[06:26:50] All 12 schema definitions and golden fixtures verified.\n",
+    "log": "node --test hub/test/p1-contract-v2.test.mjs -> 100% pass\n",
+    "reply": "已完成 Hub API v2 单一事实源 Schema、12 组黄金固件与零依赖校验器。"
+  }
+}
