@@ -896,7 +896,23 @@ function updateAuthBadge() {
   const avCircle=get('avatar-circle'), avMenuCircle=get('avatar-menu-circle'), avInit=get('avatar-initial'), avDot=get('avatar-dot')
   const avTitle=get('avatar-role-title'), avSub=get('avatar-role-sub')
   const down=liveSocketState==='down'
-  if(authMode==='exec' || authMode==='readonly') {
+  const isAuthed = authMode==='exec' || authMode==='readonly'
+  document.body.classList.toggle('is-locked', !isAuthed)
+  const makeGuestGlyph = () => {
+    const ns = 'http://www.w3.org/2000/svg'
+    const svg = document.createElementNS(ns, 'svg')
+    svg.setAttribute('viewBox', '0 0 24 24')
+    svg.setAttribute('aria-hidden', 'true')
+    const p1 = document.createElementNS(ns, 'path')
+    p1.setAttribute('d', 'M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2')
+    const c1 = document.createElementNS(ns, 'circle')
+    c1.setAttribute('cx', '12')
+    c1.setAttribute('cy', '7')
+    c1.setAttribute('r', '4')
+    svg.append(p1, c1)
+    return svg
+  }
+  if(isAuthed) {
     const isExec=authMode==='exec'
     const base=isExec ? '全功能工作台' : '只读浏览'
     badge.className=down ? 'tag s-warn' : (isExec ? 'tag s-ok' : 'tag s-info')
@@ -910,9 +926,9 @@ function updateAuthBadge() {
     if(notifWrap) {notifWrap.hidden=false; renderNotifCenter()}
     const adminName=agentLabel('admin')
     const glyph=isExec ? (Array.from(adminName)[0] || '管') : '览'
-    if(avInit) avInit.textContent=glyph
+    if(avInit) avInit.replaceChildren(document.createTextNode(glyph))
     if(avMenuCircle) {
-      avMenuCircle.textContent=glyph
+      avMenuCircle.replaceChildren(document.createTextNode(glyph))
       avMenuCircle.className=`avatar-circle lg${isExec?'':' is-ro'}`
     }
     if(avCircle) avCircle.className=`avatar-circle${isExec?'':' is-ro'}`
@@ -929,8 +945,8 @@ function updateAuthBadge() {
     const obBtn=get('open-onboarding-btn')
     if(obBtn) obBtn.hidden=true
     if(notifWrap) {notifWrap.hidden=true; const p=get('notif-panel'); if(p) p.hidden=true}
-    if(avInit) avInit.textContent='未'
-    if(avMenuCircle) {avMenuCircle.textContent='未'; avMenuCircle.className='avatar-circle lg is-off'}
+    if(avInit) avInit.replaceChildren(makeGuestGlyph())
+    if(avMenuCircle) {avMenuCircle.replaceChildren(makeGuestGlyph()); avMenuCircle.className='avatar-circle lg is-off'}
     if(avCircle) avCircle.className='avatar-circle is-off'
     if(avDot) avDot.className='avatar-dot'
     if(avTitle) avTitle.textContent='未连接会话'

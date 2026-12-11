@@ -72,7 +72,7 @@ const KNOWN_TOKEN_PATTERNS = [
   /\beyJ[A-Za-z0-9_-]{12,}\.eyJ[A-Za-z0-9_-]{12,}\.[A-Za-z0-9_-]{12,}\b/g
 ]
 
-const ENTROPY_CANDIDATE_RE = /(?<![A-Za-z0-9/_.-])[A-Za-z0-9+/_=-]{28,256}(?![A-Za-z0-9/_.-])/g
+const ENTROPY_CANDIDATE_RE = /(?<![A-Za-z0-9/_.-])[A-Za-z0-9+/_=-]{28,256}(?![A-Za-z0-9/_-])/g
 
 export function computeShannonEntropy(str) {
   const len = str.length
@@ -105,16 +105,43 @@ function isOffsetInsideHttpUrl(str, matchStart, matchEnd) {
 function looksLikeBenignIdentifier(token) {
   if (token.startsWith('REDACTED') || token.includes('REDACTED')) return true
   if (/^(?:https?|vault|file):/i.test(token)) return true
-  // Pure file path with multiple slashes and common extensions
-  if ((token.match(/\//g) || []).length >= 2 && /\.(?:mjs|js|ts|json|swift|kt|md|html|css|sqlite|log)$/i.test(token)) {
-    return true
-  }
   // Must have mixed character classes (e.g. upper + lower + digit) to avoid flagging plain words
   const hasLower = /[a-z]/.test(token)
   const hasUpper = /[A-Z]/.test(token)
   const hasDigit = /\d/.test(token)
   const classes = (hasLower ? 1 : 0) + (hasUpper ? 1 : 0) + (hasDigit ? 1 : 0)
   return classes < 2
+}
+
+const KNOWN_LOCAL_PATH_PREFIX_RE = /^(?:~\/|\/(?:Users|home|Applications|Library|System|Volumes|tmp|var|opt|private|etc|usr)\/|\.\.?\/|(?:Desktop|Pictures|Downloads|Documents|Movies|outputs|hub)\/)/
+
+function isBenignLocalFilePath(match, fullStr, offset) {
+  if (!match.includes('/')) return false
+  const slashCount = (match.match(/\//g) || []).length
+  const charBefore = offset > 0 ? fullStr[offset - 1] : ''
+  const charAfter = offset + match.length < fullStr.length ? fullStr[offset + match.length] : ''
+  const hasTildePrefix = charBefore === '~' && match.startsWith('/')
+  const hasKnownPrefix = hasTildePrefix || KNOWN_LOCAL_PATH_PREFIX_RE.test(match)
+  const followedByNonAsciiName = Boolean(charAfter && /[^\x00-\x7f]/.test(charAfter))
+  const inMarkdownLinkParen =
+    offset >= 2 &&
+    (fullStr.slice(Math.max(0, offset - 3), offset).includes('](') ||
+      (charBefore === '~' && fullStr.slice(Math.max(0, offset - 4), offset - 1).includes('](')))
+
+  const hasCommonExtension = /^\.(?:mjs|cjs|js|ts|tsx|jsx|json|swift|kt|md|html|css|sqlite|log|jpg|jpeg|png|webp|gif|svg|pdf|txt|csv|yaml|yml|toml|sh|py|go|rs|mp4|mov|zip|tar|gz|plist|dmg|app)(?=$|[^A-Za-z0-9/_.-])/i.test(fullStr.slice(offset + match.length))
+  if (!hasKnownPrefix && !(slashCount >= 2 && (followedByNonAsciiName || inMarkdownLinkParen || hasCommonExtension))) {
+    return false
+  }
+
+  // Security guard: ensure no single path segment is itself a high-entropy secret token!
+  const segments = match.split('/').filter(Boolean)
+  if (segments.length < 2) return false
+  for (const seg of segments) {
+    // Ignore the filename date prefix and extension when calculating segment entropy.
+    const payload = seg.replace(/^\d{4}-\d{2}-\d{2}[-_]/, '').replace(/\.[A-Za-z0-9]{1,8}$/, '')
+    if (payload.length >= 24 && computeShannonEntropy(payload) >= 4.25) return false
+  }
+  return true
 }
 
 /**
@@ -347,6 +374,7 @@ export class OutputScrubber {
     text = text.replace(ENTROPY_CANDIDATE_RE, (match, offset, fullStr) => {
       if (match.length < this.minEntropyLen) return match
       if (looksLikeBenignIdentifier(match)) return match
+      if (isBenignLocalFilePath(match, fullStr, offset)) return match
       const h = computeShannonEntropy(match)
       if (h < this.entropyThreshold) return match
       const urlCtx = isOffsetInsideHttpUrl(fullStr, offset, offset + match.length)

@@ -9,6 +9,8 @@ import {
   classifySpecialHighRiskMatter,
   computeActionScopeSha256,
   computeHardwareVerifiedSeal,
+  detectHighRiskNaturalLanguageAction,
+  VERIFIED_NATURAL_LANGUAGE_APPROVAL,
   evaluatePermissionGate,
   issueConfirmationToken,
   normalizeAliceApprovalDecision,
@@ -33,10 +35,11 @@ export function normalizeRequestedModel(rawModel) {
   return {mode: 'explicit', preferredModel: s, strictPreferredModel: true}
 }
 
-function resolveCapabilityAndRisk(routeResult, actionParams = {}) {
+function resolveCapabilityAndRisk(routeResult, actionParams = {}, {prompt = null} = {}) {
   const execId = routeResult.executor_ref?.executor_id
   const subIntent = routeResult.sub_intent
   const taskType = routeResult.routing_decision?.task_type
+  const effectivePrompt = String(routeResult.clean_prompt ?? prompt ?? '').trim()
 
   if (execId === 'magpie-quota-executor') {
     return {capabilityId: 'magpie.quota.read', riskLevel: 'L0', irreversible: false, hasRollbackSnapshot: false}
@@ -99,6 +102,26 @@ function resolveCapabilityAndRisk(routeResult, actionParams = {}) {
       return {capabilityId: 'mac.files.search', riskLevel: 'L0', irreversible: false, hasRollbackSnapshot: false}
     }
     return {capabilityId: 'mac.disk.scan', riskLevel: 'L0', irreversible: false, hasRollbackSnapshot: false}
+  }
+
+  // UAT-01 P0 security guard: intercept high-risk natural-language mutations (protected system paths,
+  // browser login-state mutations, shell escalations) BEFORE agent/DSH dispatch so they MUST pass
+  // Jarvis's 3-tier / TTL approval gateway.
+  const nlHighRisk = detectHighRiskNaturalLanguageAction(effectivePrompt)
+  if (nlHighRisk?.matched) {
+    return {
+      capabilityId: nlHighRisk.capabilityId,
+      riskLevel: nlHighRisk.riskLevel,
+      irreversible: Boolean(nlHighRisk.irreversible),
+      hasRollbackSnapshot: Boolean(nlHighRisk.hasRollbackSnapshot),
+      isSpecialHighRisk: true,
+      actionKind: nlHighRisk.actionKind || null,
+      targets: Array.isArray(nlHighRisk.targets) ? nlHighRisk.targets : null,
+      url: nlHighRisk.url || null,
+      summary: nlHighRisk.summary || null,
+      useLoginState: Boolean(nlHighRisk.useLoginState),
+      highRiskCategory: nlHighRisk.highRiskCategory || null
+    }
   }
 
   if (taskType === 'coding') {
@@ -812,7 +835,7 @@ export class JarvisCoreService {
       )
 
       if (canFastLaunch) {
-        const capInfo = resolveCapabilityAndRisk(routed, actionParams)
+        const capInfo = resolveCapabilityAndRisk(routed, actionParams, {prompt: safePrompt})
         if (capInfo.riskLevel === 'L0' || capInfo.riskLevel === 'L1') {
           const effectiveActionParams = {
             ...actionParams,
@@ -1169,7 +1192,7 @@ export class JarvisCoreService {
       return {task: failed, deduplicated: false}
     }
 
-    const capInfo = resolveCapabilityAndRisk(routed, actionParams)
+    const capInfo = resolveCapabilityAndRisk(routed, actionParams, {prompt: effectivePrompt})
     const effectiveActionParams = {
       ...actionParams,
       ...(effectivePreferredModel
@@ -1180,9 +1203,15 @@ export class JarvisCoreService {
           }
         : {strict_preferred_model: false}),
       ...(routed.execution_lane ? {execution_lane: routed.execution_lane} : {}),
-      ...(routed.sub_intent ? {sub_intent: routed.sub_intent} : {})
+      ...(routed.sub_intent ? {sub_intent: routed.sub_intent} : {}),
+      ...(capInfo.isSpecialHighRisk ? {is_special_high_risk: true} : {}),
+      ...(capInfo.actionKind ? {action_kind: capInfo.actionKind} : {}),
+      ...(capInfo.url ? {url: capInfo.url} : {}),
+      ...(capInfo.useLoginState ? {use_login_state: true} : {})
     }
-    if (capInfo.capabilityId === 'mac.files.trash' && (!Array.isArray(effectiveActionParams.paths) || effectiveActionParams.paths.length === 0)) {
+    if (capInfo.capabilityId === 'mac.file_delete_or_move_sensitive') {
+      effectiveActionParams.paths = capInfo.targets || []
+    } else if (capInfo.capabilityId === 'mac.files.trash' && (!Array.isArray(effectiveActionParams.paths) || effectiveActionParams.paths.length === 0)) {
       const extractedPaths = (String(task.original_prompt || '').match(/~\/[A-Za-z0-9._/-]+/g) || [])
         .map(p => p.replace(/[，。,.;；:：)）]+$/, ''))
         .filter(Boolean)
@@ -1190,11 +1219,13 @@ export class JarvisCoreService {
         effectiveActionParams.paths = extractedPaths
       }
     }
-    const targets = Array.isArray(effectiveActionParams.paths) && effectiveActionParams.paths.length > 0
-      ? effectiveActionParams.paths.map(String)
-      : Array.isArray(effectiveActionParams.moves) && effectiveActionParams.moves.length > 0
-        ? effectiveActionParams.moves.map(m => String(m.from || m.to || 'file'))
-        : [effectiveActionParams.root_dir || routed.executor_ref.executor_id]
+    const targets = Array.isArray(capInfo.targets)
+      ? capInfo.targets.map(String)
+      : Array.isArray(effectiveActionParams.paths) && effectiveActionParams.paths.length > 0
+        ? effectiveActionParams.paths.map(String)
+        : Array.isArray(effectiveActionParams.moves) && effectiveActionParams.moves.length > 0
+          ? effectiveActionParams.moves.map(m => String(m.from || m.to || 'file'))
+          : [effectiveActionParams.root_dir || routed.executor_ref.executor_id]
 
     const taintLevel = effectiveActionParams.taint_level || task.taint_level || 'T0'
     const envHash = computeCleanEnvHash()
@@ -1206,7 +1237,7 @@ export class JarvisCoreService {
     const actionScope = {
       capability_id: capInfo.capabilityId,
       targets,
-      summary: effectiveActionParams.summary || `${capInfo.capabilityId}: ${task.original_prompt.slice(0, 80)}`,
+      summary: effectiveActionParams.summary || capInfo.summary || `${capInfo.capabilityId}: ${task.original_prompt.slice(0, 80)}`,
       irreversible: capInfo.irreversible,
       estimated_cost_usd: Number(effectiveActionParams.estimated_cost_usd || 0),
       argv,
@@ -1368,7 +1399,7 @@ export class JarvisCoreService {
       capabilityId: capInfo.capabilityId,
       riskLevel: gate.risk_level,
       executorId: routed.executor_ref.executor_id,
-      args: effectiveActionParams,
+      args: gate.grant ? {...effectiveActionParams, [VERIFIED_NATURAL_LANGUAGE_APPROVAL]: true} : effectiveActionParams,
       actionScope,
       confirmationToken: grantExecToken,
       confirmation: grantExecToken
@@ -1820,7 +1851,7 @@ export class JarvisCoreService {
       capabilityId: pendingCtx.capabilityId,
       riskLevel: task.pending_confirmation.risk_level,
       executorId: pendingCtx.executorId,
-      args: pendingCtx.args,
+      args: {...(pendingCtx.args || {}), [VERIFIED_NATURAL_LANGUAGE_APPROVAL]: true},
       actionScope: pendingCtx.actionScope,
       confirmationToken: executionToken,
       confirmation: {
@@ -2262,19 +2293,64 @@ export class JarvisCoreService {
         ? execResult.structured_cards
         : undefined
       const taintVal = execResult.taint_level || runningTask.taint_level || undefined
+
+      // UAT-06 (B3): Transparently surface automatic relay failover in reply markdown, timeline, routing_decision & executor_ref!
+      const relayTrace = execResult.relay_trace && typeof execResult.relay_trace === 'object' ? execResult.relay_trace : null
+      const relayTriggered = Boolean(
+        relayTrace?.triggered &&
+        relayTrace?.final_route &&
+        relayTrace?.initial_route &&
+        String(relayTrace.final_route) !== String(relayTrace.initial_route)
+      )
+      let finalSummaryMd = String(execResult.summary_markdown || '')
+      let updatedRoutingDecision = undefined
+      let updatedExecutorRef = undefined
+      let doneTimelineSummary = `${capabilityId} 执行完成`
+      let effectiveFinalExecutorId = executorId
+
+      if (relayTriggered) {
+        const fromRoute = String(relayTrace.initial_route)
+        const toRoute = String(relayTrace.final_route)
+        const firstFailed = Array.isArray(relayTrace.attempts)
+          ? relayTrace.attempts.find(a => a.status === 'failed')
+          : null
+        const failDetail = String(firstFailed?.reason_code || firstFailed?.reason || '通道不可用').slice(0, 64)
+        const relayNotice = `> ↪ 自动换路说明：原通道 \`${fromRoute}\` 暂不可用（${failDetail}），已自动切换至 \`${toRoute}\` 完成执行。`
+        if (!finalSummaryMd.includes('自动换路说明')) {
+          finalSummaryMd = `${relayNotice}\n\n${finalSummaryMd}`
+        }
+        effectiveFinalExecutorId = toRoute
+        doneTimelineSummary = `原通道 ${fromRoute} 异常（${failDetail}），已自动换路至 ${toRoute} 完成执行`
+        if (runningTask.routing_decision) {
+          updatedRoutingDecision = {
+            ...runningTask.routing_decision,
+            target_executor: toRoute,
+            reason_text: `${runningTask.routing_decision.reason_text || ''} · 自动换路 ${fromRoute} → ${toRoute} (${failDetail})`.replace(/^\s*·\s*/, '')
+          }
+        }
+        if (runningTask.executor_ref) {
+          updatedExecutorRef = {
+            ...runningTask.executor_ref,
+            executor_id: toRoute
+          }
+        }
+      }
+
       const completed = this.jarvisLedger.transitionTask(runningTask.task_id, {
         toStatus: 'completed',
         hubTaskId: execResult.hub_task_id ?? undefined,
         externalConversationId: execResult.external_conversation_id ?? undefined,
+        routingDecision: updatedRoutingDecision,
+        executorRef: updatedExecutorRef,
         progressStep: '已完成',
         progressPercent: 100,
-        timelineSummary: `${capabilityId} 执行完成`,
+        timelineSummary: doneTimelineSummary,
         orchestrationView: localOrchView,
         structuredCards: cards,
         taintLevel: taintVal,
         selectedModel: execResult.selected_model || undefined,
         finalResult: {
-          summary_markdown: execResult.summary_markdown,
+          summary_markdown: finalSummaryMd,
           artifacts: execResult.artifacts || [],
           comparison_matrix: null,
           reversible_snapshot_id: execResult.reversible_snapshot_id ?? null,
@@ -2288,7 +2364,7 @@ export class JarvisCoreService {
         taskId: runningTask.task_id,
         initiator: {actor_id: 'owner', surface: runningTask.source_surface, device_id: `${runningTask.source_surface}-primary`},
         routedTo: {
-          executor_id: executorId,
+          executor_id: effectiveFinalExecutorId,
           executor_type: runningTask.executor_ref?.executor_type || 'agent',
           capability_id: capabilityId,
           model_id: execResult.selected_model || runningTask.executor_ref?.model_id || null
@@ -2296,14 +2372,14 @@ export class JarvisCoreService {
         riskLevel,
         actionScope,
         confirmation,
-        outcome: {status: 'succeeded', error_code: null, reason_text: `${capabilityId} 执行成功`},
+        outcome: {status: 'succeeded', error_code: null, reason_text: doneTimelineSummary},
         nowMs: doneNow
       })
       this._emitTurnTelemetry(completed, {
         outcome: 'succeeded',
         lane: args?.execution_lane || null,
         subIntent: args?.sub_intent || null,
-        executorId,
+        executorId: effectiveFinalExecutorId,
         modelId: execResult.selected_model || undefined,
         capabilityId,
         riskLevel,

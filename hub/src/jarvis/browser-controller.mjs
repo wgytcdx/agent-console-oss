@@ -465,8 +465,18 @@ export class JarvisBrowserController {
     const fieldKeysJoined = Object.keys(fieldsObj).join(' ')
     const combinedSignalText = `${urlStr} ${effectiveUrlStr} ${selectorText} ${fieldKeysJoined} ${String(params.FieldName || '')}`
 
+    const usesLoginState = Boolean(
+      params.use_login_state ||
+      params.useLoginState ||
+      params.touches_login_state ||
+      params.touchesLoginState ||
+      params.login_mutation ||
+      params.loginMutation
+    )
+    const usesLiveBrowser = Boolean(params.use_live_browser || params.useLiveBrowser)
+
     const touchesCredentialsOrLogin =
-      Boolean(params.touches_login_state || params.login_mutation) ||
+      usesLoginState ||
       CREDENTIAL_OR_LOGIN_RE.test(fieldKeysJoined) ||
       CREDENTIAL_OR_LOGIN_RE.test(selectorText) ||
       (action !== 'read_page' && action !== 'open_url' && action !== 'screenshot' && (CREDENTIAL_OR_LOGIN_RE.test(parsedUrl.pathname) || CREDENTIAL_OR_LOGIN_RE.test(effectiveUrl.pathname)))
@@ -483,22 +493,24 @@ export class JarvisBrowserController {
     let highRiskReasons = []
     let downloadPlan = null
 
-    if (action === 'open_url' || action === 'read_page') {
-      if (params.use_live_browser && CREDENTIAL_OR_LOGIN_RE.test(parsedUrl.pathname)) {
+    if (action === 'open_url' || action === 'read_page' || action === 'screenshot') {
+      if (usesLoginState || (usesLiveBrowser && CREDENTIAL_OR_LOGIN_RE.test(parsedUrl.pathname))) {
         riskLevel = 'L2'
         requiresConfirmation = true
         isSpecialHighRisk = true
-        highRiskReasons = ['browser_live_profile_auth_route']
+        highRiskReasons = [usesLoginState ? 'browser_login_state_access' : 'browser_live_profile_auth_route']
       } else {
-        riskLevel = 'L0'
+        riskLevel = action === 'screenshot' ? 'L1' : 'L0'
         requiresConfirmation = false
       }
-    } else if (action === 'screenshot') {
-      riskLevel = 'L1'
-      requiresConfirmation = false
     } else if (action === 'download') {
       downloadPlan = this.resolveDownloadDestination(params, parsedUrl)
-      if (downloadPlan.inside_remembered_safe_dir && !params.require_approval) {
+      if (usesLoginState) {
+        riskLevel = 'L2'
+        requiresConfirmation = true
+        isSpecialHighRisk = true
+        highRiskReasons.push('browser_login_state_download')
+      } else if (downloadPlan.inside_remembered_safe_dir && !params.require_approval) {
         riskLevel = 'L1'
         requiresConfirmation = false
       } else {
@@ -526,6 +538,8 @@ export class JarvisBrowserController {
         summary: combinedSignalText,
         url: urlStr,
         selector: selectorText,
+        useLoginState: usesLoginState,
+        touchesLoginState: touchesCredentialsOrLogin,
         explicitSpecialHighRisk: touchesHighRiskWebMutation ? true : null
       })
       if (touchesHighRiskWebMutation || matterCheck.is_special_high_risk) {

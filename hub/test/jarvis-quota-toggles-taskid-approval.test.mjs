@@ -108,7 +108,14 @@ test('1) Quota alert switches default to 7d-only and gate 5h / 7d / expiring lin
 
 test('2) Approval routing & phantom hallucination guard: 确认下载 SSNI-001 pops real tiered_approval_card with 允许', async t => {
   const rootDir = makeTmp(t, 'jarvis-approval-fix-')
-  fs.mkdirSync(path.join(rootDir, 'Movies'), {recursive: true})
+  const moviesDir = path.join(rootDir, 'Movies')
+  fs.mkdirSync(moviesDir, {recursive: true})
+  const statfsSync = fs.statfsSync
+  t.mock.method(fs, 'statfsSync', (target, ...options) => (
+    target === moviesDir
+      ? {bsize: 4096, bavail: (32 * 1024 ** 3) / 4096}
+      : statfsSync(target, ...options)
+  ))
 
   // 2A. Classification checks
   const dlConfirm = classifyButlerDispatchIntent('确认下载 SSNI-001')
@@ -172,31 +179,12 @@ test('2) Approval routing & phantom hallucination guard: 确认下载 SSNI-001 p
   })
   t.after(() => runtime.close())
 
-  // Inject a mock Magpie server that would try to hallucinate prose if called
-  let llmRound = 0
-  const mockMagpie = http.createServer((req, res) => {
-    llmRound += 1
-    const chunks = []
-    req.on('data', c => chunks.push(c))
-    req.on('end', () => {
-      res.writeHead(200, {'Content-Type': 'text/event-stream; charset=utf-8'})
-      res.write('data: {"choices":[{"delta":{"content":"现在调用 media_search_and_download，请在弹出的审批卡点「允许」。"}}]}\n\n')
-      res.end('data: [DONE]\n\n')
-    })
-  })
-  mockMagpie.listen(0, '127.0.0.1')
-  await once(mockMagpie, 'listening')
-  t.after(() => {
-    mockMagpie.closeAllConnections?.()
-    mockMagpie.close()
-  })
-
   const created = await runtime.service.submitTask({
     prompt: '确认下载 SSNI-001',
     source_surface: 'mac',
     external_conversation_id: 'conv-ssni-test'
   })
-  assert.equal(created.task.status, 'awaiting_confirmation', '确认下载 SSNI-001 MUST pause in awaiting_confirmation')
+  assert.equal(created.task.status, 'awaiting_confirmation', created.task.outcome?.reason_text)
   assert.ok(created.task.pending_confirmation, 'Task MUST have pending_confirmation')
   assert.equal(created.task.pending_confirmation.risk_level, 'L2')
   const apprCard = (created.task.structured_cards || []).find(c => c.card_type === 'tiered_approval_card')

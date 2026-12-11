@@ -906,7 +906,11 @@ function friendlyAssistantLabel(task) {
 
   const model = task?.selected_model || task?.preferred_model || task?.executor_ref?.model_id || ''
   const modelShort = friendlyModelLabel(model)
+  const pinnedConcrete = Boolean(model && model !== 'auto' && model !== 'local' && String(model).includes('/'))
   const exec = task?.routing_decision?.target_executor
+  if (pinnedConcrete && modelShort && !meta.relayed) {
+    return `Jarvis 总管家 · ${modelShort}`
+  }
   if (exec && ['codex', 'agy', 'antigravity', 'opencode', 'claude', 'agent-console'].includes(exec)) {
     return `Jarvis 总管家 · 调遣 ${friendlyExecutor(exec)}`
   }
@@ -1577,12 +1581,18 @@ class JarvisSingleStageController {
   }
 
   setStandaloneUnlockVisible(visible) {
-    this.standaloneNeedsAuth = Boolean(visible)
+    const locked = Boolean(visible)
+    this.standaloneNeedsAuth = locked
+    document.body.classList.toggle('jsa-is-locked', locked)
     const unlock = document.getElementById('jsa-unlock-view')
     const shell = document.getElementById('jsa-app-shell')
-    if (unlock) unlock.hidden = !visible
-    if (shell) shell.hidden = visible
-    if (visible) {
+    const sidebarToggle = document.getElementById('jsa-sidebar-toggle')
+    if (unlock) unlock.hidden = !locked
+    if (shell) shell.hidden = locked
+    if (sidebarToggle) {
+      sidebarToggle.setAttribute('aria-expanded', locked ? 'false' : String(!document.body.classList.contains('jsa-sidebar-collapsed')))
+    }
+    if (locked) {
       this.syncStandaloneConnState('offline', '需配对')
       setTimeout(() => document.getElementById('jsa-unlock-token')?.focus(), 40)
     }
@@ -1608,7 +1618,7 @@ class JarvisSingleStageController {
   }
 
   switchStandaloneSubView(next) {
-    if (!next) return
+    if (!next || this.standaloneNeedsAuth) return
     this.activeSubView = next
     this.syncStandaloneNav()
     this.mountInlineStageIntoDetail({forceRebuild: false})
@@ -1648,10 +1658,11 @@ class JarvisSingleStageController {
       return true
     })
 
+    let nextListHtml = ''
     if (filtered.length === 0) {
-      listEl.innerHTML = `<div class="jsa-conv-empty">${all.length === 0 ? '暂无历史对话，点击上方「新建对话」开始' : '没有匹配当前筛选条件的对话'}</div>`
+      nextListHtml = `<div class="jsa-conv-empty">${all.length === 0 ? '暂无历史对话，点击上方「新建对话」开始' : '没有匹配当前筛选条件的对话'}</div>`
     } else {
-      listEl.innerHTML = filtered.map(c => {
+      nextListHtml = filtered.map(c => {
         const isSel = !this.isDraftNewConversation && c.id === this.activeConversationId
         const isRunning = ['created', 'routed', 'running'].includes(c.status)
         const isAwaiting = c.status === 'awaiting_confirmation'
@@ -1678,6 +1689,14 @@ class JarvisSingleStageController {
           </button>
         `
       }).join('')
+    }
+
+    const listSig = fastStringDigest(nextListHtml)
+    if (listEl.dataset.convListSig !== listSig) {
+      const prevScroll = listEl.scrollTop
+      listEl.dataset.convListSig = listSig
+      listEl.innerHTML = nextListHtml
+      listEl.scrollTop = prevScroll
     }
 
     this.syncStandaloneFooter()
@@ -4041,7 +4060,7 @@ class JarvisSingleStageController {
                       <button type="button" class="jarvis-pill" data-insert-directive="@双盲 "><i class="jarvis-pill-dot" aria-hidden="true"></i>@双盲</button>
                       <button type="button" class="jarvis-pill" data-insert-directive="@评审 "><i class="jarvis-pill-dot" aria-hidden="true"></i>@评审</button>
                       <button type="button" class="jarvis-pill" data-insert-directive="@深度 "><i class="jarvis-pill-dot" aria-hidden="true"></i>@深度</button>
-                      <button type="button" class="jarvis-pill" data-insert-directive="@本地 " title="Socket 级物理断网锁，0 字节外发云端"><i class="jarvis-pill-dot" aria-hidden="true"></i>@本地 · 零上云断网模式</button>
+                      <button type="button" class="jarvis-pill" data-insert-directive="@本地 " title="Socket 级物理断网锁，0 字节外发云端"><i class="jarvis-pill-dot" aria-hidden="true"></i>@本地 断网</button>
                       <input type="hidden" id="jarvis-stage-model" value="${escapeHtml(this.selectedModel)}" />
                       <button type="button" id="jarvis-model-picker-btn" class="jarvis-model-picker-btn" aria-haspopup="dialog" aria-expanded="false" aria-label="选择 Magpie 模型">
                         <i class="jarvis-model-dot is-auto" id="jarvis-model-picker-dot" aria-hidden="true"></i>
@@ -4062,7 +4081,7 @@ class JarvisSingleStageController {
                       </select>
                       <input type="file" id="jarvis-stage-file-input" hidden multiple />
                       <button type="button" class="btn ghost sm" id="jarvis-stage-attach-btn" title="附带图片或文件">${pulseIconSvg('paperclip')}<span>附带</span></button>
-                      <button type="button" class="btn ghost sm" id="jarvis-voice-mic-btn" title="语音派活（Web Speech 中文听写）">${pulseIconSvg('mic')}<span id="jarvis-voice-mic-label">语音派活</span></button>
+                      <button type="button" class="btn ghost sm" id="jarvis-voice-mic-btn" title="语音派活（Web Speech 中文听写）">${pulseIconSvg('mic')}<span id="jarvis-voice-mic-label">语音</span></button>
                     </div>
                     <div class="jarvis-composer-right">
                       <span class="jarvis-stream-pulse-indicator" id="jarvis-stream-indicator" hidden><i class="jarvis-stream-pulse-dot" aria-hidden="true"></i>生成中</span>
@@ -4176,6 +4195,11 @@ class JarvisSingleStageController {
     const currentTurns = activeConvId ? (this.conversationTurnsCache.get(activeConvId) || []) : []
     const isLoadingTurns = Boolean(activeConvId && !hasCachedTurns && this._inflightConvFetches.has(activeConvId))
 
+    // Capture user scroll position BEFORE mutating turns so background refreshes never yank reading position
+    const streamEl = stage.querySelector('#jarvis-thread-stream')
+    const wasNearBottom = !streamEl
+      || (streamEl.scrollHeight - streamEl.scrollTop - streamEl.clientHeight) <= 96
+
     // 1. Keyed turn reconciliation (0 <textarea> detachments, 0 churn on untouched/streaming turns!)
     const didMutateTurns = this.patchConversationTurns(detail, currentTurns, {
       isLoading: isLoadingTurns
@@ -4206,52 +4230,46 @@ class JarvisSingleStageController {
     const activeRunningTask = this.getActiveRunningTask(currentTurns)
     this.syncComposerSendStop(detail, activeRunningTask)
 
-    // 4. Subviews visibility & content
+    // 4. Subviews visibility & signature-guarded content updates (0 scroll jumps / 0 polling flicker!)
+    const patchGovPane = (el, isActive, renderFn) => {
+      if (!el) return
+      el.hidden = !isActive
+      if (!isActive) return
+      const html = renderFn()
+      const sig = fastStringDigest(html)
+      if (el.dataset.paneSig !== sig) {
+        const prevTop = el.scrollTop
+        el.dataset.paneSig = sig
+        el.innerHTML = html
+        el.scrollTop = prevTop
+      }
+    }
     const workspaceEl = stage.querySelector('#jarvis-stage-workspace')
-    const butlerEl = stage.querySelector('#jarvis-subview-butler')
-    const memoryEl = stage.querySelector('#jarvis-subview-memory')
-    const inboxEl = stage.querySelector('#jarvis-subview-inbox')
-    const assetsEl = stage.querySelector('#jarvis-subview-assets')
-    const auditEl = stage.querySelector('#jarvis-subview-audit')
-    const quotasEl = stage.querySelector('#jarvis-subview-quotas')
+    stage.dataset.activeSubview = this.activeSubView || 'chat'
     if (workspaceEl) workspaceEl.hidden = this.activeSubView !== 'chat'
-    if (butlerEl) {
-      butlerEl.hidden = this.activeSubView !== 'butler'
-      if (this.activeSubView === 'butler') {
-        butlerEl.innerHTML = this.renderButlerSubviewHtml()
-        const hvMount = document.createElement('div')
-        hvMount.id = 'jarvis-butler-harvester-mount'
-        hvMount.className = 'hv-panel hv-panel-embedded'
-        butlerEl.appendChild(hvMount)
+    const butlerEl = stage.querySelector('#jarvis-subview-butler')
+    const harvesterMount = butlerEl?.querySelector('#jarvis-butler-harvester-mount')
+    patchGovPane(butlerEl, this.activeSubView === 'butler', () => this.renderButlerSubviewHtml())
+    if (butlerEl && !butlerEl.hidden) {
+      if (harvesterMount) {
+        if (harvesterMount.parentElement !== butlerEl) butlerEl.appendChild(harvesterMount)
+      } else {
+        const mount = document.createElement('div')
+        mount.id = 'jarvis-butler-harvester-mount'
+        mount.className = 'hv-panel hv-panel-embedded'
+        butlerEl.appendChild(mount)
         void import('/harvester-panel.js').then(mod => {
-          const ctrl = mod.mountHarvesterPanel(hvMount, {
-            compact: true,
-            isReadOnly: () => false
-          })
-          void ctrl?.refresh?.({silent: true})
+          if (!mount.isConnected) return
+          const controller = mod.mountHarvesterPanel(mount, {compact: true, isReadOnly: () => false})
+          void controller?.refresh?.({silent: true})
         }).catch(() => {})
       }
     }
-    if (memoryEl) {
-      memoryEl.hidden = this.activeSubView !== 'memory'
-      if (this.activeSubView === 'memory') memoryEl.innerHTML = this.renderMemoryHtml()
-    }
-    if (inboxEl) {
-      inboxEl.hidden = this.activeSubView !== 'inbox'
-      if (this.activeSubView === 'inbox') inboxEl.innerHTML = this.renderDecisionInboxHtml()
-    }
-    if (assetsEl) {
-      assetsEl.hidden = this.activeSubView !== 'assets'
-      if (this.activeSubView === 'assets') assetsEl.innerHTML = this.renderAssetsHtml()
-    }
-    if (auditEl) {
-      auditEl.hidden = this.activeSubView !== 'audit'
-      if (this.activeSubView === 'audit') auditEl.innerHTML = this.renderAuditHtml()
-    }
-    if (quotasEl) {
-      quotasEl.hidden = this.activeSubView !== 'quotas'
-      if (this.activeSubView === 'quotas') quotasEl.innerHTML = this.renderQuotasHtml()
-    }
+    patchGovPane(stage.querySelector('#jarvis-subview-memory'), this.activeSubView === 'memory', () => this.renderMemoryHtml())
+    patchGovPane(stage.querySelector('#jarvis-subview-inbox'), this.activeSubView === 'inbox', () => this.renderDecisionInboxHtml())
+    patchGovPane(stage.querySelector('#jarvis-subview-assets'), this.activeSubView === 'assets', () => this.renderAssetsHtml())
+    patchGovPane(stage.querySelector('#jarvis-subview-audit'), this.activeSubView === 'audit', () => this.renderAuditHtml())
+    patchGovPane(stage.querySelector('#jarvis-subview-quotas'), this.activeSubView === 'quotas', () => this.renderQuotasHtml())
     for (const btn of stage.querySelectorAll('[data-subview]')) {
       btn.classList.toggle('active', btn.dataset.subview === this.activeSubView)
     }
@@ -4263,9 +4281,8 @@ class JarvisSingleStageController {
     // 5. Canvas pane sync
     this.updateCanvasPaneInPlace(detail)
 
-    // 6. Scroll to bottom only on conversation switch or explicit new/completed turn
-    const streamEl = stage.querySelector('#jarvis-thread-stream')
-    if (streamEl && (forceRebuild || didMutateTurns || this._lastScrolledConvId !== activeConvId)) {
+    // 6. Smart auto-scroll: stick to bottom on conversation switch / explicit rebuild, or when user was already near bottom
+    if (streamEl && (forceRebuild || this._lastScrolledConvId !== activeConvId || (didMutateTurns && wasNearBottom))) {
       this._lastScrolledConvId = activeConvId
       streamEl.scrollTop = streamEl.scrollHeight
     }
@@ -5049,7 +5066,7 @@ class JarvisSingleStageController {
       micBtn.setAttribute('aria-pressed', String(Boolean(this.isListeningVoice)))
     }
     if (micLbl) {
-      micLbl.textContent = this.isListeningVoice ? '听写中…' : '语音派活'
+      micLbl.textContent = this.isListeningVoice ? '听写中…' : '语音'
     }
     if (strip) {
       strip.hidden = !this.isListeningVoice
@@ -5988,9 +6005,16 @@ class JarvisSingleStageController {
         ${fmt.suggestion ? `<div class="jarvis-err-suggestion">${escapeHtml(fmt.suggestion)}</div>` : ''}
         ${fmt.detail ? `<details class="jarvis-err-details"><summary>查看脱敏技术详情</summary><pre>${escapeHtml(fmt.detail)}</pre></details>` : ''}
         <div class="jarvis-actions">
-          ${(t.failure_info.retry_options || []).map(opt => `
-            <button type="button" class="btn outline sm" data-retry-task="${escapeHtml(t.task_id)}" data-retry-action="${escapeHtml(opt.action_id)}" data-retry-target="${escapeHtml(opt.target_executor || '')}">${escapeHtml(opt.label)}</button>
-          `).join('')}
+          ${(t.failure_info.retry_options || []).map((opt, idx) => {
+            const aid = String(opt.action_id || '').toLowerCase()
+            const lbl = String(opt.label || '')
+            const isTerm = /cancel|abort|terminate|stop/.test(aid) || /终止|取消/.test(lbl)
+            const isLocal = /local/.test(aid) || opt.target_executor === 'local' || /@本地|断网/.test(lbl)
+            const isReroute = /reroute|switch|fallback/.test(aid) || (Boolean(opt.target_executor) && !/same/.test(aid)) || /换路|改派/.test(lbl)
+            const cls = isTerm ? 'btn danger sm' : (idx === 0 && !isReroute && !isLocal ? 'btn tinted-iris sm' : 'btn outline sm')
+            const icon = isTerm ? pulseIconSvg('close') : (isLocal ? pulseIconSvg('shieldCheck') : (isReroute ? pulseIconSvg('reroute') : pulseIconSvg('refresh')))
+            return `<button type="button" class="${cls}" data-retry-task="${escapeHtml(t.task_id)}" data-retry-action="${escapeHtml(opt.action_id)}" data-retry-target="${escapeHtml(opt.target_executor || '')}">${icon}<span>${escapeHtml(lbl)}</span></button>`
+          }).join('')}
         </div>
       </div>`
     })()
@@ -6542,15 +6566,21 @@ class JarvisSingleStageController {
         </div>
         <span class="jarvis-badge ${r11Paused ? 'jarvis-st-routed' : 'jarvis-st-completed'}">${r11Paused ? '暂停待命（只读）' : '运行中'}</span>
       </div>`,
-      ...qbPools.slice(0, 5).map(p => {
+      ...qbPools.slice(0, 6).map(p => {
         const rem = p.remaining_pct ?? p.pct
+        const remNum = rem != null && Number.isFinite(Number(rem)) ? Math.round(Number(rem)) : null
+        const poolTitle = p.name || p.pool_id || (p.provider ? `${p.provider}${p.window ? ` / ${p.window}` : ''}` : '模型额度池')
+        const resetText = p.reset_hint
+          || (p.hours_until_reset != null && Number.isFinite(Number(p.hours_until_reset)) ? `${Number(p.hours_until_reset).toFixed(1)}h 后重置` : '')
+          || (p.expires_at ? String(p.expires_at).slice(0, 16).replace('T', ' ') : '')
+        const toneCls = remNum == null ? '' : (remNum < 20 ? 'is-err' : (remNum < 50 ? 'is-warn' : 'is-ok'))
         return `
           <div class="jarvis-butler-row">
-            <div>
-              <strong>${escapeHtml(p.name || p.pool_id || '模型额度池')}</strong>
-              ${p.reset_hint || p.expires_at ? `<span class="jarvis-sub"> · ${escapeHtml(p.reset_hint || p.expires_at)}</span>` : ''}
+            <div class="jarvis-butler-row-main">
+              <strong class="mono">${escapeHtml(poolTitle)}</strong>
+              ${resetText ? `<span class="jarvis-sub"> · ${escapeHtml(resetText)}</span>` : ''}
             </div>
-            <span class="jarvis-ws-meta-pill">${rem != null ? `余量 ${Math.round(Number(rem))}%` : escapeHtml(p.status || '正常')}</span>
+            <span class="jarvis-ws-meta-pill ${toneCls}">${remNum != null ? `余量 ${remNum}%` : escapeHtml(p.status || '正常')}</span>
           </div>
         `
       }),

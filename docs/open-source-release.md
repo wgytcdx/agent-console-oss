@@ -14,7 +14,7 @@ npm --prefix hub run release:promote-oss
 
 ## 当前发布基线状态
 
-- **当前版本**：`v0.16.0`（同步自开发主干 `e4d2f1f`）
+- **当前版本**：`v0.16.0`（同步自开发主干 `4e27e29`）
 - **公开历史审计（`audit-public-history.mjs`）**：`PASSED (ok: true, findings: 0)`
 - **第三方许可证与图标合规**：`PASSED`（全部通道图标均已替换为 `generate-oss-icons.mjs` 程序化生成的 MIT 几何图标）
 

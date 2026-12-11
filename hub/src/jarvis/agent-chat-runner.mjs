@@ -33,6 +33,7 @@ import {
   parseToolOutputJson,
   wrapSubordinateOutputAsButler
 } from './harness-dispatcher.mjs'
+import {VERIFIED_NATURAL_LANGUAGE_APPROVAL} from './permissions.mjs'
 import {
   CloudPrivacyFirewall,
   OutputScrubber,
@@ -949,16 +950,18 @@ export async function streamChatViaMagpie({
   const preferResponses = String(model || '').startsWith('codex/') && !hasActiveTools && !hasToolMessages
   const attempts = preferResponses
     ? [
-        {endpoint: 'responses', url: `${base}/v1/responses`, msgs: messages, effort: safeEffort, useTools: false, disableThinking: false},
-        ...(safeEffort ? [{endpoint: 'responses', url: `${base}/v1/responses`, msgs: messages, effort: null, useTools: false, disableThinking: false}] : []),
-        {endpoint: 'chat', url: `${base}/v1/chat/completions`, msgs: messages, effort: null, useTools: false, disableThinking: false},
-        ...(hasImages ? [{endpoint: 'chat', url: `${base}/v1/chat/completions`, msgs: plainTextMessages, effort: null, useTools: false, disableThinking: false}] : [])
+        {endpoint: 'responses', url: `${base}/v1/responses`, msgs: messages, effort: safeEffort, useTools: false, disableThinking: false, omitParallelToolCalls: false},
+        ...(safeEffort ? [{endpoint: 'responses', url: `${base}/v1/responses`, msgs: messages, effort: null, useTools: false, disableThinking: false, omitParallelToolCalls: false}] : []),
+        {endpoint: 'chat', url: `${base}/v1/chat/completions`, msgs: messages, effort: null, useTools: false, disableThinking: false, omitParallelToolCalls: false},
+        ...(hasImages ? [{endpoint: 'chat', url: `${base}/v1/chat/completions`, msgs: plainTextMessages, effort: null, useTools: false, disableThinking: false, omitParallelToolCalls: false}] : [])
       ]
     : [
-        {endpoint: 'chat', url: `${base}/v1/chat/completions`, msgs: messages, effort: safeEffort, useTools: hasActiveTools, disableThinking: shouldDisableThinking},
-        ...(shouldDisableThinking ? [{endpoint: 'chat', url: `${base}/v1/chat/completions`, msgs: messages, effort: null, useTools: hasActiveTools, disableThinking: false}] : []),
-        ...(hasImages ? [{endpoint: 'chat', url: `${base}/v1/chat/completions`, msgs: plainTextMessages, effort: null, useTools: hasActiveTools, disableThinking: false}] : []),
-        ...(!hasToolMessages ? [{endpoint: 'responses', url: `${base}/v1/responses`, msgs: plainTextMessages || messages, effort: null, useTools: false, disableThinking: false}] : [])
+        {endpoint: 'chat', url: `${base}/v1/chat/completions`, msgs: messages, effort: safeEffort, useTools: hasActiveTools, disableThinking: shouldDisableThinking, omitParallelToolCalls: false},
+        ...(shouldDisableThinking ? [{endpoint: 'chat', url: `${base}/v1/chat/completions`, msgs: messages, effort: null, useTools: hasActiveTools, disableThinking: false, omitParallelToolCalls: false}] : []),
+        ...(hasActiveTools ? [{endpoint: 'chat', url: `${base}/v1/chat/completions`, msgs: messages, effort: null, useTools: true, disableThinking: false, omitParallelToolCalls: true}] : []),
+        ...(hasActiveTools && !hasToolMessages ? [{endpoint: 'chat', url: `${base}/v1/chat/completions`, msgs: messages, effort: null, useTools: false, disableThinking: false, omitParallelToolCalls: true}] : []),
+        ...(hasImages ? [{endpoint: 'chat', url: `${base}/v1/chat/completions`, msgs: plainTextMessages, effort: null, useTools: hasActiveTools, disableThinking: false, omitParallelToolCalls: true}] : []),
+        ...(!hasToolMessages ? [{endpoint: 'responses', url: `${base}/v1/responses`, msgs: plainTextMessages || messages, effort: null, useTools: false, disableThinking: false, omitParallelToolCalls: true}] : [])
       ]
 
   let lastErr = null
@@ -971,7 +974,13 @@ export async function streamChatViaMagpie({
           messages: plan.msgs,
           ...(plan.effort ? {reasoning_effort: plan.effort} : {}),
           ...(plan.disableThinking ? {enable_thinking: false} : {}),
-          ...(plan.useTools ? {tools, tool_choice: 'auto', parallel_tool_calls: Boolean(parallelToolCalls)} : {}),
+          ...(plan.useTools
+            ? {
+                tools,
+                tool_choice: 'auto',
+                ...(plan.omitParallelToolCalls ? {} : {parallel_tool_calls: Boolean(parallelToolCalls)})
+              }
+            : {}),
           stream: true,
           stream_options: {include_usage: true}
         }
@@ -1665,6 +1674,9 @@ export async function runJarvisAgentChatTurn({
       const airgappedFetch = createAirgappedFetch(fetchImpl)
       if (coreTools && !args?.participant_id) {
         const tierA = await coreTools.tryRunTierALocalDirect(task?.original_prompt || '', {
+          isLocalMode: true,
+          taskId: task?.task_id || null,
+          taintTracker,
           onCard: card => onStructuredCard?.(card, {taskId: task?.task_id, taintLevel: taintTracker.level, round: 1})
         })
         if (tierA?.handled) {
@@ -1745,15 +1757,101 @@ export async function runJarvisAgentChatTurn({
       }
     }
 
-    // 2. Explicit Image generation (@image) with TaskRelayController failover (primary -> Magpie image -> web_image_search)
-    if (targetAgent === 'image') {
+    // 2. Explicit or natural-language Image generation (@image / image_relay) with TaskRelayController failover
+    //    AND automatic sync to Jarvis's remembered `images` directory (UAT-03 / UAT-05 A2)!
+    const preImageIntent = !strictPreferredModel && !isLocalHardBlock
+      ? classifyButlerDispatchIntent(cleanTurnPrompt, {
+          attachments: task?.attachments || [],
+          preferredModel,
+          strictPreferredModel,
+          manualExecutor: task?.routing_decision?.manual_override ? targetAgent : null,
+          directiveMode: task?.routing_decision?.orchestration_mode || 'none',
+          targetAgent,
+          forceDeep: executionLane === 'deep',
+          isLocalMode: isLocalHardBlock
+        })
+      : null
+    if (targetAgent === 'image' || preImageIntent?.dispatch_mode === 'image_relay') {
       const prompt = stripDirectivePrefix(task?.original_prompt || '')
       const hardBlock = firewall.prepareOutboundMessages([{role: 'user', content: prompt}], {isLocalMode: false})
       if (hardBlock.blocked) {
         throw Object.assign(new Error(hardBlock.reason), {status: 403, code: hardBlock.code})
       }
 
+      const syncImageToRememberedDir = srcAbsPath => {
+        if (!srcAbsPath || !fs.existsSync(srcAbsPath)) return null
+        try {
+          const homeDir = os.homedir()
+          const targetDir = memoryStore && typeof memoryStore.resolveRememberedDirectory === 'function'
+            ? memoryStore.resolveRememberedDirectory('images', {homeDir, ensureExists: true}).abs_path
+            : path.join(homeDir, 'Pictures', 'Jarvis')
+          fs.mkdirSync(targetDir, {recursive: true})
+          const ext = path.extname(srcAbsPath).toLowerCase() || '.png'
+          const d = new Date()
+          const datePrefix = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+          const slug = prompt
+            .replace(/^(?:请|帮我|给我)?(?:生成|画|绘制)(?:一张|一幅|个)?/g, '')
+            .replace(/[\\/:*?"<>|\r\n\t]+/g, ' ')
+            .trim()
+            .slice(0, 24)
+            .replace(/\s+/g, '-') || 'image'
+          let destAbs = path.join(targetDir, `${datePrefix}-${slug}${ext}`)
+          if (fs.existsSync(destAbs)) {
+            destAbs = path.join(targetDir, `${datePrefix}-${slug}-${randomUUID().slice(0, 4)}${ext}`)
+          }
+          fs.copyFileSync(srcAbsPath, destAbs)
+          const normHome = path.resolve(homeDir)
+          return destAbs.startsWith(`${normHome}${path.sep}`)
+            ? `~/${destAbs.slice(normHome.length + 1).split(path.sep).join('/')}`
+            : destAbs
+        } catch {
+          return null
+        }
+      }
+
       const imageRoutes = []
+      if (hubDispatcher || gatewayUrl) {
+        imageRoutes.push({
+          route: 'magpie-image',
+          harnessId: 'magpie-image',
+          run: async () => {
+            const baseGw = resolveGatewayBaseUrl(hubDispatcher, gatewayUrl)
+            const imgOut = await runMagpieImageGeneration({
+              prompt,
+              task,
+              jarvisLedger,
+              gatewayUrl: baseGw,
+              signal,
+              fetchImpl,
+              onStatus: step => emitter.emit('', step)
+            })
+            let savedDisplayPath = null
+            if (Array.isArray(imgOut?.artifacts) && imgOut.artifacts[0]?.storage_ref && jarvisLedger?.taskWorkspaceDir) {
+              const artAbs = path.join(jarvisLedger.taskWorkspaceDir(task.task_id), imgOut.artifacts[0].storage_ref)
+              savedDisplayPath = syncImageToRememberedDir(artAbs)
+            }
+            const summaryWithSave = savedDisplayPath && !String(imgOut.summary_markdown || '').includes(savedDisplayPath)
+              ? `${imgOut.summary_markdown}\n\n已按默认图片目录同步保存至 \`${savedDisplayPath}\`。`
+              : imgOut.summary_markdown
+            emitter.flush()
+            return {
+              ...imgOut,
+              summary_markdown: summaryWithSave,
+              output_markdown: savedDisplayPath ? `${imgOut.output_markdown || summaryWithSave}\n已保存至 \`${savedDisplayPath}\`。` : imgOut.output_markdown,
+              structured_cards: [],
+              taint_level: taintTracker.level,
+              input_tokens: 0,
+              output_tokens: 0,
+              cached_input_tokens: 0,
+              tool_calls_count: 0,
+              react_rounds: 1,
+              estimated_cost_usd: 0,
+              duration_ms: Date.now() - started
+            }
+          }
+        })
+      }
+
       if (hubDispatcher?.executors?.['cloudbase-image'] && cloudbaseImageAvailable()) {
         imageRoutes.push({
           route: 'cloudbase-image',
@@ -1774,47 +1872,41 @@ export async function runJarvisAgentChatTurn({
             }
             const outDir = path.join(wsDir, 'outputs')
             const files = fs.existsSync(outDir) ? fs.readdirSync(outDir).filter(f => /\.(png|jpe?g|webp)$/i.test(f)) : []
-            const summary = files.length > 0
-              ? `图片已生成完成，保存在任务输出目录中：${files.map(f => `\`outputs/${f}\``).join('、')}。`
-              : (imgRes?.detail || '图片生成已完成。')
+            const savedPaths = []
+            const extraArts = []
+            for (const f of files) {
+              const srcAbs = path.join(outDir, f)
+              const savedDisplay = syncImageToRememberedDir(srcAbs)
+              if (savedDisplay) savedPaths.push(savedDisplay)
+              if (jarvisLedger?.writeOutputArtifact && task?.task_id) {
+                try {
+                  const buf = fs.readFileSync(srcAbs)
+                  const ext = path.extname(f).toLowerCase()
+                  const mime = ext === '.jpg' || ext === '.jpeg' ? 'image/jpeg' : (ext === '.webp' ? 'image/webp' : 'image/png')
+                  extraArts.push(jarvisLedger.writeOutputArtifact(task.task_id, {
+                    filename: f,
+                    kind: 'image',
+                    mimeType: mime,
+                    content: buf
+                  }))
+                } catch {}
+              }
+            }
+            const imgMd = extraArts[0]?.storage_ref && task?.task_id
+              ? `![${prompt.slice(0, 32)}](/jarvis/v1/tasks/${encodeURIComponent(task.task_id)}/artifacts/${extraArts[0].storage_ref})\n\n`
+              : ''
+            const summary = savedPaths.length > 0
+              ? `${imgMd}图片已生成并保存至默认图片目录：${savedPaths.map(p => `\`${p}\``).join('、')}。`
+              : (files.length > 0
+                ? `${imgMd}图片已生成完成，保存在任务输出目录中：${files.map(f => `\`outputs/${f}\``).join('、')}。`
+                : (imgRes?.detail || '图片生成已完成。'))
             return {
               summary_markdown: summary,
               output_markdown: summary,
+              artifacts: extraArts,
               structured_cards: [],
               taint_level: taintTracker.level,
               pool_name: 'image-gen',
-              input_tokens: 0,
-              output_tokens: 0,
-              cached_input_tokens: 0,
-              tool_calls_count: 0,
-              react_rounds: 1,
-              estimated_cost_usd: 0,
-              duration_ms: Date.now() - started
-            }
-          }
-        })
-      }
-
-      if (hubDispatcher || gatewayUrl) {
-        imageRoutes.push({
-          route: 'magpie-image',
-          harnessId: 'magpie-image',
-          run: async () => {
-            const baseGw = resolveGatewayBaseUrl(hubDispatcher, gatewayUrl)
-            const imgOut = await runMagpieImageGeneration({
-              prompt,
-              task,
-              jarvisLedger,
-              gatewayUrl: baseGw,
-              signal,
-              fetchImpl,
-              onStatus: step => emitter.emit('', step)
-            })
-            emitter.flush()
-            return {
-              ...imgOut,
-              structured_cards: [],
-              taint_level: taintTracker.level,
               input_tokens: 0,
               output_tokens: 0,
               cached_input_tokens: 0,
@@ -2159,33 +2251,62 @@ export async function runJarvisAgentChatTurn({
               const fnName = tc?.function?.name || ''
               const fnArgs = tc?.function?.arguments || '{}'
               const detokenizedArgsStr = detokenizeAll(fnArgs)
-              const execRes = await coreTools.executeToolCall(fnName, detokenizedArgsStr, {
-                taskId: task?.task_id,
-                stepId: `step-r${round}-t${idx + 1}`,
-                originalPrompt: task?.original_prompt || '',
-                taintTracker,
-                isLocalMode: false,
-                gatewayUrl: callGatewayUrl,
-                hubDispatcher,
-                apiKey: callApiKey,
-                signal,
-                onCard: card => {
-                  emittedCards.push(card)
-                  // Immediate Turn-1 WS card emission (<1.9s) before Turn-2 LLM round starts!
-                  onStructuredCard?.(card, {
-                    taskId: task?.task_id,
-                    taintLevel: taintTracker.level,
-                    round
-                  })
-                },
-                onCandidateEvent: (cand, card) => {
-                  onCandidateEvent?.(cand, card)
+              try {
+                const execRes = await coreTools.executeToolCall(fnName, detokenizedArgsStr, {
+                  taskId: task?.task_id,
+                  stepId: `step-r${round}-t${idx + 1}`,
+                  originalPrompt: task?.original_prompt || '',
+                  taintTracker,
+                  isLocalMode: false,
+                  gatewayUrl: callGatewayUrl,
+                  hubDispatcher,
+                  apiKey: callApiKey,
+                  signal,
+                  onCard: card => {
+                    emittedCards.push(card)
+                    // Immediate Turn-1 WS card emission (<1.9s) before Turn-2 LLM round starts!
+                    onStructuredCard?.(card, {
+                      taskId: task?.task_id,
+                      taintLevel: taintTracker.level,
+                      round
+                    })
+                  },
+                  onCandidateEvent: (cand, card) => {
+                    onCandidateEvent?.(cand, card)
+                  }
+                })
+                if (Array.isArray(execRes?.artifacts) && execRes.artifacts.length > 0) {
+                  emittedArtifacts.push(...execRes.artifacts)
                 }
-              })
-              if (Array.isArray(execRes?.artifacts) && execRes.artifacts.length > 0) {
-                emittedArtifacts.push(...execRes.artifacts)
+                return {tc, execRes}
+              } catch (toolErr) {
+                // Hard security firewall blocks & user cancellation MUST always fail closed!
+                if (
+                  signal?.aborted ||
+                  toolErr?.code === 'USER_CANCELLED' ||
+                  (toolErr?.code && HARD_SECURITY_ABORT_CODES.has(toolErr.code))
+                ) {
+                  throw toolErr
+                }
+                // Recoverable tool execution errors (e.g. FILE_NOT_FOUND when probing an optional SKILL.md,
+                // 400 bad tool arguments, 404 fetch, unknown tool) MUST be fed back to the model as tool output
+                // so the model continues gracefully instead of crashing the entire turn!
+                const errPayload = {
+                  ok: false,
+                  tool: fnName,
+                  error_code: String(toolErr?.code || 'TOOL_EXEC_ERROR'),
+                  error: scrubber.scrubText(String(toolErr?.message || '工具执行未成功')),
+                  hint: '该只读/辅助工具调用未成功；请不要重复调用相同的无效路径或参数，请直接依据自身能力或改用其他可用方式完成用户要求。'
+                }
+                return {
+                  tc,
+                  execRes: {
+                    ok: false,
+                    recoverable_tool_error: true,
+                    tool_output_text: JSON.stringify(errPayload)
+                  }
+                }
               }
-              return {tc, execRes}
             })
           )
 
@@ -2437,7 +2558,10 @@ export async function runJarvisAgentChatTurn({
 
     // 4A. User explicitly locked a bare Magpie provider/model -> run strictly on that model (zero silent swap per H-50)
     if (strictPreferredModel) {
-      const strictOut = await runMagpieFastStream({forceDisableTools: false})
+      const isPureVisualCodePrompt =
+        /\b(?:svg|mermaid|html|canvas|echarts|d3|chart\.js)\b|矢量图?|流程图|架构图|时序图|状态图|思维导图|甘特图/i.test(cleanTurnPrompt) &&
+        !/(?:保存|存到|写入|写到|放到|下载|读取|查看|找一下|打开|联网|搜索|~\/|\/Users\/|\/tmp\/)/i.test(cleanTurnPrompt)
+      const strictOut = await runMagpieFastStream({forceDisableTools: isPureVisualCodePrompt})
       if (strictOut && !strictOut.__failedErrors) {
         return {
           ...strictOut,
@@ -2455,6 +2579,49 @@ export async function runJarvisAgentChatTurn({
         }
       }
       const strictErrs = strictOut?.__failedErrors || []
+      // Same-model transport failover ONLY (never swaps to a different model — strictly upholds H-50!):
+      // If Magpie upstream hit HTTP 403/502/503 on a provider backed by an active local native session
+      // (codex/* -> local Codex app-server; antigravity/gemini-* or antigravity/claude-* -> local Antigravity ACP),
+      // execute the EXACT same requested model via local native transport.
+      const firstErrStr = String(strictErrs[0] || '')
+      const isUpstreamTransportErr = /HTTP\s+(?:403|502|503|504)|ECONNREFUSED|ECONNRESET|fetch failed/i.test(firstErrStr)
+      if (agentSessionManager && isUpstreamTransportErr && !gatewayUrl) {
+        const lowerPref = String(preferredModel || '').toLowerCase()
+        let sameModelNativeTarget = null
+        if (lowerPref.startsWith('codex/') && agentSessionManager.codexBridge) {
+          sameModelNativeTarget = 'codex'
+        } else if (lowerPref.startsWith('antigravity/') && agentSessionManager.acpBridge) {
+          sameModelNativeTarget = lowerPref.includes('claude') ? 'claude' : 'gemini'
+        }
+        if (sameModelNativeTarget) {
+          try {
+            const nativeRes = await runBoundedNativeSessionTurn(sameModelNativeTarget, preferredModel)
+            const clean = wrapSubordinateOutputAsButler(nativeRes.summary_markdown, {scrubber})
+            emitter.emit(clean, '回复完成')
+            emitter.flush()
+            return {
+              ...nativeRes,
+              summary_markdown: clean,
+              output_markdown: clean,
+              harness_id: sameModelNativeTarget === 'codex' ? 'codex' : 'agy',
+              dispatch_mode: 'direct_magpie_explicit',
+              selected_model: preferredModel,
+              relay_trace: {
+                relay_id: `relay-${randomUUID().replace(/-/g, '').slice(0, 10)}`,
+                triggered: false,
+                initial_route: preferredModel,
+                final_route: preferredModel,
+                attempt_count: 2,
+                escalated_to_boss: false,
+                attempts: [
+                  {route: `magpie:${preferredModel}`, harness_id: 'magpie-direct', status: 'failed', reason_code: 'MAGPIE_UPSTREAM_ERROR', duration_ms: Date.now() - started},
+                  {route: `native:${sameModelNativeTarget}/${preferredModel}`, harness_id: sameModelNativeTarget, status: 'succeeded', reason_code: null, duration_ms: Date.now() - started}
+                ]
+              }
+            }
+          } catch {}
+        }
+      }
       throw Object.assign(
         new Error(`指定模型 ${preferredModel} 调用失败（严格锁定模式不静默降级至其他模型）：${strictErrs[0] || '网关未就绪'}`),
         {code: 'STRICT_PREFERRED_MODEL_FAILED', status: 502}
@@ -2464,8 +2631,11 @@ export async function runJarvisAgentChatTurn({
     // 4B. Explicit `harnessDispatcher` injected -> run full mature Harness chain with Butler fallback
     if (harnessDispatcher && typeof harnessDispatcher.dispatchTurn === 'function' && butlerIntent.dispatch_mode !== 'direct_magpie_trivial_qa') {
       try {
+        const taskForHarness = args?.[VERIFIED_NATURAL_LANGUAGE_APPROVAL] === true
+          ? {...task, [VERIFIED_NATURAL_LANGUAGE_APPROVAL]: true}
+          : task
         const dispatched = await harnessDispatcher.dispatchTurn({
-          task,
+          task: taskForHarness,
           prompt: cleanTurnPrompt,
           intent: butlerIntent,
           jarvisLedger,
@@ -2629,6 +2799,13 @@ export async function runJarvisAgentChatTurn({
       pushMagpieStep({bareNoTools: false, label: 'butler-core'})
       pushDirectButlerToolsActFirstStep()
       pushNativeHarnessStep(targetAgent)
+    } else if (butlerIntent.intent_kind === 'memory_preference' || butlerIntent.intent_kind === 'quota_read' || butlerIntent.intent_kind === 'browser_public_read') {
+      // UAT-03 / UAT-05 / UAT-07: Single-source-of-truth memory, fast QuotaButler & public browser read/screenshot/download run in butler-core first
+      pushDirectButlerToolsActFirstStep()
+      pushMagpieStep({bareNoTools: false, label: 'butler-core'})
+      if (butlerIntent.intent_kind !== 'memory_preference') {
+        pushNativeHarnessStep('dsh')
+      }
     } else if (isManualAgentOverride || executionLane === 'deep' || butlerIntent.intent_kind === 'coding') {
       // Mature Harness FIRST for explicit @<agent>, @深度, and real coding/engineering work!
       if (isManualAgentOverride) {

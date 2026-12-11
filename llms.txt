@@ -39,7 +39,7 @@ Agent Console exposes identical JSON-RPC 2.0 MCP (`2024-11-05`) capabilities (`t
 ## 3. Key Documentation & Release SOP Map
 - [AGENTS.md](./AGENTS.md): **Mandatory Dual-Repo Release SOP** — NEVER edit `../agent-console-oss` directly (blocked by pre-commit hook); always develop in `agent-console` and run `npm --prefix hub run release:sync` after committing.
 - [README.md](./README.md): Project overview, prerequisites matrix, 3-step quick start, and changelog.
-- [docs/product-showcase.md](./docs/product-showcase.md): 10-scene live interface captures and workflow walkthrough.
+- [docs/product-showcase.md](./docs/product-showcase.md): 11-scene live interface captures (v5 Liquid Glass light primary + multi-theme gallery) and workflow walkthrough.
 - [docs/agent-onboarding.md](./docs/agent-onboarding.md): Step-by-step human & agent onboarding guide + 6 copy-pasteable prompts.
 - [docs/pluggable-architecture.md](./docs/pluggable-architecture.md): Componentized configuration reference for Agents, Personal Agents, Feishu/Webhooks, Quotas, Accounts, and External Assets.
 - [TASK_LIFECYCLE.md](./TASK_LIFECYCLE.md): Authoritative state machine, gates, participants, and release pipeline contract.

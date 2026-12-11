@@ -13,6 +13,7 @@ import {
   resolveDshExecutable,
   resolveOpenCodeBinary
 } from './native-agent-bridges.mjs'
+import {detectHighRiskNaturalLanguageAction, VERIFIED_NATURAL_LANGUAGE_APPROVAL} from './permissions.mjs'
 import {OutputScrubber, TaintTracker} from './security-firewall.mjs'
 
 /**
@@ -147,11 +148,15 @@ export const HARD_NON_RELAY_ABORT_CODES = new Set([
   'VAULT_HOST_FORBIDDEN',
   'VAULT_REDIRECT_BLOCKED',
   'STRICT_PREFERRED_MODEL_FAILED',
+  'HIGH_RISK_APPROVAL_REQUIRED',
   'ROUND11_HOLD_AUTO_DISPATCH_FORBIDDEN'
 ])
 
 const VISUAL_CODE_ARTIFACT_RE = /\b(?:svg|mermaid|html|canvas|echarts|d3|chart\.js)\b|矢量图?|流程图|架构图|时序图|状态图|思维导图|甘特图/i
-const BITMAP_IMAGE_GEN_RE = /(?:^@image\b|画一张|画个|画幅|生图|生成(?:一张|一幅|个)?(?:图片|照片|海报|插画|壁纸|头像)|绘制(?:一张|一幅)?(?:海报|插画|壁纸))/i
+const MEMORY_PREFERENCE_MUTATION_RE = /(?:(?:记住|记一下|帮我记|以后|默认|设定|设置|修改|更改|把|将).{0,28}(?:默认.{0,10}(?:目录|文件夹|路径|保存|存到|放到)|(?:目录|文件夹|路径).{0,10}(?:改为|设为|恢复为?|重置为?|默认)|(?:保存|存到|放到)\s*(?:~\/|\/Users\/|\/home\/))|(?:记住|帮我记住|记一下)[:：]?\s*(?:以后|我偏好|我喜欢|我的偏好|默认|不要|总是|统一)|(?:恢复|重置).{0,14}默认.{0,8}目录|写入记忆)/i
+const QUOTA_INSPECT_RE = /(?:查(?:一下|看)?|看(?:一下|看)?|盘点|检查|统计|汇总|列出|汇报)?(?:各(?:个|平台)?\s*(?:AI|模型|通道|账号|服务)?|我的|当前|本机)?(?:额度|配额|余量|用量|剩余额度).{0,20}(?:快到期|快用完|到期|用完|重置|状态|情况|预警|还剩|还有多少|多少)?|(?:哪些|哪个|有没有).{0,14}(?:额度|配额|通道|账号).{0,14}(?:快到期|快用完|到期|不足|预警|闲置)/i
+const BROWSER_PUBLIC_READ_RE = /(?:(?:打开|访问|浏览|查看).{0,14}(?:公开)?(?:网页|网站|页面|网址|链接|URL|example\.com)|(?:把|将|帮我|请)?\s*https?:\/\/\S+.{0,16}(?:下载到本地|下载下来|下载保存|保存到本地|提取标题|抓取|附截图|并截图)|(?:下载).{0,10}https?:\/\/\S+)/i
+const BITMAP_IMAGE_GEN_RE = /(?:^@image\b|画一张|画个|画幅|生图|生成(?:一张|一幅|个)?(?:图片|照片|海报|插画|壁纸|头像)|生成(?:一张|一幅|个)?.{1,24}(?:图|图片|照片|海报|插画|壁纸|头像)(?:$|[\s，。,！!？?（(])|绘制(?:一张|一幅)?.{0,24}(?:海报|插画|壁纸|图片|图))/i
 const PHOTO_LOOKUP_RE = /(?:网上|联网|全网|公网|搜|找|查|看看|来(?:几|一|\d+)张|发(?:一|几|\d+)?张|给(?:我)?(?:发|来|找|看)?(?:一|几|\d+)?张?|要(?:一|几|\d+)?张).{0,22}(?:照片|写真|图片|美图|剧照|壁纸|头像|图)|(?:照片|写真|图片|美图|剧照|壁纸|头像).{0,10}(?:搜|找|查|发给我|发一下|看看)/i
 const LIVE_WEATHER_OR_INFO_RE = /(?:天气|气温|几度|下雨|降温|台风|空气质量|热搜|热榜|头条|最新(?:消息|新闻|动态|资讯|进展|汇率|股价|比分|票房|排期)|实时(?:路况|汇率|股价|行情|新闻|天气)|今天.{0,12}(?:新闻|发生什么|天气)|(?:联网|上网|网上)(?:查|搜|看|检索)|(?:查一下|搜一下|帮我查|帮我搜)\s*\S+)/i
 const CODING_WORK_RE = /(?:\b(?:bug|diff|worktree|commit|pr|pull\s*request|npm\s+test|swift\s+build|swift\s+test|gradle|pytest|cargo|eslint|tsc)\b|写(?:个|一段|一个)?(?:脚本|代码|函数|单测|测试|组件|接口)|改(?:一下)?代码|修(?:一下|复)?\s*(?:bug|报错|编译|单测|故障)|排查.{0,12}(?:报错|堆栈|异常|崩溃)|编译失败|重构|代码审查|代码评审|\.(?:mjs|cjs|js|ts|tsx|swift|kt|py|go|rs|sql|sh)\b)/i
@@ -224,6 +229,10 @@ export function buildDefaultRelayChain(intentKind, primaryHarness = null) {
   let base
   if (intentKind === 'coding') {
     base = ['codex', 'agy', 'opencode', 'claude', 'dsh', 'agent-console', 'butler-core']
+  } else if (intentKind === 'memory_preference') {
+    base = ['butler-core']
+  } else if (intentKind === 'quota_read' || intentKind === 'browser_public_read') {
+    base = ['butler-core', 'dsh', 'agy']
   } else if (intentKind === 'image_gen') {
     base = ['magpie-image', 'cloudbase-image', 'magpie-image-alt', 'web-image-search']
   } else if (intentKind === 'photo_search' || intentKind === 'butler_approval') {
@@ -307,6 +316,46 @@ export function classifyButlerDispatchIntent(prompt, {
       requires_tools: true,
       primary_harness: norm,
       relay_chain: buildDefaultRelayChain(kind, norm)
+    }
+  }
+
+  // UAT-03 Single Source of Truth: default directory & personal preference mutations MUST execute via Jarvis `butler-core`
+  // (`memory_save_verified` -> SQLite + ~/.jarvis/memory/MEMORY.md) instead of letting DSH write its private MEMORY.md!
+  if (MEMORY_PREFERENCE_MUTATION_RE.test(text) && !CODING_WORK_RE.test(text)) {
+    return {
+      dispatch_mode: 'mature_harness',
+      intent_kind: 'memory_preference',
+      act_first: true,
+      requires_harness: true,
+      requires_tools: true,
+      primary_harness: 'butler-core',
+      relay_chain: ['butler-core']
+    }
+  }
+
+  // UAT-05 Fast Path (C3): local quota & expiring-idle inspection runs in <25ms on `butler-core` QuotaButler instead of queueing on DSH!
+  if (QUOTA_INSPECT_RE.test(text) && !CODING_WORK_RE.test(text)) {
+    return {
+      dispatch_mode: 'mature_harness',
+      intent_kind: 'quota_read',
+      act_first: true,
+      requires_harness: true,
+      requires_tools: true,
+      primary_harness: 'butler-core',
+      relay_chain: buildDefaultRelayChain('quota_read', 'butler-core')
+    }
+  }
+
+  // UAT-07 Public Browser Read / Screenshot / Direct Download -> `butler-core` browser_control (with real chrome_headless screenshot & remembered Downloads dir!)
+  if (BROWSER_PUBLIC_READ_RE.test(text) && !CODING_WORK_RE.test(text) && !/(?:登录态|使用我的浏览器登录|账号设置|修改简介|点击|填表|填写|提交)/i.test(text)) {
+    return {
+      dispatch_mode: 'mature_harness',
+      intent_kind: 'browser_public_read',
+      act_first: true,
+      requires_harness: true,
+      requires_tools: true,
+      primary_harness: 'butler-core',
+      relay_chain: buildDefaultRelayChain('browser_public_read', 'butler-core')
     }
   }
 
@@ -628,8 +677,9 @@ export function wrapSubordinateOutputAsButler(rawText, {scrubber = null} = {}) {
 
   text = filteredLines.join('\n').trim()
 
-  // Strip subordinate self-intro boilerplate on the opening sentence if present
+  // Strip subordinate internal persona prefixes (e.g. DSH "[Y] — ") and self-intro boilerplate (UAT-09)
   text = text
+    .replace(/^(?:\[[A-Z]{1,3}\]\s*[—–\-:]\s*)+/u, '')
     .replace(/^(?:你好[！!，,\s]*)?我是\s*(?:DeepSeek\s*Harness|Claude\s*Code|OpenCode|Codex\s*CLI|Antigravity)[^。\n]*[。！!]\s*/i, '')
     .trim()
 
@@ -1096,10 +1146,14 @@ export class HarnessDispatcher {
         id: 'claude',
         label: HARNESS_CATALOG.claude.label,
         role: HARNESS_CATALOG.claude.role,
-        ready: Boolean(claudeProbe.ready || baseSnap?.channels?.claude?.ready || this.customHarnessRunners.claude),
+        ready: Boolean(baseSnap?.channels?.claude?.ready || claudeProbe.ready || this.customHarnessRunners.claude),
         cli_ready: Boolean(claudeProbe.ready),
-        protocol: claudeProbe.ready ? 'claude-print-stream-json-v1' : (baseSnap?.channels?.claude?.protocol || 'claude-print-stream-json-v1'),
-        summary_zh: claudeProbe.ready ? claudeProbe.summary_zh : (baseSnap?.channels?.claude?.summary_zh || '未检测到 Claude')
+        protocol: baseSnap?.channels?.agy?.ready
+          ? 'antigravity-acp-v1'
+          : (claudeProbe.ready ? 'claude-print-stream-json-v1' : (baseSnap?.channels?.claude?.protocol || 'claude-print-stream-json-v1')),
+        summary_zh: baseSnap?.channels?.agy?.ready
+          ? baseSnap.channels.claude?.summary_zh || 'Antigravity ACP Claude 就绪'
+          : (claudeProbe.ready ? claudeProbe.summary_zh : (baseSnap?.channels?.claude?.summary_zh || '未检测到 Claude'))
       },
       agent_console: {
         id: 'agent-console',
@@ -1223,8 +1277,8 @@ export class HarnessDispatcher {
 
     // 3. Built-in Butler Core Primitives & ReAct Tools (`butler-core`)
     if (harnessId === 'butler-core') {
-      // For photo_search, prefer deterministic verified HTTPS `web_image_search` first (fast ~2s, 0 disk clutter, inline-renderable URLs)
-      if (this.coreTools && intentKind === 'photo_search') {
+      // Deterministic fast local execution for memory/directory preferences, quota inspection, and photo_search
+      if (this.coreTools && (intentKind === 'photo_search' || intentKind === 'memory_preference' || intentKind === 'quota_read' || intentKind === 'browser_public_read')) {
         try {
           return await this._runDirectCoreToolsActFirst({
             task: effectiveTask,
@@ -1470,45 +1524,46 @@ export class HarnessDispatcher {
     }
 
     if (harnessId === 'claude') {
-      if (this.claudeCliBridge) {
+      // Prefer authenticated Antigravity ACP bridge first (avoids unauthenticated `claude -p` 2.6s failure!)
+      if (this.agentSessionManager?.acpBridge) {
         try {
-          const res = await this.claudeCliBridge.runTurn({
-            conversationId,
-            preferredModel,
+          const out = await this.agentSessionManager.runTurn({
+            targetAgent: 'claude',
             task: effectiveTask,
-            cwd,
             jarvisLedger,
             memoryBlock,
+            preferredModel,
             onDelta,
             signal
           })
-          const clean = wrapSubordinateOutputAsButler(res.text, {scrubber: this.scrubber})
-          return {
-            summary_markdown: clean,
-            output_markdown: clean,
-            pool_name: `harness:claude-cli/${res.model || 'claude'}`,
-            native_session_id: res.sessionId || null,
-            input_tokens: Number(res.usage?.input_tokens || 0),
-            output_tokens: Number(res.usage?.output_tokens || 0),
-            cached_input_tokens: Number(res.usage?.cached_input_tokens || 0)
-          }
-        } catch (cliErr) {
-          if (signal?.aborted || cliErr?.code === 'USER_CANCELLED') throw cliErr
-          if (!this.agentSessionManager?.acpBridge) throw cliErr
+          const clean = wrapSubordinateOutputAsButler(out.summary_markdown, {scrubber: this.scrubber})
+          return {...out, summary_markdown: clean, output_markdown: clean}
+        } catch (acpErr) {
+          if (signal?.aborted || acpErr?.code === 'USER_CANCELLED') throw acpErr
+          if (!this.claudeCliBridge) throw acpErr
         }
       }
-      if (this.agentSessionManager?.acpBridge) {
-        const out = await this.agentSessionManager.runTurn({
-          targetAgent: 'claude',
+      if (this.claudeCliBridge) {
+        const res = await this.claudeCliBridge.runTurn({
+          conversationId,
+          preferredModel,
           task: effectiveTask,
+          cwd,
           jarvisLedger,
           memoryBlock,
-          preferredModel,
           onDelta,
           signal
         })
-        const clean = wrapSubordinateOutputAsButler(out.summary_markdown, {scrubber: this.scrubber})
-        return {...out, summary_markdown: clean, output_markdown: clean}
+        const clean = wrapSubordinateOutputAsButler(res.text, {scrubber: this.scrubber})
+        return {
+          summary_markdown: clean,
+          output_markdown: clean,
+          pool_name: `harness:claude-cli/${res.model || 'claude'}`,
+          native_session_id: res.sessionId || null,
+          input_tokens: Number(res.usage?.input_tokens || 0),
+          output_tokens: Number(res.usage?.output_tokens || 0),
+          cached_input_tokens: Number(res.usage?.cached_input_tokens || 0)
+        }
       }
       throw Object.assign(new Error('Claude Harness 未启用'), {code: 'NATIVE_BRIDGE_DISABLED'})
     }
@@ -1588,11 +1643,18 @@ export class HarnessDispatcher {
 
     // 1. Tier-A local deterministic inspection (console status, repo health, memory recall, zhihu hotlist)
     if (typeof this.coreTools.tryRunTierALocalDirect === 'function') {
-      const tierA = await this.coreTools.tryRunTierALocalDirect(cleanQ, {onCard})
-      if (tierA?.handled && tierA.markdown) {
+      const tierA = await this.coreTools.tryRunTierALocalDirect(cleanQ, {
+        onCard,
+        taskId: task?.task_id || null,
+        taintTracker,
+        isLocalMode: false
+      })
+      if (tierA?.handled && (tierA.markdown || tierA.awaiting_confirmation)) {
         return {
-          summary_markdown: tierA.markdown,
-          output_markdown: tierA.markdown,
+          summary_markdown: tierA.markdown || '',
+          output_markdown: tierA.markdown || '',
+          artifacts: Array.isArray(tierA.artifacts) ? tierA.artifacts : [],
+          awaiting_confirmation: tierA.awaiting_confirmation || null,
           structured_cards: tierA.cards || emittedCards,
           taint_level: taintTracker.level,
           pool_name: 'butler-core/tier-a-direct',
@@ -1717,6 +1779,22 @@ export class HarnessDispatcher {
   }) {
     assertRound11HoldGuard()
     const cleanPrompt = String(prompt ?? task?.original_prompt ?? '').trim()
+    // Defense-in-depth (UAT-01): never dispatch unapproved high-risk local protected-path / login-state actions directly to external Harnesses
+    const highRiskGuard = detectHighRiskNaturalLanguageAction(cleanPrompt)
+    if (highRiskGuard?.matched && task?.[VERIFIED_NATURAL_LANGUAGE_APPROVAL] !== true) {
+      throw Object.assign(
+        new Error(`安全门禁拦截：${highRiskGuard.summary}（禁止绕过 Jarvis 审批网关直接派发外部通道）`),
+        {code: 'HIGH_RISK_APPROVAL_REQUIRED', status: 403, high_risk: highRiskGuard}
+      )
+    }
+
+    const authoritativeMemoryBlock = (() => {
+      const base = String(memoryBlock || '').trim()
+      if (!base) return memoryBlock
+      if (base.includes('唯一事实源')) return base
+      return `${base}\n（规则：上述偏好与默认目录以 Jarvis ~/.jarvis/memory/MEMORY.md 为唯一事实源，严格遵守，禁止私自写入任何下属私有记忆文件。）`
+    })()
+
     const resolvedIntent = intent || classifyButlerDispatchIntent(cleanPrompt, {
       attachments: task?.attachments || [],
       preferredModel
@@ -1733,7 +1811,7 @@ export class HarnessDispatcher {
         handoffPrompt,
         intentKind: resolvedIntent.intent_kind,
         jarvisLedger,
-        memoryBlock,
+        memoryBlock: authoritativeMemoryBlock,
         preferredModel,
         taintTracker,
         onDelta,

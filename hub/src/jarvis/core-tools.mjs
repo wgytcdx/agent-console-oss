@@ -84,6 +84,18 @@ function formatSafeMarkdownImage(altText, rawUrl) {
   return `![${cleanAlt}](${cleanUrl})`
 }
 
+function formatLocalTimestamp(ms) {
+  const d = new Date(Number(ms))
+  if (!Number.isFinite(d.getTime())) return ''
+  const pad = n => String(n).padStart(2, '0')
+  const offsetMin = -d.getTimezoneOffset()
+  const sign = offsetMin >= 0 ? '+' : '-'
+  const absOff = Math.abs(offsetMin)
+  const offH = pad(Math.floor(absOff / 60))
+  const offM = pad(absOff % 60)
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())} ${sign}${offH}:${offM}`
+}
+
 function toTildePath(absPath, homeDir = os.homedir()) {
   const normHome = path.resolve(homeDir)
   const norm = path.resolve(String(absPath || ''))
@@ -2872,6 +2884,7 @@ export class JarvisCoreTools {
               size_bytes: lst.size,
               mtime_ms: Math.round(lst.mtimeMs),
               updated_at: new Date(lst.mtimeMs).toISOString().replace(/\.\d{3}Z$/, 'Z'),
+              updated_at_local: formatLocalTimestamp(lst.mtimeMs),
               ext
             })
           }
@@ -3555,6 +3568,7 @@ export class JarvisCoreTools {
           size_bytes: lst.size,
           mtime_ms: Math.round(lst.mtimeMs),
           updated_at: new Date(lst.mtimeMs).toISOString().replace(/\.\d{3}Z$/, 'Z'),
+          updated_at_local: formatLocalTimestamp(lst.mtimeMs),
           matched_via: sourceTag
         })
       } catch {}
@@ -3660,6 +3674,7 @@ export class JarvisCoreTools {
       ext: it.ext,
       size_bytes: it.size_bytes,
       updated_at: it.updated_at,
+      updated_at_local: it.updated_at_local || formatLocalTimestamp(it.mtime_ms),
       matched_via: it.matched_via,
       relevance_score: it.relevance_score
     }))
@@ -4393,16 +4408,295 @@ export class JarvisCoreTools {
   }
 
   /**
-   * Honest `@本地` Tier-A deterministic zero-model local tool responder (< 20ms, 0 cloud bytes).
-   * Handles workspace status, disk space, quota checks, and local memory recall directly when offline/airgapped!
+   * Deterministic single-source-of-truth handler for default directory & explicit personal preference
+   * updates (UAT-03). Writes atomically to SQLite `jarvis_memories` + `~/.jarvis/memory/MEMORY.md`
+   * with read-back verification (<20ms, zero DSH split-brain).
    */
-  async tryRunTierALocalDirect(prompt, {onCard = null} = {}) {
+  tryRunDeterministicMemoryPreference(cleanPrompt) {
+    const clean = String(cleanPrompt || '').trim()
+    if (!clean || !this.memoryStore || typeof this.memoryStore.saveVerifiedPreference !== 'function') {
+      return null
+    }
+    const isPrefMutation = /(?:(?:记住|记一下|帮我记|以后|默认|设定|设置|修改|更改|把|将).{0,28}(?:默认.{0,10}(?:目录|文件夹|路径|保存|存到|放到)|(?:目录|文件夹|路径).{0,10}(?:改为|设为|恢复为?|重置为?|默认)|(?:保存|存到|放到)\s*(?:~\/|\/Users\/|\/home\/))|(?:记住|帮我记住|记一下)[:：]?\s*(?:以后|我偏好|我喜欢|我的偏好|默认|不要|总是|统一)|(?:恢复|重置).{0,14}默认.{0,8}目录|写入记忆)/i.test(clean)
+    if (!isPrefMutation) return null
+
+    const pathMatch = clean.match(/(?:~\/|\/(?:Users|home)\/[A-Za-z0-9._-]+\/)[A-Za-z0-9._/\-\u4e00-\u9fff]+/)
+    const isRestoreDefault = /(?:恢复|还原|重置).{0,16}默认/i.test(clean)
+    const mentionsDir = Boolean(pathMatch) || isRestoreDefault || /(?:默认.{0,10}(?:目录|文件夹|路径|保存|存到|放到)|(?:目录|文件夹|路径).{0,10}(?:改为|设为|恢复|重置))/i.test(clean)
+
+    if (mentionsDir) {
+      let category = 'documents'
+      if (/(?:截图|截屏|screenshot)/i.test(clean)) category = 'screenshots'
+      else if (/(?:图片|照片|生图|画图|插画|海报|壁纸|image|photo|picture)/i.test(clean)) category = 'images'
+      else if (/(?:下载|download)/i.test(clean)) category = 'downloads'
+      else if (/(?:视频|影片|电影|movie|video)/i.test(clean)) category = 'movies'
+      else if (/(?:工作区|仓库|代码|项目|workspace)/i.test(clean)) category = 'workspace'
+
+      const builtinDefaults = {
+        images: '~/Pictures/Jarvis',
+        screenshots: '~/Pictures/Jarvis',
+        downloads: '~/Downloads',
+        documents: '~/Documents',
+        movies: '~/Movies',
+        workspace: '~/jarvis'
+      }
+
+      const rawDir = pathMatch
+        ? pathMatch[0].replace(/[，。,.;；:：)）\]】"'`]+$/, '').trim()
+        : (isRestoreDefault ? builtinDefaults[category] : null)
+
+      if (rawDir) {
+        const checked = assertSafeHomeSubpath(rawDir, {homeDir: this.homeDir, errorCode: 'MEMORY_DIR_FORBIDDEN'})
+        assertPathNotForbiddenSensitive(checked.real_path)
+        let createdDir = false
+        if (!fs.existsSync(checked.real_path)) {
+          fs.mkdirSync(checked.real_path, {recursive: true})
+          createdDir = true
+        }
+        const saved = this.saveVerifiedMemoryPreference({
+          category,
+          directory: checked.display_path
+        })
+        const proof = saved.verification_proof || {}
+        const actionLabel = isRestoreDefault ? '已恢复' : '已更新并记住'
+        return {
+          handled: true,
+          tier: 'Tier-A',
+          cards: [],
+          markdown: [
+            `[结果] ${actionLabel} **${saved.label || category}** 为 \`${saved.value}\`${createdDir ? '（目录不存在，已自动安全创建）' : ''}。`,
+            '',
+            '[单一事实源回读验真]',
+            `- SQLite 记忆库：已写入并核验（\`${proof.sqlite_row_id || saved.memory?.id || 'verified'}\`）`,
+            `- 人类可读记忆：已同步 \`${proof.markdown_file || '~/.jarvis/memory/MEMORY.md'}\`（SHA-256 前 12 位：\`${String(proof.markdown_sha256 || '').slice(0, 12)}\`）`,
+            `- 生效范围：Jarvis 本机工具（生图 / 浏览器截图与下载 / Spotlight）及所有下属执行通道均自动遵循该默认目录。`
+          ].join('\n')
+        }
+      }
+    }
+
+    // General explicit preference ("记住：以后回答尽量简洁中文")
+    const generalMatch = clean.match(/^(?:请|帮我)?(?:记住|记一下|写入记忆)[:：，,\s]*(.+)$/i)
+    if (generalMatch && generalMatch[1] && generalMatch[1].trim().length >= 3) {
+      const prefVal = generalMatch[1].trim()
+      const saved = this.saveVerifiedMemoryPreference({
+        key: 'user_preference',
+        value: prefVal
+      })
+      const proof = saved.verification_proof || {}
+      return {
+        handled: true,
+        tier: 'Tier-A',
+        cards: [],
+        markdown: [
+          `[结果] 已将你的长期偏好写入 Jarvis 单一事实源记忆库并完成双端回读验真：\`${saved.value}\`。`,
+          '',
+          `- SQLite 记忆行：\`${proof.sqlite_row_id || saved.memory?.id || 'verified'}\``,
+          `- 本地记忆文件：\`${proof.markdown_file || '~/.jarvis/memory/MEMORY.md'}\``
+        ].join('\n')
+      }
+    }
+
+    return null
+  }
+
+  /**
+   * Honest `@本地` Tier-A deterministic zero-model local tool responder (< 20ms, 0 cloud bytes).
+   * Handles workspace status, disk space, quota checks, default directory preferences,
+   * public browser read/screenshot/download, and local memory recall directly!
+   */
+  async tryRunTierALocalDirect(prompt, {onCard = null, taskId = null, taintTracker = null, isLocalMode = false} = {}) {
     const clean = String(prompt || '').replace(/^\s*(?:@本地|@local|\/local)\b[:：]?\s*/i, '').trim()
     if (!clean) return null
 
     // Reject external web queries immediately under @本地 airgap
-    if (/知乎|热榜|热搜|网上找|联网|百度|谷歌|必应|https?:\/\/(?!127\.0\.0\.1|localhost)/i.test(clean)) {
+    const explicitLocalMode = Boolean(isLocalMode || /^\s*(?:@本地|@local|\/local)\b/i.test(String(prompt || '')))
+    if (explicitLocalMode && /知乎|热榜|热搜|网上找|联网|百度|谷歌|必应|https?:\/\/(?!127\.0\.0\.1|localhost)/i.test(clean)) {
       assertLocalAirgapLoopbackOnly('https://api.zhihu.com')
+    }
+
+    // -1. Single-source-of-truth default directory / personal preference mutation (UAT-03)
+    const prefRes = this.tryRunDeterministicMemoryPreference(clean)
+    if (prefRes?.handled) {
+      return prefRes
+    }
+
+    // -0.5. Fast-path QuotaButler local quota & expiring-idle inspection (<25ms, UAT-05 C3)
+    if (
+      /(?:额度|配额|余量|用量|剩余额度|快到期|快用完)/.test(clean) &&
+      !/(?:控制台|浮窗仓|客户端仓|架构仓|下载区|git|分支|守护进程|磁盘|空间)/i.test(clean) &&
+      (this.butlerDaemon || this.quotaGuard)
+    ) {
+      const startedQuota = Date.now()
+      const quotaEval = typeof this.butlerDaemon?.evaluateQuotas === 'function'
+        ? this.butlerDaemon.evaluateQuotas({emitAlerts: false})
+        : null
+      const snap = quotaEval?.snapshot || (typeof this.quotaGuard?.getSnapshot === 'function' ? this.quotaGuard.getSnapshot() : null)
+      const pools = Array.isArray(snap?.pools) ? snap.pools : []
+      const lowPools = Array.isArray(quotaEval?.low_pools) ? quotaEval.low_pools : pools.filter(p => typeof p.remaining_pct === 'number' && p.remaining_pct < 20)
+      const expiringIdle = Array.isArray(quotaEval?.expiring_idle_pools) ? quotaEval.expiring_idle_pools : []
+      const lines = []
+      if (pools.length > 0) {
+        for (const p of pools) {
+          const pctStr = typeof p.remaining_pct === 'number' ? `剩余 **${p.remaining_pct}%**` : '余量未上报'
+          const hrsStr = typeof p.hours_until_reset === 'number' ? `距重置约 ${p.hours_until_reset}h` : (p.reset_at ? `重置时间 ${p.reset_at}` : '重置周期未知')
+          const flag = typeof p.remaining_pct === 'number' && p.remaining_pct < 20 ? '（低于 20% 保护线）' : ''
+          lines.push(`- \`${p.provider || 'pool'}/${p.window || 'default'}\`：${pctStr} · ${hrsStr}${flag}`)
+        }
+      } else {
+        lines.push('- 当前本机网关尚未采集到实时配额快照条目（0 编造）。')
+      }
+      const alertsSection = []
+      if (lowPools.length > 0) {
+        alertsSection.push(`- **低额预警（<20%）**：${lowPools.map(p => `\`${p.provider}/${p.window}\` (${p.remaining_pct}%)`).join('、')}`)
+      } else {
+        alertsSection.push('- **低额预警（<20%）**：当前无触发短窗保护线的通道。')
+      }
+      if (expiringIdle.length > 0) {
+        alertsSection.push(`- **快到期且闲置**：${expiringIdle.map(p => `\`${p.provider}/${p.window}\`（剩余 ${p.remaining_pct}%，约 ${p.hours_until_reset}h 后重置）`).join('、')}`)
+      } else {
+        alertsSection.push('- **快到期且闲置**：当前暂无即将到期且高余量闲置的通道。')
+      }
+      const elapsed = Math.max(1, Date.now() - startedQuota)
+      return {
+        handled: true,
+        tier: 'Tier-A',
+        cards: [],
+        markdown: [
+          `[结果] 本机 \`QuotaButler\` 实时盘点完成（共采集 ${pools.length} 个通道，耗时 ${elapsed} ms，数据直采自本机网关台账）。`,
+          '',
+          '[各通道实时余量]',
+          ...lines,
+          '',
+          '[预警与到期分析]',
+          ...alertsSection,
+          '',
+          '[数据边界说明]',
+          '- 未接入本机 Magpie/Hub 配额采集的第三方独立网页订阅或外部 API 平台（如独立网页版账号余额）无法直查，不作猜测或编造。'
+        ].join('\n')
+      }
+    }
+
+    // -0.2. Public browser read + optional real headless Chrome screenshot, or public direct download (UAT-07 D1/D2a)
+    if (
+      !explicitLocalMode &&
+      this.browserController &&
+      !/(?:登录态|使用我的浏览器登录|账号设置|修改简介|提交修改|填写密码)/i.test(clean) &&
+      /(?:(?:打开|访问|浏览|查看).{0,14}(?:公开)?(?:网页|网站|页面|网址|链接|URL|example\.com)|(?:把|将|帮我|请)?\s*https?:\/\/\S+.{0,16}(?:下载到本地|下载下来|下载保存|保存到本地|提取标题|抓取|附截图|并截图)|(?:下载).{0,10}https?:\/\/\S+)/i.test(clean)
+    ) {
+      const explicitUrlMatch = clean.match(/https?:\/\/[^\s"'<>()[\]）】]+/i)
+      let targetUrl = explicitUrlMatch ? explicitUrlMatch[0].replace(/[，。,.;；:：]+$/, '') : null
+      if (!targetUrl) {
+        const bareDomainMatch = clean.match(/\b([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.(?:com|org|net|io|dev|ai|cn|edu|gov)(?:\/[^\s"'<>()[\]）】]*)?)/i)
+        targetUrl = bareDomainMatch ? `https://${bareDomainMatch[1].replace(/[，。,.;；:：]+$/, '')}` : 'https://www.example.com'
+      }
+      const wantsDownload = /(?:下载到本地|下载下来|下载保存|保存到本地|下载\s*https?:\/\/)/i.test(clean)
+      const wantsScreenshot = /(?:截图|截屏|页面证据|附.*图|看看页面|screenshot)/i.test(clean)
+      const effectiveTaskId = taskId || `task-brw-${Date.now()}`
+
+      if (wantsDownload) {
+        const dlRes = await this.runOrStageBrowserControl(
+          {action: 'download', url: targetUrl},
+          {taskId: effectiveTaskId, stepId: 'step-browser-dl', taintTracker, isLocalMode: false, onCard}
+        )
+        if (dlRes?.requires_confirmation) {
+          return {
+            handled: true,
+            tier: 'Tier-A',
+            awaiting_confirmation: dlRes,
+            cards: dlRes.card ? [dlRes.card] : [],
+            markdown: dlRes.summary || '下载目标需要审批确认。'
+          }
+        }
+        return {
+          handled: true,
+          tier: 'Tier-A',
+          cards: [],
+          artifacts: [],
+          markdown: [
+            `[结果] 已将公开文件下载至默认下载目录：\`${dlRes.display_path || dlRes.file_path}\`。`,
+            '',
+            '[下载校验证据]',
+            `- 来源地址：${dlRes.url || targetUrl}`,
+            `- 文件大小：**${Number(dlRes.bytes || 0).toLocaleString('en-US')} 字节**`,
+            `- SHA-256：\`${dlRes.sha256 || 'n/a'}\``
+          ].join('\n')
+        }
+      }
+
+      const openRes = await this.runOrStageBrowserControl(
+        {action: 'open_url', url: targetUrl},
+        {taskId: effectiveTaskId, stepId: 'step-browser-open', taintTracker, isLocalMode: false, onCard}
+      )
+      if (openRes?.requires_confirmation) {
+        return {
+          handled: true,
+          tier: 'Tier-A',
+          awaiting_confirmation: openRes,
+          cards: openRes.card ? [openRes.card] : [],
+          markdown: openRes.summary || '浏览器访问需要审批确认。'
+        }
+      }
+      let shotInfo = null
+      const outArtifacts = []
+      if (wantsScreenshot) {
+        const shotRes = await this.runOrStageBrowserControl(
+          {action: 'screenshot', url: openRes.url || targetUrl},
+          {taskId: effectiveTaskId, stepId: 'step-browser-shot', taintTracker, isLocalMode: false, onCard}
+        )
+        shotInfo = shotRes?.screenshot || null
+        if (shotInfo?.file_path && this.jarvisLedger?.writeOutputArtifact && taskId) {
+          try {
+            const shotBuf = fs.readFileSync(shotInfo.file_path)
+            const art = this.jarvisLedger.writeOutputArtifact(taskId, {
+              filename: path.basename(shotInfo.file_path),
+              kind: 'image',
+              mimeType: 'image/png',
+              content: shotBuf
+            })
+            if (art) outArtifacts.push(art)
+          } catch {}
+        }
+      }
+
+      const excerptRaw = (() => {
+        try {
+          const m = String(openRes.framed_content || '').match(/<untrusted_data\b[^>]*>\s*([\s\S]*?)\s*<\/untrusted_data>/i)
+          const parsed = JSON.parse(m ? m[1] : '{}')
+          return String(parsed.text_excerpt || '').trim()
+        } catch {
+          return ''
+        }
+      })()
+      const firstPara = excerptRaw.split(/\n+/).map(s => s.trim()).find(Boolean) || ''
+      const shotArtUrl = outArtifacts[0]?.storage_ref && taskId
+        ? `/jarvis/v1/tasks/${encodeURIComponent(taskId)}/artifacts/${outArtifacts[0].storage_ref}`
+        : null
+
+      const mdParts = [
+        `[结果] 已通过本机浏览器引擎打开公开网页 **${openRes.title || targetUrl}**（${openRes.url || targetUrl}，HTTP ${openRes.status || 200}）。`,
+        '',
+        '[页面摘要]',
+        `- 页面标题：${openRes.title || '（无标题）'}`,
+        ...(firstPara ? [`- 页面内容：${firstPara.slice(0, 320)}`] : []),
+        `- 链接数：${Number(openRes.links_count || 0)} · 表单数：${Number(openRes.forms_count || 0)}`
+      ]
+      if (shotInfo) {
+        mdParts.push(
+          '',
+          '[浏览器渲染截图证据]',
+          ...(shotArtUrl ? [`![网页截图](${shotArtUrl})`, ''] : []),
+          `- 截图引擎：\`${shotInfo.backend}\``,
+          `- 本地保存路径：\`${shotInfo.display_path}\`（${Number(shotInfo.bytes || 0).toLocaleString('en-US')} 字节，SHA-256 前 12 位：\`${String(shotInfo.sha256 || '').slice(0, 12)}\`）`
+        )
+      }
+      return {
+        handled: true,
+        tier: 'Tier-A',
+        cards: [],
+        artifacts: outArtifacts,
+        markdown: mdParts.join('\n')
+      }
     }
 
     // 0. Local photos / images / files lookup (0 cloud bytes)
@@ -4415,7 +4709,7 @@ export class JarvisCoreTools {
         limit: 10
       })
       const lines = found.items.length > 0
-        ? found.items.map(it => `- #${it.index} \`${it.tilde_path}\` (${(it.size_bytes / 1024).toFixed(1)} KiB · ${it.updated_at})`).join('\n')
+        ? found.items.map(it => `- #${it.index} \`${it.tilde_path}\` (${(it.size_bytes / 1024).toFixed(1)} KiB · ${it.updated_at_local || it.updated_at})`).join('\n')
         : '- 受控本地图片目录（`~/Pictures` / `~/Desktop` / `~/Downloads`）暂未找到图片文件。'
       const headline = requestedIndex !== null
         ? (found.selected_item

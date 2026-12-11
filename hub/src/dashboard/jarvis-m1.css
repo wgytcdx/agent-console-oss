@@ -200,28 +200,28 @@ html[data-theme="v3"] #theme-mount .v3-c-title:has(.jarvis-origin-tag) .jarvis-o
 
 #task-detail.jarvis-inline-host,
 .jarvis-inline-stage {
-  /* Dark (Default — Verified Pulse.app Warm Anodized Obsidian) */
-  --p-canvas: #1B1B1A;
-  --p-well: #141413;
-  --p-subtle: #212120;
-  --p-card: #252524;
-  --p-elev: #2C2C2A;
-  --p-code-head: #1E1E1D;
-  --p-user-bg: #2B2833;
-  --p-user-bd: rgba(153, 125, 235, 0.28);
-  --p-control: rgba(255, 255, 255, 0.06);
-  --p-control-hover: rgba(255, 255, 255, 0.10);
-  --p-control-pressed: rgba(255, 255, 255, 0.14);
+  /* Dark (Default — Studio Warm Anodized Obsidian) */
+  --p-canvas: #161615;
+  --p-well: #111110;
+  --p-subtle: #1E1E1D;
+  --p-card: #222221;
+  --p-elev: #2B2B29;
+  --p-code-head: #1B1B1A;
+  --p-user-bg: #272432;
+  --p-user-bd: rgba(153, 125, 235, 0.26);
+  --p-control: rgba(255, 255, 255, 0.055);
+  --p-control-hover: rgba(255, 255, 255, 0.095);
+  --p-control-pressed: rgba(255, 255, 255, 0.135);
   --p-row-hover: rgba(255, 255, 255, 0.045);
   --p-border: rgba(255, 255, 255, 0.075);
   --p-border-strong: rgba(255, 255, 255, 0.14);
-  --p-specular: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  --p-specular: inset 0 1px 0 rgba(255, 255, 255, 0.11);
   --p-specular-soft: inset 0 1px 0 rgba(255, 255, 255, 0.065);
-  --p-tx: rgba(255, 255, 255, 0.92);
-  --p-tx-body: rgba(255, 255, 255, 0.90);
-  --p-tx2: rgba(255, 255, 255, 0.60);
-  --p-tx3: rgba(255, 255, 255, 0.44);
-  --p-placeholder: rgba(255, 255, 255, 0.34);
+  --p-tx: rgba(255, 255, 255, 0.94);
+  --p-tx-body: rgba(255, 255, 255, 0.91);
+  --p-tx2: rgba(255, 255, 255, 0.66);
+  --p-tx3: rgba(255, 255, 255, 0.48);
+  --p-placeholder: rgba(255, 255, 255, 0.40);
 
   /* 8-Color Pulse Luminous Spectrum */
   --p-accent: #52A6F5;
@@ -717,7 +717,8 @@ html[data-theme="v4"] .jarvis-stage-header {
   flex: 1 1 0;
   min-height: 0;
   overflow-y: auto;
-  padding: 16px 18px;
+  scrollbar-gutter: stable;
+  padding: 18px 20px;
   display: flex;
   flex-direction: column;
   gap: 16px;
@@ -1052,8 +1053,11 @@ html[data-theme="v4"] .jarvis-stage-header {
   font-size: 12.5px;
 }
 .jarvis-confirm-box.is-failure {
-  background: color-mix(in srgb, var(--p-danger) 10%, var(--p-card));
-  border-color: color-mix(in srgb, var(--p-danger) 38%, transparent);
+  background: var(--p-subtle);
+  border: 1px solid color-mix(in srgb, var(--p-danger) 24%, var(--p-border));
+  border-left: 3px solid var(--p-danger);
+  border-radius: 11px;
+  padding: 12px 14px;
 }
 .jarvis-confirm-head {
   display: flex;
@@ -1378,17 +1382,17 @@ html[data-theme="v4"] .jarvis-stage-header {
   position: relative;
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 10px 12px 9px;
-  border-radius: 14px;
+  gap: 9px;
+  padding: 11px 14px 10px;
+  border-radius: 15px;
   border: 1px solid var(--p-border-strong);
   background: var(--p-subtle);
-  box-shadow: var(--p-specular-soft);
+  box-shadow: var(--p-specular-soft), 0 8px 24px rgba(0, 0, 0, 0.22);
   transition: border-color 150ms ease-out, box-shadow 150ms ease-out;
 }
 .jarvis-composer-box:focus-within {
-  border-color: color-mix(in srgb, var(--p-accent) 70%, transparent);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--p-accent) 16%, transparent), var(--p-specular-soft);
+  border-color: color-mix(in srgb, var(--p-accent) 52%, transparent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--p-accent) 13%, transparent), var(--p-specular-soft), 0 10px 28px rgba(0, 0, 0, 0.26);
 }
 .jarvis-composer-box.is-dragover {
   border-color: var(--p-accent);
@@ -1446,10 +1450,11 @@ html[data-theme="v4"] .jarvis-stage-header {
   display: none !important;
 }
 
-/* Sleek Custom Styled Pill Executor Selector (eliminates native dropdown chrome) */
+/* Sleek Custom Styled Pill Executor Selector (eliminates native dropdown chrome & Chromium ::picker-icon) */
 .jarvis-inline-stage .jarvis-composer-select {
   appearance: none;
   -webkit-appearance: none;
+  -moz-appearance: none;
   height: 26px;
   min-height: 26px;
   padding: 0 24px 0 10px;
@@ -1482,6 +1487,9 @@ html[data-theme="v4"] .jarvis-stage-header {
 .jarvis-inline-stage .jarvis-composer-select:focus-visible {
   outline: none;
   border-color: var(--p-accent);
+}
+.jarvis-inline-stage .jarvis-composer-select::picker-icon {
+  display: none;
 }
 
 #jarvis-stage-attach-btn {
@@ -3115,11 +3123,11 @@ html[data-theme="v3"] .jarvis-inline-stage .jarvis-diff-table td {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 23px;
-  padding: 0 8px;
+  height: 22px;
+  padding: 0 8.5px;
   border-radius: 999px;
   border: 1px solid var(--p-border);
-  background: var(--p-card);
+  background: color-mix(in srgb, var(--p-card) 72%, transparent);
   color: var(--p-tx2);
   font: inherit;
   font-size: 11px;
@@ -3136,23 +3144,23 @@ html[data-theme="v3"] .jarvis-inline-stage .jarvis-diff-table td {
   color: var(--p-tx);
 }
 .jarvis-butler-chip.tone-ok {
-  color: var(--p-tx);
-  border-color: color-mix(in srgb, var(--p-ok) 30%, var(--p-border));
+  color: var(--p-tx2);
+  border-color: var(--p-border);
 }
 .jarvis-butler-chip.tone-warn {
   color: var(--p-warn);
   background: color-mix(in srgb, var(--p-warn) 10%, var(--p-card));
-  border-color: color-mix(in srgb, var(--p-warn) 38%, var(--p-border));
+  border-color: color-mix(in srgb, var(--p-warn) 36%, var(--p-border));
 }
 .jarvis-butler-chip.tone-err {
   color: var(--p-danger);
   background: color-mix(in srgb, var(--p-danger) 11%, var(--p-card));
-  border-color: color-mix(in srgb, var(--p-danger) 42%, var(--p-border));
+  border-color: color-mix(in srgb, var(--p-danger) 40%, var(--p-border));
 }
 .jarvis-butler-chip.tone-iris {
-  color: var(--p-iris);
-  background: color-mix(in srgb, var(--p-iris) 11%, var(--p-card));
-  border-color: color-mix(in srgb, var(--p-iris) 36%, var(--p-border));
+  color: var(--p-tx2);
+  background: color-mix(in srgb, var(--p-iris) 6%, var(--p-card));
+  border-color: color-mix(in srgb, var(--p-iris) 22%, var(--p-border));
 }
 .jarvis-harness-cluster {
   display: inline-flex;
@@ -3446,23 +3454,33 @@ html[data-theme="v3"] .jarvis-inline-stage .jarvis-diff-table td {
   background: color-mix(in srgb, var(--p-cyan) 13%, transparent) !important;
 }
 
-/* Chief Butler Dashboard Subview */
+/* Chief Butler Dashboard Subview (Spacious 2x2 Executive Bento Grid) */
 .jarvis-butler-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-  gap: 11px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
   width: 100%;
   min-width: 0;
+}
+@media (max-width: 900px) {
+  .jarvis-butler-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@container jarvis-stage (max-width: 780px) {
+  .jarvis-butler-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 .jarvis-butler-module {
   background: var(--p-card);
   border: 1px solid var(--p-border);
-  border-radius: 14px;
+  border-radius: 15px;
   box-shadow: var(--p-specular-soft);
-  padding: 13px 15px;
+  padding: 15px 17px;
   display: flex;
   flex-direction: column;
-  gap: 9px;
+  gap: 10px;
   min-width: 0;
 }
 .jarvis-butler-module-head {
@@ -3476,28 +3494,38 @@ html[data-theme="v3"] .jarvis-inline-stage .jarvis-diff-table td {
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  font-size: 13px;
+  font-size: 13.5px;
   font-weight: 600;
   color: var(--p-tx);
 }
 .jarvis-butler-list {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 7px;
   min-width: 0;
 }
 .jarvis-butler-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  flex-wrap: wrap;
-  padding: 6px 9px;
-  border-radius: 9px;
+  gap: 10px;
+  flex-wrap: nowrap;
+  padding: 8px 11px;
+  border-radius: 10px;
   background: var(--p-subtle);
   border: 1px solid var(--p-border);
   font-size: 12px;
   min-width: 0;
+}
+.jarvis-butler-row > div:first-child,
+.jarvis-butler-row-main {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.jarvis-butler-row .jarvis-badge,
+.jarvis-butler-row .btn,
+.jarvis-butler-row .jarvis-ws-meta-pill {
+  flex: none;
 }
 .jarvis-sched-spec-input {
   width: 128px;

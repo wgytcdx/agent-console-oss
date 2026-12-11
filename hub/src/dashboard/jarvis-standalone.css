@@ -6,18 +6,19 @@
 :root,
 html[data-jarvis-standalone="1"][data-mode="dark"] {
   color-scheme: dark;
-  --jsa-canvas: #161615;
-  --jsa-chrome: #1C1C1B;
-  --jsa-sidebar: #1A1A19;
-  --jsa-surface: #232322;
-  --jsa-surface-hover: #2A2A28;
-  --jsa-well: #131312;
-  --jsa-border: rgba(255, 255, 255, 0.08);
-  --jsa-border-strong: rgba(255, 255, 255, 0.14);
-  --jsa-text: #ECECEB;
+  --jsa-canvas: #141413;
+  --jsa-chrome: #1A1A19;
+  --jsa-sidebar: #171716;
+  --jsa-surface: #20201F;
+  --jsa-surface-hover: #282826;
+  --jsa-well: #111110;
+  --jsa-border: rgba(255, 255, 255, 0.085);
+  --jsa-border-strong: rgba(255, 255, 255, 0.145);
+  --jsa-specular: inset 0 1px 0 rgba(255, 255, 255, 0.09);
+  --jsa-text: #EEEEEB;
   --jsa-text-bright: #F7F7F5;
-  --jsa-text-muted: #9B9B97;
-  --jsa-text-dim: #72726E;
+  --jsa-text-muted: #A6A6A2;
+  --jsa-text-dim: #7E7E79;
   --jsa-accent: #52A6F5;
   --jsa-iris: #997DEB;
   --jsa-ok: #5BD16A;
@@ -128,23 +129,24 @@ body.jsa-body {
 }
 
 .field {
-  min-height: 34px;
-  padding: 6px 11px;
+  height: 38px;
+  min-height: 38px;
+  padding: 0 12px;
   border-radius: 9px;
   border: 1px solid var(--jsa-border-strong);
   background: var(--jsa-well);
-  color: var(--jsa-text);
+  color: var(--jsa-text-bright);
   font: inherit;
   font-size: 13px;
   outline: none;
-  transition: border-color 140ms ease, box-shadow 140ms ease;
+  transition: border-color 140ms ease, box-shadow 140ms ease, background 140ms ease;
 }
 .field::placeholder {
   color: var(--jsa-text-dim);
 }
 .field:focus {
   border-color: var(--jsa-accent);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--jsa-accent) 18%, transparent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--jsa-accent) 20%, transparent);
 }
 
 .btn {
@@ -237,22 +239,40 @@ body.jsa-body {
 .jsa-topbar {
   flex: 0 0 54px;
   height: 54px;
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   align-items: center;
-  justify-content: space-between;
   gap: 12px;
   padding: 0 16px;
-  background: var(--jsa-chrome);
+  background: color-mix(in srgb, var(--jsa-chrome) 92%, transparent);
+  backdrop-filter: blur(14px);
   border-bottom: 1px solid var(--jsa-border);
+  box-shadow: var(--jsa-specular, none);
   z-index: 30;
 }
 
-.jsa-topbar-left,
-.jsa-topbar-right {
+.jsa-topbar-left {
+  justify-self: start;
   display: flex;
   align-items: center;
   gap: 10px;
-  flex: 0 0 auto;
+  min-width: 0;
+}
+.jsa-topbar-right {
+  justify-self: end;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+/* Hide workspace navigation & sidebar toggle while unauthenticated (0 dead tabs / 0 wasted 401s) */
+body.jsa-is-locked #jsa-sidebar-toggle,
+body.jsa-is-locked .jsa-nav-scroll {
+  display: none !important;
+}
+body.jsa-is-locked .jsa-topbar {
+  grid-template-columns: minmax(0, 1fr) auto;
 }
 
 .jsa-icon-btn {
@@ -359,10 +379,11 @@ body.jsa-body {
   background: var(--jsa-err);
 }
 
-/* Center Segmented Navigation */
+/* Center Segmented Navigation (Mathematically centered in 3-col Grid) */
 .jsa-nav-scroll {
-  flex: 1 1 auto;
+  justify-self: center;
   min-width: 0;
+  max-width: 100%;
   display: flex;
   justify-content: center;
   overflow-x: auto;
@@ -375,18 +396,19 @@ body.jsa-body {
 .jsa-nav-tabs {
   display: inline-flex;
   align-items: center;
-  gap: 2px;
+  gap: 3px;
   padding: 3px;
-  border-radius: 10px;
+  border-radius: 11px;
   background: var(--jsa-well);
   border: 1px solid var(--jsa-border);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.22);
 }
 
 .jsa-nav-tab {
   height: 28px;
-  padding: 0 11px;
+  padding: 0 13px;
   border: 1px solid transparent;
-  border-radius: 7px;
+  border-radius: 8px;
   background: transparent;
   color: var(--jsa-text-muted);
   font: inherit;
@@ -394,18 +416,18 @@ body.jsa-body {
   font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
-  transition: background 130ms ease, color 130ms ease, border-color 130ms ease;
+  transition: background 140ms ease, color 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
 }
 .jsa-nav-tab:hover {
   color: var(--jsa-text-bright);
-  background: color-mix(in srgb, var(--jsa-text) 5%, transparent);
+  background: color-mix(in srgb, var(--jsa-text) 5.5%, transparent);
 }
 .jsa-nav-tab.active {
   background: var(--jsa-surface);
   color: var(--jsa-text-bright);
   border-color: var(--jsa-border-strong);
   font-weight: 600;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.18);
+  box-shadow: var(--jsa-specular, none), 0 1px 3px rgba(0, 0, 0, 0.24);
 }
 
 .jsa-action-btn,
@@ -445,14 +467,17 @@ body.jsa-body {
   border-color: color-mix(in srgb, var(--jsa-text) 24%, transparent);
 }
 
-/* ── Standalone Unlock View (shown only when unauthenticated 401) ──────────── */
+/* ── Standalone Unlock View (Unified Precision Obsidian Gate) ──────────────── */
 
 .jsa-unlock-view {
   flex: 1 1 auto;
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 24px;
+  padding: 28px 20px 64px;
+  background:
+    radial-gradient(620px 320px at 50% 34%, color-mix(in srgb, var(--jsa-iris) 11%, transparent), transparent 72%),
+    radial-gradient(520px 260px at 50% 42%, color-mix(in srgb, var(--jsa-accent) 7%, transparent), transparent 76%);
 }
 .jsa-unlock-view[hidden] {
   display: none;
@@ -460,43 +485,90 @@ body.jsa-body {
 
 .jsa-unlock-card {
   width: 100%;
-  max-width: 460px;
-  padding: 26px 24px;
-  border-radius: 16px;
-  background: var(--jsa-surface);
+  max-width: 500px;
+  padding: 28px 28px 24px;
+  border-radius: 18px;
+  background: color-mix(in srgb, var(--jsa-surface) 94%, var(--jsa-chrome));
   border: 1px solid var(--jsa-border-strong);
-  box-shadow: 0 20px 48px rgba(0, 0, 0, 0.32);
+  box-shadow: var(--jsa-specular, none), 0 24px 64px rgba(0, 0, 0, 0.38);
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 18px;
 }
 .jsa-unlock-head {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 14px;
+}
+.jsa-unlock-emblem {
+  width: 38px;
+  height: 38px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  filter: drop-shadow(0 6px 14px color-mix(in srgb, var(--jsa-iris) 32%, transparent));
 }
 .jsa-unlock-head h1 {
-  margin: 0 0 3px;
-  font-size: 17px;
+  margin: 0 0 4px;
+  font-size: 18px;
   font-weight: 700;
+  letter-spacing: -0.015em;
   color: var(--jsa-text-bright);
 }
-.jsa-unlock-head p {
+.jsa-unlock-sub {
   margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--jsa-text-muted);
+}
+.jsa-unlock-modes {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 7px 16px;
+  margin: 0;
+  padding: 13px 0;
+  border-block: 1px solid var(--jsa-border);
+  font-size: 12.5px;
+}
+.jsa-unlock-modes dt {
+  font-weight: 600;
+  color: var(--jsa-text-bright);
+}
+.jsa-unlock-modes dd {
+  margin: 0;
+  color: var(--jsa-text-muted);
 }
 .jsa-unlock-controls {
   display: flex;
-  gap: 8px;
+  align-items: stretch;
+  gap: 9px;
 }
 .jsa-unlock-controls .field {
   flex: 1 1 auto;
   min-width: 0;
+  height: 38px;
+  min-height: 38px;
+}
+.jsa-unlock-controls .btn.primary {
+  height: 38px;
+  min-height: 38px;
+  padding: 0 18px;
+  border-radius: 9px;
+  font-size: 13px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24), 0 4px 14px color-mix(in srgb, var(--jsa-accent) 26%, transparent);
 }
 .jsa-unlock-foot {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
+  min-height: 18px;
+}
+.jsa-unlock-hint {
+  font-size: 11.5px;
+  color: var(--jsa-text-muted);
+  margin-left: auto;
 }
 .jsa-unlock-status {
   margin: 0;
@@ -658,6 +730,7 @@ body.jsa-sidebar-collapsed .jsa-sidebar {
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
+  scrollbar-gutter: stable;
   padding: 8px;
   display: flex;
   flex-direction: column;
@@ -830,17 +903,21 @@ html[data-jarvis-standalone="1"] .jarvis-inline-stage {
   box-shadow: none;
 }
 
-/* Clean single-row context header (navigation tabs live in .jsa-topbar, +新对话 in .jsa-sidebar) */
+/* Sleek single-row context bar (navigation tabs live in .jsa-topbar, emblem already in topbar) */
 html[data-jarvis-standalone="1"] .jarvis-stage-header {
-  padding: 10px 20px;
-  min-height: 54px;
-  background: color-mix(in srgb, var(--jsa-chrome) 70%, var(--jsa-canvas));
+  padding: 7px 20px;
+  min-height: 46px;
+  background: color-mix(in srgb, var(--jsa-chrome) 54%, var(--jsa-canvas));
   border-bottom: 1px solid var(--jsa-border);
+  box-shadow: none;
   flex-wrap: nowrap;
   gap: 12px;
 }
+html[data-jarvis-standalone="1"] .jarvis-stage-header .jarvis-stage-emblem,
 html[data-jarvis-standalone="1"] .jarvis-stage-header .jarvis-subtabs,
-html[data-jarvis-standalone="1"] .jarvis-stage-header #jarvis-stage-new-conv {
+html[data-jarvis-standalone="1"] .jarvis-stage-header #jarvis-stage-new-conv,
+html[data-jarvis-standalone="1"] .jarvis-inline-stage:not([data-active-subview="chat"]) .jarvis-stage-header,
+html[data-jarvis-standalone="1"] .jarvis-inline-stage:not([data-active-subview="chat"]) .jarvis-butler-strip {
   display: none;
 }
 html[data-jarvis-standalone="1"] .jarvis-stage-controls {
@@ -868,23 +945,26 @@ html[data-jarvis-standalone="1"] .jarvis-stage-header .jarvis-sub {
 
 /* Spacious centered reading measure for chat stream & composer when canvas is closed */
 html[data-jarvis-standalone="1"] .jarvis-stage-workspace:not(.has-canvas) .jarvis-thread-stream {
-  padding: 20px 28px 16px;
+  padding: 22px 28px 18px;
+  scrollbar-gutter: stable;
 }
 html[data-jarvis-standalone="1"] .jarvis-stage-workspace:not(.has-canvas) .jarvis-thread-stream > *,
 html[data-jarvis-standalone="1"] .jarvis-stage-workspace:not(.has-canvas) .jarvis-composer-box {
-  max-width: 920px;
+  max-width: 860px;
   width: 100%;
   margin-left: auto;
   margin-right: auto;
 }
 html[data-jarvis-standalone="1"] .jarvis-composer-shell {
-  padding: 10px 24px 16px;
-  background: linear-gradient(to top, var(--jsa-canvas) 82%, transparent);
+  padding: 10px 24px 18px;
+  border-top: 0;
+  background: linear-gradient(to top, var(--jsa-canvas) 84%, transparent);
 }
 
 /* Spacious governance subviews (Butler / Memory / Inbox / Assets / Audit / Quotas) */
 html[data-jarvis-standalone="1"] .jarvis-gov-pane {
-  padding: 18px 24px 28px;
+  padding: 20px 26px 32px;
+  scrollbar-gutter: stable;
 }
 html[data-jarvis-standalone="1"] .jarvis-gov-pane > * {
   width: 100%;
@@ -930,9 +1010,11 @@ html[data-jarvis-standalone="1"] .jarvis-butler-alert-card.is-compact .jarvis-ac
   flex-wrap: nowrap;
 }
 
-/* Butler strip spacing on full-width stage */
+/* Whisper-quiet single-row Butler telemetry ribbon on full-width stage */
 html[data-jarvis-standalone="1"] .jarvis-butler-strip {
-  padding: 8px 20px;
+  padding: 5px 20px;
+  min-height: 32px;
+  background: color-mix(in srgb, var(--jsa-well) 48%, var(--jsa-canvas));
 }
 
 /* Structured web error card (JBUG-37 parity on Web) */
@@ -1040,8 +1122,10 @@ html[data-jarvis-standalone="1"] .jarvis-gov-pane::-webkit-scrollbar-track {
     flex: 0 0 auto;
     height: auto;
     min-height: 52px;
+    display: flex;
     flex-wrap: wrap;
-    padding: 8px 10px 6px;
+    justify-content: space-between;
+    padding: 8px 12px 6px;
     gap: 6px 8px;
   }
   .jsa-topbar-left {
@@ -1053,7 +1137,7 @@ html[data-jarvis-standalone="1"] .jarvis-gov-pane::-webkit-scrollbar-track {
   .jsa-nav-scroll {
     order: 3;
     flex: 1 0 100%;
-    justify-content: flex-start;
+    justify-content: safe center;
     padding-bottom: 2px;
   }
   .jsa-nav-tabs {

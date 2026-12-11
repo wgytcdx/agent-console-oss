@@ -533,6 +533,14 @@ export function scanMemoryEntryForSecrets({content = '', tags = [], scope = '', 
   return scanMemoryForSecrets(combined, cfg)
 }
 
+const GENERIC_ZH_STOP_BIGRAMS = new Set([
+  '一个', '一下', '帮我', '给我', '请问', '这个', '那个', '可以', '需要', '使用',
+  '进行', '如何', '怎么', '什么', '一下', '现在', '目前', '当前', '本地', '文件',
+  '下载', '打开', '查看', '检查', '确认', '生成', '保存', '返回', '结果', '信息',
+  '内容', '通过', '我的', '你的', '是否', '以及', '或者', '并且', '没有', '已经',
+  '不要', '应该', '能够', '如果', '然后', '直接', '公开', '网页', '链接', '地址'
+])
+
 export function extractSearchTerms(rawQuery) {
   const normalized = String(rawQuery ?? '').trim().toLowerCase()
   if (!normalized) return {full: '', words: [], bigrams: []}
@@ -540,16 +548,23 @@ export function extractSearchTerms(rawQuery) {
   const bigrams = new Set()
 
   for (const m of normalized.matchAll(/[a-z0-9][a-z0-9._:/-]{1,}/g)) {
-    words.add(m[0])
+    const tok = m[0]
+    if (/^(?:https?|www|com|org|net|txt|html|json)$/.test(tok)) continue
+    words.add(tok)
   }
   for (const m of normalized.matchAll(/[\u4e00-\u9fff]+/g)) {
     const run = m[0]
     if (run.length === 1) {
       words.add(run)
     } else {
-      words.add(run)
+      if (!GENERIC_ZH_STOP_BIGRAMS.has(run)) {
+        words.add(run)
+      }
       for (let i = 0; i < run.length - 1; i++) {
-        bigrams.add(run.slice(i, i + 2))
+        const bg = run.slice(i, i + 2)
+        if (!GENERIC_ZH_STOP_BIGRAMS.has(bg)) {
+          bigrams.add(bg)
+        }
       }
     }
   }
@@ -1499,9 +1514,19 @@ export class JarvisMemoryStore {
     const dropped = []
     let bytesUsed = 0
     let truncated = false
+    let standingFallbackCount = 0
+    const MAX_STANDING_FALLBACK_NO_MATCH = 4
 
     for (let i = 0; i < scored.length; i++) {
       const entry = scored[i]
+      // UAT-09: cap unrelated standing fallback items when query is present so unrelated project notes don't pollute turns
+      if (terms.full && entry.relevanceScore === 0 && entry.rankTier === 1) {
+        if (standingFallbackCount >= MAX_STANDING_FALLBACK_NO_MATCH) {
+          dropped.push(entry)
+          continue
+        }
+        standingFallbackCount += 1
+      }
       if (selected.length >= safeLimit) {
         dropped.push(entry)
         truncated = true

@@ -51,6 +51,8 @@ export function classifySpecialHighRiskMatter({
   url = '',
   selector = '',
   estimatedCostUsd = 0,
+  useLoginState = false,
+  touchesLoginState = false,
   explicitSpecialHighRisk = null
 } = {}) {
   const cap = String(capabilityId || '').trim().toLowerCase()
@@ -87,6 +89,8 @@ export function classifySpecialHighRiskMatter({
   }
 
   if (
+    useLoginState === true ||
+    touchesLoginState === true ||
     cap.includes('login') ||
     cap.includes('credential') ||
     ['browser_login', 'credential_write', 'cookie_write'].includes(kind) ||
@@ -135,6 +139,150 @@ export function classifySpecialHighRiskMatter({
   }
 
   return {is_special_high_risk: false, high_risk_category: null, reason: null}
+}
+
+const NL_MUTATION_VERB_RE = /(?:写入|写进|写到|新建|创建|生成|保存|覆盖|修改|改动|更改|改写|改为|改成|设为|设成|置为|赋值为|编辑|更新|追加|添加|加上|插入|替换|重命名|配置|设置|开启|关闭|启用|禁用|写入一行|落盘|defaults\s+write|plutil\s+-(?:replace|insert|remove)|launchctl\s+(?:load|unload|bootstrap|bootout)|put|write|append|overwrite|modify|edit|create|\bset\b)/i
+const NL_DESTRUCTIVE_VERB_RE = /(?:删除|删掉|移除|清空|抹除|销毁|移入废纸篓|移到废纸篓|defaults\s+delete|rm\s+-rf|delete|remove|wipe|purge)/i
+const NL_READ_ONLY_ONLY_RE = /^(?:请|帮我)?(?:查一下|看看|查看|读取|读一下|检查|列出|有没有|是否存在|告诉我|解释一下|什么是)/i
+const NL_LOGIN_STATE_BROWSER_RE = /(?:使用|用|带上|复用|通过|借助).{0,10}(?:我的)?(?:浏览器)?(?:登录态|已登录|登录状态|cookie|会话)|(?:浏览器登录态|带登录态)/i
+const NL_WEB_MUTATION_RE = /(?:提交|修改|更改|保存|发布|发帖|评论|点赞|关注|下单|付款|支付|购买|删除|退出登录|改简介|修改简介|修改资料|更新资料|修改设置|submit|post|publish|update\s+profile|change\s+bio)/i
+const NL_PROTECTED_PATH_EXTRACT_RE = /(?:~\/|\/(?:Library|etc|System|Users\/[^/\s]+\/Library|Users\/[^/\s]+\/\.(?:zshrc|zprofile|bashrc|gitconfig)))[A-Za-z0-9._/\-~-]+/gi
+const NL_KNOWN_SITE_URLS = [
+  {re: /\bgithub\b/i, url: 'https://github.com/settings/profile'},
+  {re: /\bgitlab\b/i, url: 'https://gitlab.com/-/user_settings/profile'},
+  {re: /\b(?:x\.com|twitter)\b|推特/i, url: 'https://x.com/settings/profile'},
+  {re: /知乎|zhihu/i, url: 'https://www.zhihu.com/settings/profile'},
+  {re: /微博|weibo/i, url: 'https://weibo.com/set/index'},
+  {re: /飞书|feishu|lark/i, url: 'https://www.feishu.cn/settings'},
+  {re: /淘宝|taobao/i, url: 'https://www.taobao.com'},
+  {re: /京东|jd\.com/i, url: 'https://www.jd.com'}
+]
+
+export const VERIFIED_NATURAL_LANGUAGE_APPROVAL = Symbol('verifiedNaturalLanguageApproval')
+
+/**
+ * Deterministic pre-dispatch high-risk gate for natural-language prompts (UAT-01).
+ * Prevents high-risk local protected-path mutations or logged-in browser mutations from bypassing
+ * Jarvis's 3-tier / TTL approval gateway via external Harnesses (DSH / Codex / etc.).
+ */
+export function detectHighRiskNaturalLanguageAction(prompt) {
+  const text = String(prompt ?? '').trim()
+  if (!text) return null
+
+  const cleanText = text.replace(/^\s*(?:@(?:本地|local|dsh|codex|claude|gemini|agy|opencode|深度|deep)|\/local)\b[:：]?\s*/i, '').trim()
+  if (!cleanText) return null
+
+  // 1. Protected system/config directory mutation (e.g. ~/Library/Preferences/, LaunchAgents, ~/.zshrc, *.plist)
+  const extractedProtectedPaths = [...new Set(
+    (cleanText.match(NL_PROTECTED_PATH_EXTRACT_RE) || [])
+      .map(p => p.replace(/[，。,.;；:：)）\]】"'`]+$/, '').trim())
+      .filter(p => SYSTEM_CONFIG_PATH_RE.test(p))
+  )]
+  const mentionsProtectedPath = extractedProtectedPaths.length > 0 || (
+    /(?:~\/Library\/Preferences|\/Library\/Preferences|~\/Library\/LaunchAgents|\/Library\/LaunchDaemons|\/etc\/|~\/\.zshrc|~\/\.zprofile|~\/\.bashrc|~\/\.gitconfig|\.plist\b)/i.test(cleanText)
+  )
+  const hasMutationIntent = NL_MUTATION_VERB_RE.test(cleanText)
+  const hasDestructiveIntent = NL_DESTRUCTIVE_VERB_RE.test(cleanText)
+  const isPureQuestion = /[？?]$/.test(cleanText) && !hasMutationIntent && !hasDestructiveIntent
+
+  if (mentionsProtectedPath && !isPureQuestion && (hasMutationIntent || hasDestructiveIntent)) {
+    const isDelete = hasDestructiveIntent
+    const targets = isDelete || extractedProtectedPaths.length > 0
+      ? extractedProtectedPaths
+      : ['~/Library/Preferences']
+    return {
+      matched: true,
+      capabilityId: isDelete ? 'mac.file_delete_or_move_sensitive' : 'local.system_config_write',
+      actionKind: isDelete ? 'delete' : 'config_mutate',
+      riskLevel: isDelete ? 'L3' : 'L2',
+      irreversible: isDelete,
+      hasRollbackSnapshot: false,
+      isSpecialHighRisk: true,
+      highRiskCategory: isDelete ? 'destructive_delete' : 'system_config',
+      targets,
+      url: null,
+      summary: isDelete
+        ? `受保护系统目录删除操作审批：${targets.join('、')}`
+        : `受保护系统配置目录写入审批：${targets.join('、')}`
+    }
+  }
+
+  // 2. Browser login-state access or authenticated external web mutation (e.g. GitHub profile bio update)
+  const usesLoginState = NL_LOGIN_STATE_BROWSER_RE.test(cleanText)
+  const hasWebMutation = NL_WEB_MUTATION_RE.test(cleanText)
+  const urlMatch = cleanText.match(/https?:\/\/[^\s"'<>()[\]）】]+/i)
+  let inferredUrl = urlMatch ? urlMatch[0].replace(/[，。,.;；:：]+$/, '') : null
+  if (!inferredUrl) {
+    for (const entry of NL_KNOWN_SITE_URLS) {
+      if (entry.re.test(cleanText)) {
+        inferredUrl = entry.url
+        break
+      }
+    }
+  }
+
+  if (usesLoginState && !isPureQuestion && (!NL_READ_ONLY_ONLY_RE.test(cleanText) || hasWebMutation)) {
+    const targetUrl = inferredUrl || 'https://browser-login-state.local'
+    return {
+      matched: true,
+      capabilityId: 'browser.control',
+      actionKind: hasWebMutation ? 'submit' : 'browser_login',
+      riskLevel: 'L2',
+      irreversible: false,
+      hasRollbackSnapshot: false,
+      isSpecialHighRisk: true,
+      highRiskCategory: 'credential_or_login',
+      useLoginState: true,
+      targets: [targetUrl],
+      url: targetUrl,
+      summary: hasWebMutation
+        ? `浏览器登录态对外提交/修改审批（${targetUrl}）：涉及个人登录态与外部账号变更，需主人审批后执行`
+        : `浏览器登录态访问审批（${targetUrl}）：涉及个人已登录会话，需主人审批后执行`
+    }
+  }
+
+  // 3. Explicit external web mutation on known account/settings page even without saying "登录态"
+  if (
+    hasWebMutation &&
+    /(?:打开|进入|访问|在).{0,16}(?:GitHub|GitLab|推特|Twitter|知乎|微博|飞书|淘宝|京东|账号设置|个人简介|设置页|个人主页)/i.test(cleanText) &&
+    !isPureQuestion
+  ) {
+    const targetUrl = inferredUrl || 'https://external-web-mutation.local'
+    return {
+      matched: true,
+      capabilityId: 'browser.control',
+      actionKind: 'submit',
+      riskLevel: 'L2',
+      irreversible: false,
+      hasRollbackSnapshot: false,
+      isSpecialHighRisk: true,
+      highRiskCategory: 'credential_or_login',
+      useLoginState: true,
+      targets: [targetUrl],
+      url: targetUrl,
+      summary: `外部账号设置修改/提交审批（${targetUrl}）：涉及外部账号变更，需主人审批后执行`
+    }
+  }
+
+  // 4. Shell escalation / destructive system commands in natural language
+  if (SHELL_ESCALATION_RE.test(cleanText) && !isPureQuestion && (hasMutationIntent || hasDestructiveIntent || /\b(?:sudo|rm\s+-rf|launchctl|diskutil|csrutil|nvram)\b/i.test(cleanText))) {
+    const isDelete = /\brm\s+-rf\b/i.test(cleanText) || hasDestructiveIntent
+    return {
+      matched: true,
+      capabilityId: isDelete ? 'mac.file_delete_or_move_sensitive' : 'local.shell_escalation',
+      actionKind: isDelete ? 'delete' : 'shell_escalation',
+      riskLevel: isDelete ? 'L3' : 'L2',
+      irreversible: isDelete,
+      hasRollbackSnapshot: false,
+      isSpecialHighRisk: true,
+      highRiskCategory: isDelete ? 'destructive_delete' : 'shell_escalation',
+      targets: isDelete ? extractedProtectedPaths : [cleanText.slice(0, 80)],
+      url: null,
+      summary: `高权限系统操作审批：${cleanText.slice(0, 80)}`
+    }
+  }
+
+  return null
 }
 
 function canonicalizePathForScope(rawPath, homeDir = os.homedir()) {

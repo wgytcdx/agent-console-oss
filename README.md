@@ -26,17 +26,25 @@
 
 ---
 
-## 界面预览（[完整 10 幕图集 →](docs/product-showcase.md)）
+## 界面预览（[完整 11 幕图集 →](docs/product-showcase.md)）
 
-![演示](docs/images/demo.gif)
+> 以下主预览基于最新 **`v5 · 液态玻璃（浅色版）`** 实机渲染（极光环境背景、Canvas Rim Light 边缘高光、Chromium 实时斜面折射与按压弹性形变）。Web 控制台支持 **5 套独立布局主题与深色 / 浅色 / 跟随系统无刷新即时切换**：`v1 · 经典指挥台`（内置 `Codex` / `Antigravity` / `Claude Code` / `Kettu` 4 套风格）、`v2 · 聚焦`（三栏降噪）、`v3 · 指挥舱`（一屏全景表 + `⌘K` 命令面板）、`v4 · 纸感`（文档阅读流）与 `v5 · 液态玻璃`，并全套适配 390px 移动端窄屏。
 
-![工作台任务与审查视图](docs/images/showcase/01-workbench-collab.webp)
+![演示：v5 液态玻璃浅色版工作流与多主题切换](docs/images/demo.gif)
+
+![v5 液态玻璃浅色版 · 工作台任务与审查视图](docs/images/showcase/01-workbench-collab.webp)
 
 | 隔离 Git Worktree 与代码 Diff 审查 | 多通道图像生成评估与选片 |
 | :---: | :---: |
 | ![Git Worktree Diff](docs/images/showcase/02-worktree-code-diff.webp) | ![多通道图像评估](docs/images/showcase/03-visual-arena-qa.webp) |
-| **订阅窗口监控与用量统计** | **接入向导与自定义执行器管理** |
-| ![订阅额度看板](docs/images/showcase/05-quotas-and-ledger.webp) | ![接入与插件面板](docs/images/showcase/08-onboarding-plugins.webp) |
+| **订阅窗口监控与用量统计** | **巡检计划与夜间临期算力收割（5 项常驻）** |
+| ![订阅额度看板](docs/images/showcase/05-quotas-and-ledger.webp) | ![巡检与夜间临期算力收割](docs/images/showcase/06-sweep-and-rsi.webp) |
+
+### 多主题与深浅双模无刷新切换
+
+顶栏一键切换 `v1`–`v5` 布局主题，个人菜单与液态玻璃导航栏支持深色 / 浅色 / 跟随系统即时切换，保持当前任务与 WebSocket 会话不中断：
+
+![多主题即时切换预览：v5 深色 · v2 聚焦 · v3 指挥舱 · v4 纸感](docs/images/showcase/11-multi-theme-gallery.webp)
 
 ---
 
@@ -210,7 +218,7 @@ agent-console/
 | 文档 | 内容说明 |
 | :--- | :--- |
 | [English README (`README.en.md`)](README.en.md) | 英文项目说明与快速开始 |
-| [界面与工作流图集 (`docs/product-showcase.md`)](docs/product-showcase.md) | 10 幕真实运行界面截图与功能点说明 |
+| [界面与工作流图集 (`docs/product-showcase.md`)](docs/product-showcase.md) | 11 幕 `v5` 浅色版实机界面截图、多主题对比与功能说明 |
 | [接入指南与提示词库 (`docs/agent-onboarding.md`)](docs/agent-onboarding.md) | 环境边界、MCP 挂载配置与 6 段智能体接入提示词 |
 | [可插拔架构说明 (`docs/pluggable-architecture.md`)](docs/pluggable-architecture.md) | 自定义执行器、通知 Webhook、配额账号与外部资源包配置参考 |
 | [机器索引 (`llms.txt`)](llms.txt) | 面向 LLM 检索的目录索引与 19 项 MCP 工具契约速查 |

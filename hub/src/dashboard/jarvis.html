@@ -57,16 +57,20 @@
         <span class="jsa-unlock-emblem" id="jsa-unlock-emblem" aria-hidden="true"></span>
         <div>
           <h1>连接 Jarvis 独立工作台</h1>
-          <p class="meta">请输入本机 Hub 配对口令（与智能体指挥台共享浏览器安全会话）</p>
+          <p class="jsa-unlock-sub">输入本机 Hub 口令，与智能体指挥台共享浏览器安全会话。</p>
         </div>
       </div>
+      <dl class="jsa-unlock-modes">
+        <dt>配对口令</dt><dd>完整对话、总管家调遣与事项审批</dd>
+        <dt>只读令牌</dt><dd>查看历史对话、额度与审计记录</dd>
+      </dl>
       <div class="jsa-unlock-controls">
-        <input id="jsa-unlock-token" class="field" type="password" required autocomplete="off" spellcheck="false" placeholder="输入配对令牌或看板只读令牌">
+        <input id="jsa-unlock-token" class="field" type="password" required autocomplete="off" spellcheck="false" placeholder="输入配对令牌（全功能）或看板只读令牌">
         <button id="jsa-unlock-submit" class="btn primary" type="submit">连接 Jarvis</button>
       </div>
       <div class="jsa-unlock-foot">
         <p id="jsa-unlock-status" class="jsa-unlock-status" role="status" aria-live="polite"></p>
-        <a href="/" class="jsa-unlock-back">返回智能体指挥台 →</a>
+        <span class="jsa-unlock-hint">首次连接后，此浏览器会记住会话。</span>
       </div>
     </form>
   </section>

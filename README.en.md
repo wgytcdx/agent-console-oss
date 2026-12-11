@@ -25,17 +25,25 @@ Running multiple AI coding CLIs and APIs (Codex, Claude, Gemini, etc.) across ma
 
 ---
 
-## Interface Preview ([Full 10-Scene Gallery →](docs/product-showcase.md))
+## Interface Preview ([Full 11-Scene Gallery →](docs/product-showcase.md))
 
-![Demo](docs/images/demo.gif)
+> The primary captures below showcase the **`v5 · Liquid Glass (Light Mode)`** Web theme (Aurora live backdrop, Canvas Rim Light highlights, Chromium SVG bezel refraction, and spring press physics). The Web console supports **instant zero-reload multi-theme switching** across **5 layout themes** — `v1 · Classic Console` (with `Codex` / `Antigravity` / `Claude Code` / `Kettu` sub-styles), `v2 · Focus` (3-pane), `v3 · Cockpit` (panoramic table + `⌘K` palette), `v4 · Paper` (reading stream), and `v5 · Liquid Glass` — each with **Light / Dark / System** appearance modes and 390px mobile responsiveness.
 
-![Workbench & Review View](docs/images/showcase/01-workbench-collab.webp)
+![Demo: v5 Liquid Glass Light workflow & live multi-theme switching](docs/images/demo.gif)
+
+![v5 Liquid Glass Light · Workbench & Review View](docs/images/showcase/01-workbench-collab.webp)
 
 | Isolated Git Worktree & Diff Audit | Multi-Channel Image Evaluation |
 | :---: | :---: |
 | ![Git Worktree Diff](docs/images/showcase/02-worktree-code-diff.webp) | ![Visual Evaluation](docs/images/showcase/03-visual-arena-qa.webp) |
-| **Subscription Windows & Usage Accounting** | **Onboarding & Custom Agent Registry** |
-| ![Quota Board](docs/images/showcase/05-quotas-and-ledger.webp) | ![Onboarding & Plugins](docs/images/showcase/08-onboarding-plugins.webp) |
+| **Subscription Windows & Usage Accounting** | **Sweep & Nightly Idle Quota Harvester (5 Resident Tasks)** |
+| ![Quota Board](docs/images/showcase/05-quotas-and-ledger.webp) | ![Sweep & Idle Quota Harvester](docs/images/showcase/06-sweep-and-rsi.webp) |
+
+### Instant Multi-Theme & Light/Dark Switching
+
+Switch seamlessly between `v1`–`v5` from the top bar and toggle Light / Dark / System modes without interrupting active task views or live WebSocket streams:
+
+![Multi-Theme Gallery: v5 Dark · v2 Focus · v3 Cockpit · v4 Paper](docs/images/showcase/11-multi-theme-gallery.webp)
 
 ---
 
@@ -196,7 +204,7 @@ agent-console/
 | Document | Description |
 | :--- | :--- |
 | [Simplified Chinese README (`README.md`)](README.md) | Default Chinese documentation |
-| [Interface & Workflow Gallery (`docs/product-showcase.md`)](docs/product-showcase.md) | 10 live interface captures and workflow notes |
+| [Interface & Workflow Gallery (`docs/product-showcase.md`)](docs/product-showcase.md) | 11 live `v5` light-mode interface captures, multi-theme comparison, and workflow notes |
 | [Onboarding & Prompt Library (`docs/agent-onboarding.md`)](docs/agent-onboarding.md) | Environment boundaries, MCP setup snippets, and agent onboarding prompts |
 | [Pluggable Architecture (`docs/pluggable-architecture.md`)](docs/pluggable-architecture.md) | Reference for custom agent drivers, webhooks, quota accounts, and external assets |
 | [Machine Index (`llms.txt`)](llms.txt) | Concise repository index and 19-tool MCP schema summary for LLMs |

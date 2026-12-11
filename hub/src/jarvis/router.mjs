@@ -1,7 +1,7 @@
 import {DEFAULT_REACT_BRAIN_MODEL} from './fast-lane-pool.mjs'
 import {ROUND11_MERGE_AND_BACKLOG_HOLD, assertRound11HoldGuard, classifyButlerDispatchIntent} from './harness-dispatcher.mjs'
 import {parseOrchestrationDirective} from './orchestration.mjs'
-import {evaluateCloudEgress} from './permissions.mjs'
+import {detectHighRiskNaturalLanguageAction, evaluateCloudEgress} from './permissions.mjs'
 
 const EXECUTOR_CATALOG = Object.freeze({
   dsh: {executor_id: 'dsh', executor_type: 'agent', model_id: DEFAULT_REACT_BRAIN_MODEL, node_id: 'mac-primary', channel: 'magpie-react', isCloud: true, provider: 'magpie/fast-lane'},
@@ -196,6 +196,16 @@ export class JarvisRouter {
 
     // 2. Multi-Agent Orchestration (@双盲 / @评审 / @并行)
     if (['blind', 'review', 'parallel'].includes(directive.mode)) {
+      if (detectHighRiskNaturalLanguageAction(cleanPrompt)) {
+        return this._buildEgressBlockedResult({
+          cleanPrompt, directive, targetExecutor: `orchestrator:${directive.mode}`, mode: directive.mode,
+          egress: {
+            code: 'HIGH_RISK_APPROVAL_REQUIRED',
+            reason: '这项操作需要逐项审批，请通过单任务提交。',
+            disclosure: null
+          }
+        })
+      }
       const participants = directive.participants || []
       const egress = evaluateCloudEgress({
         prompt: cleanPrompt,
@@ -435,15 +445,60 @@ export class JarvisRouter {
       forceDeep
     })
 
+    // UAT-05 (A2): Natural-language bitmap image generation routes directly to dedicated `image` relay
+    if (!preferredModel && butlerTriage.dispatch_mode === 'image_relay') {
+      const imgProfile = EXECUTOR_CATALOG.image
+      return {
+        ok: true,
+        clean_prompt: cleanPrompt,
+        directive,
+        sub_intent: 'image_gen',
+        butler_dispatch: butlerTriage,
+        execution_lane: 'fast',
+        routing_decision: {
+          task_type: 'content_generation',
+          target_executor: 'image',
+          reason_text: `总管家意图分流：位图生图任务进入专用生图接力链 (${butlerTriage.relay_chain.slice(0, 3).join('→')}) · ${winner.q.note}`,
+          candidates: scored.map(s => ({
+            executor_id: s.profile.executor_id,
+            model_id: s.profile.executor_id === 'dsh' ? effectiveModel : s.profile.model_id,
+            channel: s.profile.channel,
+            score: s.score,
+            eligible: s.q.eligible,
+            note: s.q.note
+          })),
+          manual_override: false,
+          orchestration_mode: 'none',
+          cloud_egress_disclosure: egress.disclosure
+        },
+        executor_ref: {
+          executor_id: imgProfile.executor_id,
+          executor_type: imgProfile.executor_type,
+          model_id: imgProfile.model_id,
+          node_id: imgProfile.node_id,
+          channel: imgProfile.channel
+        }
+      }
+    }
+
+    const effectiveChosen = chosen
+    const effectiveChosenModel = effectiveModel
+
     const reasonPrefix = preferredModel
       ? `用户锁定 Magpie 模型 (${effectiveModel}) 直连`
       : (butlerTriage.dispatch_mode === 'direct_magpie_trivial_qa'
         ? `总管家意图分流：简单问答直连 Magpie 极速快答 (${effectiveModel})`
-        : (butlerTriage.intent_kind === 'coding'
-          ? `总管家意图分流：编程与仓库任务调度成熟 Harness 接力链 (${butlerTriage.relay_chain.slice(0, 3).join('→')})`
-          : (butlerTriage.intent_kind === 'live_info' || butlerTriage.intent_kind === 'photo_search'
-            ? `总管家意图分流：实时信息先动手直派 DSH / 本机管家工具链`
-            : `总管家意图分流：实务派活调度 DSH Harness 与本机管家原语 (${effectiveModel})`)))
+        : (butlerTriage.intent_kind === 'memory_preference'
+          ? `总管家意图分流：默认目录与偏好单一事实源直写本机记忆库 (butler-core)`
+          : (butlerTriage.intent_kind === 'quota_read'
+            ? `总管家意图分流：本地额度与临期预警直查 QuotaButler (butler-core)`
+            : (butlerTriage.intent_kind === 'browser_public_read'
+              ? `总管家意图分流：公开网页读取/截图/下载直走本机浏览器原语 (butler-core)`
+              : (butlerTriage.intent_kind === 'coding'
+                ? `总管家意图分流：编程与仓库任务调度成熟 Harness 接力链 (${butlerTriage.relay_chain.slice(0, 3).join('→')})`
+                : (butlerTriage.intent_kind === 'live_info' || butlerTriage.intent_kind === 'photo_search'
+                  ? `总管家意图分流：实时信息先动手直派 DSH / 本机管家工具链`
+                  : `总管家意图分流：实务派活调度 DSH Harness 与本机管家原语 (${effectiveModel})`))))))
 
     return {
       ok: true,
@@ -454,7 +509,7 @@ export class JarvisRouter {
       execution_lane: executionLane,
       routing_decision: {
         task_type: 'simple_qa',
-        target_executor: chosen.executor_id,
+        target_executor: effectiveChosen.executor_id,
         reason_text: `${reasonPrefix} · ${winner.q.note}${laneTag}`,
         candidates: scored.map(s => ({
           executor_id: s.profile.executor_id,
@@ -469,11 +524,11 @@ export class JarvisRouter {
         cloud_egress_disclosure: egress.disclosure
       },
       executor_ref: {
-        executor_id: chosen.executor_id,
-        executor_type: chosen.executor_type,
-        model_id: effectiveModel,
-        node_id: chosen.node_id,
-        channel: chosen.channel
+        executor_id: effectiveChosen.executor_id,
+        executor_type: effectiveChosen.executor_type,
+        model_id: effectiveChosenModel,
+        node_id: effectiveChosen.node_id,
+        channel: effectiveChosen.channel
       }
     }
   }

@@ -766,7 +766,8 @@ export class DshNativeBridge {
     credFile = null,
     fetchImpl = fetch,
     webSocketImpl = null,
-    turnTimeoutMs = 240_000
+    turnTimeoutMs = 95_000,
+    stallTimeoutMs = 65_000
   } = {}) {
     this.bridgeAddr = String(bridgeAddr || DEFAULT_DSH_BRIDGE_ADDR).replace(/^ws:\/\/|^http:\/\//i, '').replace(/\/+$/, '')
     this.credDir = credFile ? path.dirname(credFile) : path.join(os.homedir(), '.dsh-bridge-client')
@@ -774,7 +775,9 @@ export class DshNativeBridge {
     this.fetchImpl = fetchImpl
     this.WebSocketImpl = webSocketImpl || globalThis.WebSocket
     this.turnTimeoutMs = turnTimeoutMs
+    this.stallTimeoutMs = Math.max(15_000, Math.min(turnTimeoutMs, Number(stallTimeoutMs) || 65_000))
     this.activeSockets = new Set()
+    this._busySessionIds = new Set()
   }
 
   _readCreds() {
@@ -1002,20 +1005,29 @@ export class DshNativeBridge {
       const existing = jarvisLedger?.getAgentSession(conversationId, 'dsh') || null
       let sessionId = existing?.native_session_id || null
       let hasExistingSession = Boolean(sessionId)
+      let ephemeralParallelSession = false
+      // UAT-05: avoid serial head-of-line blocking when another turn is already active on the same DSH session
+      if (sessionId && this._busySessionIds.has(sessionId)) {
+        sessionId = null
+        hasExistingSession = false
+        ephemeralParallelSession = true
+      }
 
       const createFreshSession = async shortTitle => {
         // Strict Zod codec on session.create accepts ONLY { workspaceId?, cwd?, sessionId?, agentPreset? }
         const created = await conn.call('session.create', {cwd}, 15_000)
         const newId = String(created?.sessionId || '').trim()
         if (!newId) throw new Error('DSH 创建会话未返回 sessionId')
-        jarvisLedger?.upsertAgentSession({
-          conversationId,
-          targetAgent: 'dsh',
-          protocol: 'dsh-ws-v1',
-          nativeSessionId: newId,
-          modelId: 'deepseek-harness',
-          cwd
-        })
+        if (!ephemeralParallelSession) {
+          jarvisLedger?.upsertAgentSession({
+            conversationId,
+            targetAgent: 'dsh',
+            protocol: 'dsh-ws-v1',
+            nativeSessionId: newId,
+            modelId: 'deepseek-harness',
+            cwd
+          })
+        }
         const cleanTitle = `Jarvis · ${String(shortTitle || '对话').slice(0, 24)}`
         conn.call('session.rename', {sessionId: newId, title: cleanTitle}, 4000).catch(() => {})
         return newId
@@ -1027,15 +1039,28 @@ export class DshNativeBridge {
         let outputTokens = 0
         let settled = false
         const requestId = `jarvis-${task?.task_id || randomUUID().slice(0, 10)}-${randomUUID().slice(0, 6)}`
+        this._busySessionIds.add(targetSessionId)
 
         return await new Promise((resolve, reject) => {
+          let stallTimer = null
           const finish = (fn, val) => {
             if (settled) return
             settled = true
             clearTimeout(timer)
+            if (stallTimer) clearTimeout(stallTimer)
+            this._busySessionIds.delete(targetSessionId)
             removeEvents()
             signal?.removeEventListener('abort', onAbort)
             fn(val)
+          }
+
+          const resetStallTimer = () => {
+            if (stallTimer) clearTimeout(stallTimer)
+            stallTimer = setTimeout(() => {
+              conn.call('session.interrupt', {sessionId: targetSessionId}, 2000).catch(() => {})
+              finish(reject, Object.assign(new Error(`DSH 响应停滞超时（>${Math.round(this.stallTimeoutMs / 1000)}s 无进展），已触发换路`), {code: 'CHAT_TIMEOUT'}))
+            }, this.stallTimeoutMs)
+            stallTimer.unref?.()
           }
 
           const timer = setTimeout(() => {
@@ -1043,6 +1068,7 @@ export class DshNativeBridge {
             finish(reject, Object.assign(new Error('DSH 回复等待超时'), {code: 'CHAT_TIMEOUT'}))
           }, this.turnTimeoutMs)
           timer.unref?.()
+          resetStallTimer()
 
           const onAbort = () => {
             conn.call('session.interrupt', {sessionId: targetSessionId}, 2000).catch(() => {})
@@ -1061,6 +1087,7 @@ export class DshNativeBridge {
               return
             }
             if (frame.m !== 'session.delta' || frame.p?.sessionId !== targetSessionId) return
+            resetStallTimer()
             const p = frame.p
             if (p.kind === 'user-message') {
               return
@@ -2552,6 +2579,8 @@ export class OpenCodeCliBridge {
       )
     }
     if (!finalText) {
+      this._lastCrashReason = 'empty_or_sigkill'
+      this._lastCrashAtMs = Date.now()
       throw Object.assign(new Error('OpenCode 未返回有效输出'), {code: 'HARNESS_EMPTY_OUTPUT'})
     }
 
@@ -2594,14 +2623,31 @@ export class ClaudeCodeCliBridge {
     this.turnTimeoutMs = turnTimeoutMs
     this.idleTimeoutMs = idleTimeoutMs
     this.activeChildren = new Set()
+    this._authErrorReason = null
+    this._authErrorAtMs = 0
   }
 
   async probeStatus() {
     const bin = resolveClaudeBinary(this.explicitExecutable, {homeDir: this.homeDir})
+    if (!bin) {
+      return {
+        ready: false,
+        protocol: 'claude-print-stream-json-v1',
+        summary_zh: '未检测到本机 Claude CLI'
+      }
+    }
+    if (this._authErrorReason && Date.now() - this._authErrorAtMs < 10 * 60_000) {
+      return {
+        ready: false,
+        degraded: true,
+        protocol: 'claude-print-stream-json-v1',
+        summary_zh: `Claude CLI 未登录（${this._authErrorReason}，已自动切至 ACP）`
+      }
+    }
     return {
-      ready: Boolean(bin),
+      ready: true,
       protocol: 'claude-print-stream-json-v1',
-      summary_zh: bin ? 'Claude Code CLI 已就绪（按需启动）' : '未检测到本机 Claude CLI'
+      summary_zh: 'Claude Code CLI 已就绪（按需启动）'
     }
   }
 
@@ -2712,6 +2758,10 @@ export class ClaudeCodeCliBridge {
 
       const finalText = (resultText || accText).trim()
       if (isResultError) {
+        if (/not logged in|please run \/login|unauthorized|authentication/i.test(finalText)) {
+          this._authErrorReason = 'Not logged in'
+          this._authErrorAtMs = Date.now()
+        }
         throw Object.assign(
           new Error(`Claude Code 返回错误：${finalText || proc.stderrSnippet || '执行失败'}`),
           {code: /session|not found/i.test(finalText) ? 'CLAUDE_STALE_SESSION' : 'HARNESS_EXEC_FAILED'}

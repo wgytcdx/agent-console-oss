@@ -324,8 +324,12 @@ function validateSafeSelfHealCommand(cmdArray) {
     })
   }
   const bin = String(cmdArray[0] || '').trim()
-  if (ALLOWED_BUILTIN_SELF_HEAL_TOKENS.has(bin) && cmdArray.length === 1) {
-    return [bin]
+  if (bin.startsWith('builtin:')) {
+    if (ALLOWED_BUILTIN_SELF_HEAL_TOKENS.has(bin) && cmdArray.length === 1) return [bin]
+    throw Object.assign(new Error(`安全边界拦截：未登记的内置自愈动作 (${bin})`), {
+      status: 403,
+      code: 'FORBIDDEN_SELF_HEAL_BINARY'
+    })
   }
   if (!bin || /[\r\n\0]/.test(bin) || bin.includes('..') || FORBIDDEN_SELF_HEAL_BIN_RE.test(bin)) {
     throw Object.assign(new Error(`安全边界拦截：自愈命令不允许调用 Shell、脚本解释器、网络下载或特权破坏工具 (${bin})`), {

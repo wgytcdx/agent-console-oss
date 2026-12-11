@@ -50,6 +50,8 @@ flowchart LR
     M3 --> M3E["agy/Codex 门禁模式: 默认 magpie 强校验; local 支持本机 CLI 核验; magpie-fallback-local 优先 Magpie 并在快照缺行/未核实时降级本机 CLI (严禁绕过 WINDOW_PROTECTION 与冷却)"]
     M3 --> M3D["临期/受限预检: 今日曾避让线路先发 ping 解封验证, 未解封直接中止且严禁回退常规付费池"]
 
+    M3 --> M3F["Jarvis 会话门禁：识别受保护配置写入和浏览器登录态操作 → 等待审批 → 校验动作范围 → 派发"]
+
     M4 --> M4A["隔离环境与状态固化: 支持已建单补绑/切换仓库 + Worktree 对齐 base_head/include_uncommitted + 重派刷新基线 + 自动提交固化至任务分支; Seatbelt 与 agy 沙箱放行 Node/JDK/Android SDK/RO node_modules/外部参考/本地服与无头 Chrome (.sandbox-audit.json); Win 同步仓刷新与双层看门狗自愈"]
     M4 --> M4B["自包含任务书 TASK.md: 验收标准 + 前置报告(48k字) + 跨工作区引用自动物化 inputs/refs/ 与告警 + 双盲汇总 + 门禁批注 + TASK_LIFECYCLE 同步规范 + 基线与源仓快照"]
     M4 --> M4C["沙箱外网与仓库门禁 ask_question: 产出 ASK_QUESTION.json (network_access / repository_access) 暂停 -> 管理员通过自动开网或自动绑仓挂载 Worktree 续跑; 支持执行中预审批与暂停态写入"]
@@ -292,6 +294,14 @@ Agent Console 任务全流程全景 (v0.15.0)
 | **独立防重启 `pty-daemon` 与热重载** | `hub/pty-daemon`（原生 `arm64` Go）+ `DrainReloader` / `shutdown()` | `pty-daemon` 独立运行于 `0700/0600` Unix Socket，默认单会话 `4 MiB` 字节环形缓冲；Hub 重启前广播 `hub.draining` (`active_sessions_preserved=true`) → 以 WS `1012` 关闭客户端 → 停 `quotaSamples` → 仅 `ptyClient.disconnect()`（**绝不杀任何 PTY 子进程**）；新 Hub 启动 `< 1s` `reconcileWithDaemon()` 接管全量存活会话，客户端凭游标无损补全中文与 ANSI 输出（0 丢字、0 重复、0 `U+FFFD`） |
 | **交互式 PTY 两步 `land/push`（`DEC-07=B`）** | `POST /v2/sessions/:id/land` · `POST /v2/sessions/:id/push` | 共享单仓 `withRepoLock` 串行互斥锁。Step 1 `land` 自动固化未提交改动 → 默认执行单测门禁（可选 `{skip_tests:true}`）→ 脏仓/冲突自动 `git merge --abort` 回滚 → 合入本地主分支写 `landed_local` + `landed_commit`（**严禁 `git push`**）；Step 2 `push` 强校验 `{expected_commit}` 幂等防覆盖，显式支持 `push_only` 与 `push_and_package` |
 | **CLI 感知按需沙箱切换与只读二审** | `POST /v2/sessions/:id/sandbox` · `POST /v2/sessions/:id/review` · `DELETE /v2/sessions/:id` | 切换沙箱或关闭/强杀前必先自动固化 Worktree 未提交改动（零静默丢代码）；`codex`/`dot` 默认走 `codex_native`（`--sandbox workspace-write` 不套外层 `sandbox-exec`）或在显式 `seatbelt` 模式禁用内层沙箱防 macOS 嵌套 `sandbox_apply` 拒绝；`claude`/`gemini`/`agy`/`shell`/`dsh` 走 `sandbox-policy.mjs` 外层 Seatbelt；`review` 支持按需只读 `codex-review` 不改 Worktree 文件 |
+
+### 3.2 Jarvis 会话路由与审批
+
+| 场景 | 路由与审批 |
+| :--- | :--- |
+| 查额度、读取公开网页、保存默认目录 | 优先运行 `butler-core` 对应工具，页面截图和下载依照浏览器动作策略核验。 |
+| 受保护配置变更、使用浏览器登录态或高权限操作 | 外部执行器派发前生成审批卡。Hub 校验动作范围及授权时效后下发内部审批标记，高风险删除仍需设备签名及明确路径。编排模式遇到此类操作时提示改用单任务提交。 |
+| 成功切换执行通道 | 回复和任务时间线记录起始通道、失败原因和完成执行的通道。 |
 
 ## 四、全局策略与自动化开关对照表（`quota-policy.mjs`）
 
