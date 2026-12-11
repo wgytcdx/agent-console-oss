@@ -263,7 +263,7 @@ test('3) Secret check on propose blocks API keys/tokens/KV/runtime secrets with 
     ['sk', 'live', 'CandTestSecret1234567890'].join('-'),
     ['ghp', 'abcdef1234567890abcdef12'].join('_'),
     `-----BEGIN ${'RSA PRIVATE KEY'}-----\nMIIEpAIBAAKCAQEA`,
-    `Authorization: Bearer ${'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.sig9988776655'}`,
+    `Authorization: Bearer ${['eyJhbGciOiJIUzI1NiJ9', 'eyJzdWIiOiIxMjM0NTY3ODkwIn0', 'sig9988776655'].join('.')}`,
     ['api', 'key=MyTopSecretValue998877'].join('_'),
     runtimeToken
   ]
@@ -782,7 +782,8 @@ test('7) Real isolated Hub HTTP E2E (0600 config, loopback mock LLM): full RBAC,
   })
   assert.equal(turnAfter.status, 200)
   assert.equal(llmRequests.length, 2)
-  assert.equal(String(llmRequests[1].messages?.[0]?.content || '').includes(candCanary), true)
+  assert.equal(String(llmRequests[1].messages?.[0]?.content || '').includes(candCanary), false, 'messages[0] remains byte-stable Soul prompt')
+  assert.equal(String(llmRequests[1].messages?.[llmRequests[1].messages.length - 1]?.content || '').includes(candCanary), true)
 
   // 10. Exec token + same-origin rejects c2 -> physically deleted
   const rejRes = await api('POST', `/jarvis/v1/memories/candidates/${encodeURIComponent(c2Id)}/reject`, {

@@ -151,13 +151,33 @@ type testClient struct {
 	conn net.Conn
 }
 
-func dialTestClient(t *testing.T, sock string) *testClient {
+func dialRawTestClient(t *testing.T, sock string) *testClient {
 	t.Helper()
 	c, err := net.DialTimeout("unix", sock, 2*time.Second)
 	if err != nil {
 		t.Fatalf("dial unix %s: %v", sock, err)
 	}
 	return &testClient{conn: c}
+}
+
+func dialTestClient(t *testing.T, sock string) *testClient {
+	t.Helper()
+	tc := dialRawTestClient(t, sock)
+	secretPath := filepath.Join(filepath.Dir(sock), "pty.secret")
+	rawSecret, err := os.ReadFile(secretPath)
+	if err != nil {
+		_ = tc.conn.Close()
+		t.Fatalf("read pty.secret %s: %v", secretPath, err)
+	}
+	resp := tc.rpc(t, map[string]any{
+		"op":    "auth",
+		"token": strings.TrimSpace(string(rawSecret)),
+	})
+	if ok, _ := resp["ok"].(bool); !ok {
+		_ = tc.conn.Close()
+		t.Fatalf("auth handshake failed: %v", resp)
+	}
+	return tc
 }
 
 func (tc *testClient) sendCtrl(t *testing.T, req map[string]any) {
@@ -562,14 +582,25 @@ func TestBuildNativeArm64BinaryAndChildUname(t *testing.T) {
 		}
 	}()
 
-	// Wait for socket to come up.
+	// Wait for socket and pty.secret to come up.
 	var c *testClient
+	secretPath := filepath.Join(filepath.Dir(sockPath), "pty.secret")
 	waitDeadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(waitDeadline) {
-		conn, err := net.DialTimeout("unix", sockPath, 200*time.Millisecond)
-		if err == nil {
-			c = &testClient{conn: conn}
-			break
+		if _, sErr := os.Stat(secretPath); sErr == nil {
+			conn, err := net.DialTimeout("unix", sockPath, 200*time.Millisecond)
+			if err == nil {
+				c = &testClient{conn: conn}
+				rawSecret, rErr := os.ReadFile(secretPath)
+				if rErr != nil {
+					t.Fatalf("read arm64 pty.secret: %v", rErr)
+				}
+				authResp := c.rpc(t, map[string]any{"op": "auth", "token": strings.TrimSpace(string(rawSecret))})
+				if ok, _ := authResp["ok"].(bool); !ok {
+					t.Fatalf("arm64 auth failed: %v", authResp)
+				}
+				break
+			}
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
@@ -613,5 +644,103 @@ func TestBuildNativeArm64BinaryAndChildUname(t *testing.T) {
 	}
 	if !strings.Contains(buf.String(), "ARCH=arm64") {
 		t.Fatalf("expected PTY child uname -m == arm64 (no Rosetta inheritance), got:\n%s", buf.String())
+	}
+}
+
+func TestDaemonAuthObserverEnforcementAndExitedSessionGC(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS PTY test only runs on darwin")
+	}
+
+	tmpDir := shortTempDir(t)
+	runDir := filepath.Join(tmpDir, "run")
+	sockPath := filepath.Join(runDir, "pty.sock")
+
+	d := NewDaemon(sockPath, MinScrollbackBytes, "")
+	d.exitedTTL = 80 * time.Millisecond
+	if err := d.Start(); err != nil {
+		t.Fatalf("daemon.Start: %v", err)
+	}
+	defer d.Shutdown()
+
+	// 1. Secret file must be 0600.
+	secretInfo, err := os.Lstat(filepath.Join(runDir, "pty.secret"))
+	if err != nil {
+		t.Fatalf("lstat pty.secret: %v", err)
+	}
+	if perm := secretInfo.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("expected pty.secret perm 0600, got %04o", perm)
+	}
+
+	// 2. Unauthenticated client must be rejected on ping, create, and wrong auth token.
+	unauth := dialRawTestClient(t, sockPath)
+	defer unauth.conn.Close()
+	pingUnauth := unauth.rpc(t, map[string]any{"op": "ping"})
+	if ok, _ := pingUnauth["ok"].(bool); ok || pingUnauth["code"] != "unauthorized" {
+		t.Fatalf("expected unauthorized on unauthenticated ping, got: %v", pingUnauth)
+	}
+	badAuth := unauth.rpc(t, map[string]any{"op": "auth", "token": "wrong-secret"})
+	if ok, _ := badAuth["ok"].(bool); ok || badAuth["code"] != "unauthorized" {
+		t.Fatalf("expected unauthorized on wrong token, got: %v", badAuth)
+	}
+
+	// 3. Authenticated interactive client creates a session; observer client cannot mutate it.
+	ctl := dialTestClient(t, sockPath)
+	defer ctl.conn.Close()
+	createResp := ctl.rpc(t, map[string]any{
+		"op":      "create",
+		"id":      "obs-guard",
+		"command": "/bin/sh",
+		"args":    []string{"-c", "echo OBS_READY; sleep 10"},
+	})
+	if ok, _ := createResp["ok"].(bool); !ok {
+		t.Fatalf("create obs-guard failed: %v", createResp)
+	}
+
+	obs := dialTestClient(t, sockPath)
+	defer obs.conn.Close()
+	attResp := obs.rpc(t, map[string]any{
+		"op":          "attach",
+		"id":          "obs-guard",
+		"last_cursor": 0,
+		"mode":        "observer",
+	})
+	if ok, _ := attResp["ok"].(bool); !ok {
+		t.Fatalf("observer attach failed: %v", attResp)
+	}
+	for _, opReq := range []map[string]any{
+		{"op": "resize", "id": "obs-guard", "cols": 90, "rows": 30},
+		{"op": "signal", "id": "obs-guard", "signal": "SIGINT"},
+		{"op": "kill", "id": "obs-guard"},
+		{"op": "pause_read", "id": "obs-guard"},
+	} {
+		r := obs.rpc(t, opReq)
+		if ok, _ := r["ok"].(bool); ok || r["code"] != "observer_read_only" {
+			t.Fatalf("expected observer_read_only for %v, got: %v", opReq["op"], r)
+		}
+	}
+	_ = ctl.rpc(t, map[string]any{"op": "kill", "id": "obs-guard"})
+
+	// 4. Exited session TTL GC reaps unattached exited sessions after TTL expires.
+	shortResp := ctl.rpc(t, map[string]any{
+		"op":      "create",
+		"id":      "exited-ttl",
+		"command": "/bin/sh",
+		"args":    []string{"-c", "echo DONE_FAST"},
+	})
+	if ok, _ := shortResp["ok"].(bool); !ok {
+		t.Fatalf("create exited-ttl failed: %v", shortResp)
+	}
+	// Wait for child exit + TTL window.
+	time.Sleep(220 * time.Millisecond)
+	reaped := d.reapExitedSessions(time.Now().UTC())
+	if reaped < 1 {
+		t.Fatalf("expected reapExitedSessions >= 1, got %d", reaped)
+	}
+	listAfter := ctl.rpc(t, map[string]any{"op": "list"})
+	for _, item := range listAfter["sessions"].([]any) {
+		if item.(map[string]any)["id"] == "exited-ttl" {
+			t.Fatalf("expected exited-ttl to be reaped after TTL")
+		}
 	}
 }

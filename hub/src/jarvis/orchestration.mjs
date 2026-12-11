@@ -37,6 +37,7 @@ const AGENT_PROFILES = Object.freeze({
   gemini: {executor_id: 'gemini', channel: 'agy', model_id: 'antigravity/gemini-4-neon-high'},
   dsh: {executor_id: 'dsh', channel: 'local-loopback', model_id: 'local/dsh'},
   claude: {executor_id: 'claude', channel: 'agy', model_id: 'antigravity/claude-sonnet-5-5-high'},
+  image: {executor_id: 'image', channel: 'image-router', model_id: 'codex-aeon/gpt-image-2'},
   mac: {executor_id: 'mac-local-executor', channel: 'loopback_http_ws', model_id: null},
   win: {executor_id: 'win-worker-executor', channel: 'relay_wss', model_id: null},
   cloud: {executor_id: 'cloud-server-executor', channel: 'relay_wss', model_id: null},
@@ -50,7 +51,7 @@ const DIRECTIVE_RULES = [
   {mode: 'local', primary_prefix: '@本地', aliases: ['/local'], re: /^(?:@本地|\/local)(?:\s+([\s\S]+))?$/i}
 ]
 
-const TARGET_AGENT_RE = /^(?:@指定\s+([a-zA-Z0-9_-]+)|@(codex|gemini|dsh|claude|mac|win|cloud|gpu)|\/agent\s+([a-zA-Z0-9_-]+))(?:\s+([\s\S]+))?$/i
+const TARGET_AGENT_RE = /^(?:@指定\s+([a-zA-Z0-9_-]+)|@(codex|gemini|dsh|claude|image|mac|win|cloud|gpu)|\/agent\s+([a-zA-Z0-9_-]+))(?:\s+([\s\S]+))?$/i
 
 export function parseOrchestrationDirective(rawInput, {
   timeoutSeconds = DEFAULT_ORCHESTRATION_TIMEOUT_SECONDS,

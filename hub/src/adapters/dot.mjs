@@ -305,18 +305,28 @@ ${brief}
   writeProgressSnapshot(false)
 
   return new Promise(resolve=>{
-    const child=spawn(binary,args,{cwd,env,stdio:['pipe','pipe','pipe']})
+    const useGroup=process.platform!=='win32'
+    const child=spawn(binary,args,{cwd,env,detached:useGroup,stdio:['pipe','pipe','pipe']})
     let killedReason=''
     let stdoutBuf=''
     let stderrTail=''
     let killEscalation=null
 
+    const signalChildTree=sig=>{
+      if(useGroup && child.pid) {
+        try {process.kill(-child.pid,sig)} catch {}
+      }
+      try {child.kill(sig)} catch {}
+    }
+
     const terminateChild=reason=>{
       if(killedReason) return
       killedReason=reason
-      try {child.kill('SIGTERM')} catch {}
+      signalChildTree('SIGTERM')
       killEscalation=setTimeout(()=>{
-        try {child.kill('SIGKILL')} catch {}
+        signalChildTree('SIGKILL')
+        try {child.stdout?.destroy()} catch {}
+        try {child.stderr?.destroy()} catch {}
       },1500)
       killEscalation.unref?.()
     }

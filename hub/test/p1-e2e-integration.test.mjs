@@ -382,7 +382,9 @@ function assertV2Schema(defName,payload,label='') {
   )
 }
 
-test('P1-10 E2E #1: 全量 v2 HTTP 端点契约、X-Hub-Contract-Version: 2.0、45 文件 >200KB 无截断 Diff、CLI 沙箱与两步 Land/Push', {timeout:90000}, async t=>{
+const SKIP_NON_DARWIN_PTY_E2E = process.platform !== 'darwin' ? 'native pty-daemon E2E is darwin-only' : false
+
+test('P1-10 E2E #1: 全量 v2 HTTP 端点契约、X-Hub-Contract-Version: 2.0、45 文件 >200KB 无截断 Diff、CLI 沙箱与两步 Land/Push', {timeout:90000, skip: SKIP_NON_DARWIN_PTY_E2E}, async t=>{
   const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'ac-p1e2e1-'))
   const hubHome=path.join(tmp,'hub')
   fs.mkdirSync(hubHome,{recursive:true,mode:0o700})
@@ -793,7 +795,7 @@ test('P1-10 E2E #1: 全量 v2 HTTP 端点契约、X-Hub-Contract-Version: 2.0、
   assertV2Schema('PtySession',delRes.json.session,'DELETE /v2/sessions/:id session')
 })
 
-test('P1-10 E2E #2: 真实 Hub 热重启存活演练 — 4 路 PTY 0 退出同 PID、WS 1012、<1s 接管、resync_required、重启窗口中文+ANSI 无损补全', {timeout:90000}, async t=>{
+test('P1-10 E2E #2: 真实 Hub 热重启存活演练 — 4 路 PTY 0 退出同 PID、WS 1012、<1s 接管、resync_required、重启窗口中文+ANSI 无损补全', {timeout:90000, skip: SKIP_NON_DARWIN_PTY_E2E}, async t=>{
   const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'ac-p1e2e2-'))
   const hubHome=path.join(tmp,'hub')
   fs.mkdirSync(hubHome,{recursive:true,mode:0o700})

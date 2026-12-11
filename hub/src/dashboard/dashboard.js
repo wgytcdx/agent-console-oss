@@ -533,21 +533,46 @@ const meterTone=p=>p==null?'neu':p>=30?'ok':p>=10?'act':'err'
 
 // Appearance preferences (local per browser)
 const prefsKey='dashboard-appearance'
-const prefs=(()=>{try {return {style:'codex',mode:'dark',reduce:false,...JSON.parse(localStorage.getItem(prefsKey)||'{}')}} catch {return {style:'codex',mode:'dark',reduce:false}}})()
+const prefs=(()=>{try {return {style:'codex',mode:'dark',reduce:false,theme:'v1',...JSON.parse(localStorage.getItem(prefsKey)||'{}')}} catch {return {style:'codex',mode:'dark',reduce:false,theme:'v1'}}})()
 const systemLight=matchMedia('(prefers-color-scheme: light)')
+// Multi-theme runtime: v1 keeps the existing DOM/CSS in place; v2/v3/v4 are lazily loaded modules that mount
+// into #theme-mount and take over rendering through the render dispatch guards.
+const THEME_REGISTRY={
+  v1:{id:'v1',label:'v1 · 现有指挥台',ready:true,css:null,module:null},
+  v2:{id:'v2',label:'v2 · 聚焦',ready:true,css:'/themes/v2/theme.css',module:'/themes/v2/theme.js'},
+  v3:{id:'v3',label:'v3 · 指挥舱',ready:true,css:'/themes/v3/theme.css',module:'/themes/v3/theme.js'},
+  v4:{id:'v4',label:'v4 · 纸感',ready:true,css:'/themes/v4/theme.css',module:'/themes/v4/theme.js'},
+  v5:{id:'v5',label:'v5 · 液态玻璃',ready:true,css:'/themes/v5/theme.css',module:'/themes/v5/theme.js'}
+}
+const themeOverride=(()=>{
+  try {
+    const v=new URLSearchParams(location.search).get('theme')
+    return v && Object.hasOwn(THEME_REGISTRY,v) ? v : null
+  } catch {return null}
+})()
+let activeThemeId=themeOverride || (Object.hasOwn(THEME_REGISTRY,prefs.theme)?prefs.theme:'v1')
+let activeTheme=null
+let themeSwitchInflight=null
+const themeLinkEls=new Map()
 function applyAppearance() {
   root.dataset.style=['codex','antigravity','claude','kettu'].includes(prefs.style)?prefs.style:'codex'
   root.dataset.mode=prefs.mode==='system'?(systemLight.matches?'light':'dark'):prefs.mode==='light'?'light':'dark'
+  root.dataset.theme=activeThemeId
   root.classList.toggle('reduce',prefs.reduce===true)
   for(const [id,key] of [['seg-style','style'],['seg-mode','mode']]) {
     for(const b of get(id).querySelectorAll('button')) b.setAttribute('aria-pressed',String(b.dataset.v===prefs[key]))
   }
   get('reduce').checked=prefs.reduce===true
+  syncThemeControls()
   try {localStorage.setItem(prefsKey,JSON.stringify(prefs))} catch {}
 }
 for(const [id,key] of [['seg-style','style'],['seg-mode','mode']]) {
   get(id).addEventListener('click',e=>{const b=e.target.closest('button');if(b){prefs[key]=b.dataset.v;applyAppearance()}})
 }
+get('seg-theme')?.addEventListener('click',e=>{
+  const b=e.target.closest('button')
+  if(b && !b.disabled) void switchTheme(b.dataset.v)
+})
 get('reduce').addEventListener('change',e=>{prefs.reduce=e.target.checked;applyAppearance()})
 systemLight.addEventListener('change',()=>{if(prefs.mode==='system') applyAppearance()})
 applyAppearance()
@@ -809,6 +834,7 @@ async function api(path,{method='GET',body=null}={}) {
     const res=await fetch(path,{
       method,credentials:'same-origin',cache:'no-store',
       headers,
+      signal:AbortSignal.timeout(isGet ? 25000 : 180000),
       ...(body && {body:JSON.stringify(body)})
     })
     if(isGet && res.status===304 && cached) {
@@ -957,6 +983,7 @@ function switchTab(tab,{pushUrl=true,skipAutoFetch=false}={}) {
     if(tab==='sweep' && !lastRsiReport && authMode) void refreshRsiAndBrief()
   }
   if(typeof syncBackToListFab==='function') syncBackToListFab()
+  notifyTheme('tab')
 }
 get('main-tabs').addEventListener('click',e=>{
   const b=e.target.closest('.nav-tab')
@@ -3153,7 +3180,8 @@ function renderComposerAttachments() {
     } else {
       card.title=att.error ? `${att.name} · ${att.error}` : `${att.name} · 点击插入路径引用 inputs/${att.name}`
       const iconBox=make('div',null,`doc-icon-box ${att.error?'doc-err':meta.cls}`)
-      iconBox.innerHTML=`${composerDocSvgIcon(meta.icon)}<span class="doc-ext-tag">${meta.label}</span>`
+      iconBox.innerHTML=composerDocSvgIcon(meta.icon)
+      iconBox.append(make('span',meta.label,'doc-ext-tag'))
 
       const infoCol=make('div',null,'doc-meta-col')
       const nameRow=make('div',null,'doc-name-row')
@@ -4244,9 +4272,9 @@ function renderTaskNode(t,isChild,kids,job,expandBranch) {
   }
   if(job?.arbiter_verdict) row2Tags.append(tag(job.arbiter_verdict.decision==='approve'?'放行':'返修','info'))
   if(t.status==='执行中' && t.run_id && t.duration_seconds>3600) row2Tags.append(tag('长耗时','warn'))
-  if(!row2Tags.childElementCount) {
-    row2Tags.append(make('span','#'+t.id.slice(0,6),'card-short-id'))
-  }
+  const shortIdEl=make('span','#'+t.id.slice(0,8),'card-short-id')
+  shortIdEl.title=`任务 ID：${t.id}`+(t.spec?.jarvis_conversation_id ? ` · Jarvis 会话：${t.spec.jarvis_conversation_id}` : '')
+  row2Tags.append(shortIdEl)
   row2.append(row2Left,row2Tags)
   node.append(row1,row2)
 
@@ -4273,13 +4301,7 @@ function renderTaskNode(t,isChild,kids,job,expandBranch) {
   }
 
   // U8: only the dedicated child-toggle button folds/unfolds subtasks; clicking the task card always selects it
-  const selectTask=()=>{
-    selectedTaskId=t.id
-    saveWorkbenchState()
-    if(!syncSelectedTaskNodeInPlace(t.id)) renderTaskTree()
-    void loadTaskDetail(t.id,true)
-    revealDetailOnNarrow()
-  }
+  const selectTask=()=>selectTaskById(t.id)
   node.addEventListener('click',selectTask)
   makeActivatable(node,selectTask,{current:t.id===selectedTaskId})
   return node
@@ -4306,6 +4328,7 @@ function syncMobileDetailUi() {
   document.querySelector('#view-tasks .workbench')?.classList.toggle('is-detail-open',mobileDetailOpen)
 }
 function openMobileDetail() {
+  if(activeThemeId!=='v1') return
   if(!narrowMq.matches || activeTab!=='tasks') return
   if(!mobileDetailOpen) {
     mobileListScrollY=window.scrollY
@@ -4319,6 +4342,7 @@ function openMobileDetail() {
   })
 }
 function closeMobileDetail({restoreScroll=true,fromPop=false}={}) {
+  if(activeThemeId!=='v1') return
   if(!mobileDetailOpen) return
   mobileDetailOpen=false
   syncMobileDetailUi()
@@ -4347,6 +4371,7 @@ function restorePendingSidebarScroll() {
   requestAnimationFrame(()=>{sidebarEl.scrollTop=targetTop})
 }
 function syncWorkbenchPaneHeight() {
+  if(activeThemeId!=='v1') return
   const wb=document.querySelector('#view-tasks .workbench')
   if(!wb) return
   if(narrowMq.matches || activeTab!=='tasks' || get('dashboard')?.hidden) {
@@ -4753,6 +4778,7 @@ function renderTaskTree({skipIfUnchanged=false}={}) {
   tree.removeAttribute('aria-busy')
   tree.replaceChildren(...nodes)
   renderActionInbox()
+  notifyTheme('tasks')
   if(sidebarEl) {
     if(pendingRestoreScrollTop>0) {
       restorePendingSidebarScroll()
@@ -6591,10 +6617,18 @@ function renderMediaArchiveToolbar(task,selectableItems,canExec,archives=[],{med
         try {await navigator.clipboard.writeText(summaryJson); copied=true} catch {}
       }
       const launchUrl=handoff.launch_url || `${handoff.canvas_url || 'http://127.0.0.1:3000'}/?source=agent-console&task=${encodeURIComponent(task.id)}`
-      const win=window.open(launchUrl,'_blank')
+      let parsedLaunch=null
+      try {parsedLaunch=new URL(launchUrl,window.location.origin)} catch {}
+      if(!parsedLaunch || (parsedLaunch.protocol!=='http:' && parsedLaunch.protocol!=='https:')) {
+        throw new Error('无限画布跳转地址协议无效')
+      }
+      const win=handoff.canvas_url
+        ? window.open(parsedLaunch.toString(),'_blank')
+        : window.open(parsedLaunch.toString(),'_blank','noopener,noreferrer')
       if(win && handoff.canvas_url) {
         try {
           const targetOrigin=new URL(handoff.canvas_url).origin
+          try {win.opener=null} catch {}
           setTimeout(()=>{try{win.postMessage({type:'agent-console:canvas-handoff',payload:handoff},targetOrigin)}catch{}},600)
         } catch {}
       }
@@ -7612,7 +7646,18 @@ function renderDetailPane({background=false}={}) {
     heading.title=t.spec.original_title
     titleWrap.append(make('div','原标题：'+t.spec.original_title,'meta original-title'))
   }
-  head.append(titleWrap,make('span',`#${t.id.slice(0,8)} · 更新 ${localTime(t.updated_at)}`,'meta mono'))
+  const headMeta=make('div',null,'meta mono')
+  const idCopyBtn=make('button',`任务 ID #${t.id.slice(0,8)}`,'btn ghost sm mono')
+  idCopyBtn.type='button'
+  idCopyBtn.title=`点击复制完整任务 ID：${t.id}`
+  idCopyBtn.addEventListener('click',async()=>{
+    try {
+      await navigator.clipboard.writeText(t.id)
+      toast(`已复制任务 ID：${t.id}`,'ok')
+    } catch {}
+  })
+  headMeta.append(idCopyBtn,make('span',` · 更新 ${localTime(t.updated_at)}`,'meta mono'))
+  head.append(titleWrap,headMeta)
   card.append(head)
   // P0 decision-first: anything that needs the operator (gate question, acceptance) sits right under the title
   const decisionSlot=make('section',null,'detail-decision')
@@ -7931,7 +7976,8 @@ function renderDetailPane({background=false}={}) {
       link.download=leaf
       link.title=`点击下载输入附件 ${leaf}`
       const iconBox=make('div',null,`doc-icon-box ${meta.cls}`)
-      iconBox.innerHTML=`${composerDocSvgIcon(meta.icon)}<span class="doc-ext-tag">${meta.label}</span>`
+      iconBox.innerHTML=composerDocSvgIcon(meta.icon)
+      iconBox.append(make('span',meta.label,'doc-ext-tag'))
       const infoCol=make('div',null,'doc-meta-col task-input-ref-meta')
       const nameRow=make('div',null,'doc-name-row')
       nameRow.append(make('span',meta.stem,'doc-stem'),make('span',meta.extDisplay,'doc-ext'))
@@ -8848,6 +8894,7 @@ function renderDetailPane({background=false}={}) {
   restoreDetailPane(pane,snap)
   syncInflightButtons(pane)
   requestAnimationFrame(()=>syncClampedMdSections(pane))
+  notifyTheme('detail')
 }
 get('task-detail').addEventListener('focusout',e=>{
   const pane=get('task-detail')
@@ -9431,7 +9478,28 @@ get('rsi-push-brief-btn')?.addEventListener('click',async()=>{
   } finally {busy(btn,false)}
 })
 
+let harvesterPanelCtrl=null
+async function ensureHarvesterPanel({silent=true}={}) {
+  const root=get('harvester-panel-root')
+  if(!root) return
+  if(!harvesterPanelCtrl) {
+    try {
+      const mod=await import('/harvester-panel.js')
+      harvesterPanelCtrl=mod.mountHarvesterPanel(root,{
+        isReadOnly:()=>authMode!=='exec',
+        onOpenTask:(hubTaskId)=>{
+          switchTab('tasks')
+          void refreshTasks().then(()=>selectTaskById(hubTaskId,{reveal:true}))
+        },
+        onAfterRun:async()=>{await refreshTasks()}
+      })
+    } catch {return}
+  }
+  await harvesterPanelCtrl?.refresh?.({silent})
+}
+
 async function refreshSweep() {
+  void ensureHarvesterPanel({silent:true})
   try {
     const payload=await api('/api/dashboard/sweep')
     get('sweep-status').textContent=''
@@ -10910,7 +10978,10 @@ async function doRefreshAll({silent401=false,manual=false}={}) {
       if(!ws) connectSocket()
       if(!pollTimer) {
         pollTimer=setInterval(()=>{
-          if(!document.hidden) void refreshAll({silent401:true})
+          if(document.hidden) return
+          // When WebSocket live push is healthy, back off fallback full-refresh polling to 120s
+          if(liveSocketState==='live' && Date.now()-lastFullRefreshAt<120000) return
+          void refreshAll({silent401:true})
         },25000)
       }
     }
@@ -11219,6 +11290,17 @@ async function disconnectSession() {
   if(mobileDetailOpen) closeMobileDetail({restoreScroll:false})
   get('action-inbox-items')?.replaceChildren()
   clearWorkbenchState()
+  try {
+    localStorage.removeItem(composerDraftKey)
+    localStorage.removeItem(composerDraftBackupKey)
+    localStorage.removeItem('jarvis.web.selected_model')
+  } catch {}
+  try {
+    sessionStorage.removeItem(notifStorageKey)
+  } catch {}
+  try {
+    window.__jarvisController?.resetForLogout?.()
+  } catch {}
   syncStatusChipsVisibility()
   expandedParentIds.clear(); detailUiState.clear(); autoEvaluatedTaskIds.clear()
   lastQuotaData=null; lastAssetsData=null; lastSweepPayload=null; lastRsiReport=null; lastSecretaryBrief=null; rsiWindowDays=7; lastModelListKey=''; pendingDetailRender=false
@@ -11244,3 +11326,214 @@ document.addEventListener('visibilitychange',()=>{
 })
 
 void refreshAll({silent401:true})
+
+// ───────────────────────────────────────────────────────────────────────────
+// 多主题运行时：v1 = 现有界面（DOM/CSS 原地保留），v2/v3/v4 = 按需加载的独立主题
+// ───────────────────────────────────────────────────────────────────────────
+function syncThemeControls() {
+  const seg=get('seg-theme')
+  if(seg) {
+    for(const b of seg.querySelectorAll('button')) {
+      const id=b.dataset.v
+      const entry=THEME_REGISTRY[id]
+      const ready=entry?.ready===true
+      b.disabled=!ready
+      b.setAttribute('aria-pressed',String(id===activeThemeId))
+      b.title=ready ? (entry.label||id) : `${entry?.label||id} · 尚未上线`
+    }
+  }
+  for(const el of document.querySelectorAll('[data-theme-only]')) {
+    el.hidden=el.dataset.themeOnly!==activeThemeId
+  }
+}
+
+function setThemeLoading(on,text) {
+  const box=get('theme-loading')
+  if(!box) return
+  if(text) {const label=get('theme-loading-text'); if(label) label.textContent=text}
+  box.hidden=!on
+}
+
+function ensureThemeStylesheet(href) {
+  if(!href) return Promise.resolve()
+  const existing=themeLinkEls.get(href)
+  if(existing) {
+    if(existing.dataset.loaded==='1') return Promise.resolve()
+    return new Promise((resolve,reject)=>{
+      existing.addEventListener('load',()=>resolve(),{once:true})
+      existing.addEventListener('error',()=>reject(new Error('主题样式加载失败：'+href)),{once:true})
+    })
+  }
+  return new Promise((resolve,reject)=>{
+    const link=document.createElement('link')
+    link.rel='stylesheet'
+    link.href=href
+    link.addEventListener('load',()=>{link.dataset.loaded='1';resolve()},{once:true})
+    link.addEventListener('error',()=>{themeLinkEls.delete(href);link.remove();reject(new Error('主题样式加载失败：'+href))},{once:true})
+    document.head.append(link)
+    themeLinkEls.set(href,link)
+  })
+}
+
+// Theme modules never import dashboard.js: everything they need is injected through this facade.
+// `legacy.adopt` moves an existing v1 container (never its children) into the theme layout, so every v1
+// renderer keeps writing into the same element and all get()/querySelector lookups keep working.
+const legacyAdopted=new Map()
+function adoptLegacyNode(nodeOrId,target,{prepend=false}={}) {
+  const el=typeof nodeOrId==='string' ? get(nodeOrId) : nodeOrId
+  if(!el || !target) return null
+  if(!legacyAdopted.has(el)) {
+    legacyAdopted.set(el,{parent:el.parentNode,next:el.nextSibling})
+  }
+  if(prepend) target.prepend(el)
+  else target.append(el)
+  return el
+}
+function restoreLegacyDom() {
+  for(const [el,anchor] of legacyAdopted) {
+    try {
+      if(anchor.parent && anchor.parent.isConnected) anchor.parent.insertBefore(el,anchor.next && anchor.next.isConnected ? anchor.next : null)
+      else document.querySelector('#view-tasks .wb-main')?.append(el)
+    } catch {}
+  }
+  legacyAdopted.clear()
+}
+function notifyTheme(kind) {
+  if(activeThemeId==='v1' || !activeTheme) return
+  try {activeTheme.onCoreEvent?.(kind)} catch {}
+}
+
+// 主题侧展开/收起子任务：直接复用 v1 卡片上的折叠按钮，避免复制血缘展开逻辑
+function toggleTaskBranch(id) {
+  const btn=get('task-tree')?.querySelector(`.task-node[data-task-id="${CSS.escape(id)}"] .child-toggle-btn`)
+  if(!btn) return false
+  btn.click()
+  return true
+}
+
+function themeCtx() {
+  return {
+    get,make,icon,setIconText,stripLeadingEmoji,api,toast,openConfirm,openLightbox,
+    bindAction,runAction,busy,makeActivatable,bindTablistKeys,errorState,
+    tag,statusTag,toneGlyph,waitingSpec,cardStatusShortLabel,runTag,taskTier,TIER_META,stageToneOfJob,
+    fmtDuration,formatFullDateTime,localTime,formatByteSize,fmtEast8Ms,count,compactNum,
+    agentIconEl,agentBadgeEl,renderMarkdown,wrapCollapsibleMd,wrapClampedMd,
+    reduceMotion:reducedMotion,
+    legacy:{
+      adopt:adoptLegacyNode,
+      restoreAll:restoreLegacyDom,
+      isAdopted:(id)=>legacyAdopted.has(typeof id==='string'?id:id?.id)
+    },
+    themes:()=>Object.values(THEME_REGISTRY).filter(e=>e.ready===true).map(e=>({id:e.id,label:e.label})),
+    state:()=>({
+      activeTab,authMode,tasksData,selectedTaskId,selectedDetailTab,expandedParentIds,
+      taskQueueMode,taskScope,taskFilter,taskSearch,taskProjFilter,taskLayout,
+      detailCache,lastQuotaData,lastSweepPayload,lastRsiReport,lastSecretaryBrief,
+      nodesData,lastAssetsData,lastBuildMeta,projectsData,mobileDetailOpen
+    }),
+    inbox:()=>computeActionInbox(),
+    actions:{
+      selectTask:selectTaskById,
+      loadTaskDetail:(id,forceArtifact=false,opts={})=>loadTaskDetail(id,forceArtifact,opts),
+      expandBranch:(id)=>toggleTaskBranch(id),
+      collapseBranch:(id)=>toggleTaskBranch(id),
+      toggleBranch:(id)=>toggleTaskBranch(id),
+      renderTaskTree:()=>renderTaskTree(),
+      switchTab:(tab)=>switchTab(tab),
+      openInboxTarget:(item)=>openInboxTarget(item),
+      toggleComposer:(open)=>toggleComposer(open),
+      switchTheme:(id)=>switchTheme(id),
+      setMode:(mode)=>{prefs.mode=mode;applyAppearance()},
+      refreshAll:(opts={})=>refreshAll(opts),
+      refreshTasks,refreshSweep,refreshRsiAndBrief,refreshNodes,refreshAssets,refreshFarm,loadProjects,
+      saveWorkbenchState
+    }
+  }
+}
+
+async function loadThemeInstance(id) {
+  const entry=THEME_REGISTRY[id]
+  if(!entry) throw new Error('未知主题：'+id)
+  if(!entry.module) return null
+  await ensureThemeStylesheet(entry.css)
+  const mod=await import(entry.module)
+  const factory=mod.default || mod.createTheme
+  if(typeof factory!=='function') throw new Error('主题模块缺少默认导出：'+entry.module)
+  return factory(themeCtx())
+}
+
+function rerenderActiveView({initial=false}={}) {
+  if(activeThemeId==='v1') {
+    if(!initial) void refreshAll({silent401:true})
+    return
+  }
+  activeTheme?.render?.all?.()
+}
+
+async function switchTheme(id,{initial=false}={}) {
+  const entry=THEME_REGISTRY[id]
+  if(!entry) {toast('未知主题：'+id,'warn');return false}
+  if(!entry.ready) {toast(`${entry.label} 尚未上线`,'warn');return false}
+  if(id===activeThemeId && (id==='v1' || activeTheme)) return true
+  if(themeSwitchInflight) {try{await themeSwitchInflight}catch{}}
+  const run=async()=>{
+    const previousId=activeThemeId
+    const previousTheme=activeTheme
+    setThemeLoading(true,`正在切换到 ${entry.label}…`)
+    try {
+      if(id==='v1') {
+        if(previousTheme?.unmount) {try{previousTheme.unmount()}catch{}}
+        restoreLegacyDom()
+        activeTheme=null
+        activeThemeId='v1'
+        root.dataset.theme='v1'
+        if(!initial) prefs.theme='v1'
+        syncThemeControls()
+        try {localStorage.setItem(prefsKey,JSON.stringify(prefs))} catch {}
+        rerenderActiveView({initial})
+        return true
+      }
+      const instance=await loadThemeInstance(id)
+      if(previousTheme?.unmount) {try{previousTheme.unmount()}catch{}}
+      restoreLegacyDom()
+      activeTheme=instance
+      activeThemeId=id
+      root.dataset.theme=id
+      if(!initial) prefs.theme=id
+      const mount=get('theme-mount')
+      if(mount) {mount.hidden=false;mount.replaceChildren()}
+      instance?.mount?.(mount)
+      syncThemeControls()
+      try {localStorage.setItem(prefsKey,JSON.stringify(prefs))} catch {}
+      rerenderActiveView({initial})
+      return true
+    } catch(err) {
+      activeThemeId=previousId
+      activeTheme=previousTheme
+      root.dataset.theme=previousId
+      syncThemeControls()
+      toast(`主题切换失败，已回到 ${THEME_REGISTRY[previousId]?.label||previousId}：${err?.message||'未知错误'}`,'err')
+      return false
+    } finally {
+      setThemeLoading(false)
+    }
+  }
+  themeSwitchInflight=run().finally(()=>{themeSwitchInflight=null})
+  return themeSwitchInflight
+}
+
+// 主题感知的任务选中：v1 走原有 DOM 增量更新，其他主题交给主题自己重绘
+function selectTaskById(id,{reveal=true}={}) {
+  if(!id) return
+  selectedTaskId=id
+  saveWorkbenchState()
+  if(activeThemeId==='v1') {
+    if(!syncSelectedTaskNodeInPlace(id)) renderTaskTree()
+    if(reveal) revealDetailOnNarrow()
+  } else {
+    activeTheme?.render?.tasks?.()
+  }
+  void loadTaskDetail(id,true)
+}
+
+if(activeThemeId!=='v1') void switchTheme(activeThemeId,{initial:true})

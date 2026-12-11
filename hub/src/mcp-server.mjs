@@ -3,7 +3,7 @@ import {buildAgentPrompts} from './onboarding.mjs'
 
 export const MCP_SERVER_INFO = {
   name: 'agent-console',
-  version: '0.15.0'
+  version: '0.16.0'
 }
 
 export const MCP_TOOLS = [
@@ -556,12 +556,26 @@ export async function executeMcpTool(name, args = {}, apiOptions = {}) {
       })).data
     }
     case 'console_request': {
-      const method = args.method || 'GET'
+      const upperMethod = String(args.method || 'GET').trim().toUpperCase()
+      if (!['GET', 'POST', 'HEAD'].includes(upperMethod)) {
+        throw new Error(`console_request 仅允许 GET / POST / HEAD 方法，收到：${args.method}`)
+      }
+      const rawPath = String(args.path || '').trim()
+      if (!rawPath || rawPath.startsWith('//') || rawPath.includes('\\') || /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(rawPath)) {
+        throw new Error('console_request path 必须为单个斜杠开头的相对控制台路径')
+      }
+      const cleanPath = rawPath.startsWith('/') ? rawPath : `/${rawPath}`
+      if (upperMethod !== 'GET' && upperMethod !== 'HEAD') {
+        const BLOCKED_MCP_ADMIN_WRITE_RE = /^\/(?:api\/console\/reload|api\/plugins\/agents|jarvis\/v1\/tasks\/[^/]+\/(?:confirm|approve)|jarvis\/v1\/butler\/watchdog\/services)(?:\/|$)/i
+        if (BLOCKED_MCP_ADMIN_WRITE_RE.test(cleanPath)) {
+          throw new Error(`console_request 禁止直接代理高危管理/自审批写端点：${cleanPath}`)
+        }
+      }
       const res = await invoke({
-        method,
-        path: args.path,
+        method: upperMethod,
+        path: cleanPath,
         query: args.query || null,
-        body: args.body !== undefined ? args.body : (method.toUpperCase() === 'POST' ? {} : undefined),
+        body: args.body !== undefined ? args.body : (upperMethod === 'POST' ? {} : undefined),
         timeoutMs: 120000
       })
       return res.data
@@ -620,9 +634,18 @@ export async function executeMcpTool(name, args = {}, apiOptions = {}) {
       return (await invoke({method: 'POST', path: '/tasks', body})).data
     }
     case 'console_task_action': {
+      const ALLOWED_TASK_ACTIONS = new Set([
+        'assign', 'model', 'node', 'dispatch', 'pause', 'cancel', 'requeue',
+        'split', 'fanout', 'collaboration', 'answer-question', 'review',
+        'land', 'release', 'reconcile', 'submit', 'notify-alice',
+        'evaluate-media', 'archive-media', 'normalize-title'
+      ])
       const id = resolveTaskIdArg(args)
       const act = String(args.action || '').trim()
       if (!id || !act) throw new Error('task_id 与 action 不能为空')
+      if (!ALLOWED_TASK_ACTIONS.has(act)) {
+        throw new Error(`不支持的 console_task_action 动作：${act}`)
+      }
       const timeoutMs = (act === 'land' || act === 'release') ? 180000 : 30000
       const rawPayload = (args.payload && typeof args.payload === 'object' && !Array.isArray(args.payload)) ? {...args.payload} : {}
       if (act === 'answer-question') {
@@ -635,7 +658,7 @@ export async function executeMcpTool(name, args = {}, apiOptions = {}) {
       }
       return (await invoke({
         method: 'POST',
-        path: `/tasks/${id}/${act}`,
+        path: `/tasks/${encodeURIComponent(id)}/${encodeURIComponent(act)}`,
         body: rawPayload,
         timeoutMs
       })).data

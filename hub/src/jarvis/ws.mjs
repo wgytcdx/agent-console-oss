@@ -5,35 +5,39 @@ import {createWsFrameParser, encodeWsClose, encodeWsFrame, WS_OP_PONG, WS_OP_TEX
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
 
 export function createJarvisWs({jarvisLedger, ringSize = 2000} = {}) {
+  void ringSize
   const clients = new Set()
-  const ring = []
-  const maxRing = Math.max(100, ringSize)
 
-  function sendJson(socket, obj) {
+  function sendEncoded(socket, encodedFrame) {
     if (socket.destroyed || !socket.writable) return false
-    const frame = encodeWsFrame(WS_OP_TEXT, Buffer.from(JSON.stringify(obj), 'utf8'))
     if (socket.writableLength > 512 * 1024) {
       socket.end(encodeWsClose(1008, 'slow_consumer'))
       clients.delete(socket)
       return false
     }
-    socket.write(frame)
+    socket.write(encodedFrame)
     return true
   }
 
+  function sendJson(socket, obj) {
+    if (socket.destroyed || !socket.writable) return false
+    const encodedFrame = encodeWsFrame(WS_OP_TEXT, Buffer.from(JSON.stringify(obj), 'utf8'))
+    return sendEncoded(socket, encodedFrame)
+  }
+
   function broadcast(frame) {
-    ring.push(frame)
-    if (ring.length > maxRing) {
-      ring.splice(0, ring.length - maxRing)
-    }
+    if (clients.size === 0) return
+    const encodedFrame = encodeWsFrame(WS_OP_TEXT, Buffer.from(JSON.stringify(frame), 'utf8'))
     for (const socket of [...clients]) {
-      sendJson(socket, frame)
+      sendEncoded(socket, encodedFrame)
     }
   }
 
   function broadcastTransient(frame) {
+    if (clients.size === 0) return
+    const encodedFrame = encodeWsFrame(WS_OP_TEXT, Buffer.from(JSON.stringify(frame), 'utf8'))
     for (const socket of [...clients]) {
-      sendJson(socket, frame)
+      sendEncoded(socket, encodedFrame)
     }
   }
 

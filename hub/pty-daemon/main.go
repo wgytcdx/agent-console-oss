@@ -2,6 +2,7 @@ package main
 
 import (
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -18,17 +19,23 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
 
 const (
-	DaemonVersion     = "1.0"
-	ReplayChunkSize   = 32 * 1024
-	BatchFlushBytes   = 32 * 1024
-	BatchFlushWindow  = 10 * time.Millisecond
-	MaxConnOutBytes   = 64 * 1024 * 1024 // 64 MiB safety cap per client connection
-	MaxPendingLiveBuf = 16 * 1024 * 1024 // 16 MiB safety cap while a single attach replays
+	DaemonVersion             = "1.0"
+	ReplayChunkSize           = 32 * 1024
+	BatchFlushBytes           = 32 * 1024
+	BatchFlushWindow          = 10 * time.Millisecond
+	MaxConnOutBytes           = 64 * 1024 * 1024 // 64 MiB safety cap per client connection
+	MaxPendingLiveBuf         = 16 * 1024 * 1024 // 16 MiB safety cap while a single attach replays
+	MaxSessionStdinBuf        = 4 * 1024 * 1024  // 4 MiB async stdin queue cap per session
+	MaxClientConns            = 256              // Hard cap on concurrent Unix socket connections
+	MaxActiveSessions         = 64               // Hard cap on concurrent live PTY sessions
+	MaxExitedRetainedSessions = 24               // Max exited sessions retained for post-exit replay
+	ExitedSessionRetentionTTL = 30 * time.Minute // Exited session scrollback retention TTL
 )
 
 type liveChunk struct {
@@ -56,14 +63,20 @@ type ptySession struct {
 	scrollbackBytes int
 	createdAt       time.Time
 
-	proc    *ptyProcess
-	writeMu sync.Mutex
+	proc       *ptyProcess
+	writeMu    sync.Mutex
+	stdinMu    sync.Mutex
+	stdinCond  *sync.Cond
+	stdinQueue [][]byte
+	stdinBytes int
+	stdinStop  bool
 
 	mu           sync.Mutex
 	ring         *RingBuffer
 	cols         int
 	rows         int
 	exited       bool
+	exitedAt     time.Time
 	exitCode     *int
 	lastOutputAt time.Time
 	updatedAt    time.Time
@@ -121,6 +134,7 @@ func newPTYSession(id, command string, args []string, cwd string, env map[string
 		doneCh:          make(chan struct{}),
 	}
 	s.pauseCond = sync.NewCond(&s.pauseMu)
+	s.stdinCond = sync.NewCond(&s.stdinMu)
 	s.startIO()
 	return s, nil
 }
@@ -164,6 +178,9 @@ func (s *ptySession) Info() SessionInfo {
 
 func (s *ptySession) startIO() {
 	rawCh := make(chan []byte, 2)
+
+	// Non-blocking stdin writer goroutine: prevents a SIGSTOP'd child PTY from stalling serveConn.
+	go s.stdinWriterLoop()
 
 	// Reader goroutine: reads master fd and respects kernel-level backpressure via pauseCond.
 	go func() {
@@ -248,13 +265,16 @@ func (s *ptySession) startIO() {
 		stopTimer()
 
 		exitCode, _ := s.proc.Wait()
-		_ = s.proc.master.Close()
+		_ = s.proc.CloseMaster()
+		s.stopStdinQueue()
 
+		nowExit := time.Now().UTC()
 		s.mu.Lock()
 		s.exited = true
+		s.exitedAt = nowExit
 		code := exitCode
 		s.exitCode = &code
-		s.updatedAt = time.Now().UTC()
+		s.updatedAt = nowExit
 		cur := s.ring.Cursor()
 		exitFrame, _ := EncodeCtrlFrame(map[string]any{
 			"op":        "exited",
@@ -310,27 +330,104 @@ func (s *ptySession) publishOutput(data []byte) {
 	}
 }
 
+func (s *ptySession) stopStdinQueue() {
+	s.stdinMu.Lock()
+	s.stdinStop = true
+	s.stdinQueue = nil
+	s.stdinBytes = 0
+	s.stdinCond.Broadcast()
+	s.stdinMu.Unlock()
+}
+
+func (s *ptySession) stdinWriterLoop() {
+	for {
+		s.stdinMu.Lock()
+		for len(s.stdinQueue) == 0 && !s.stdinStop {
+			s.stdinCond.Wait()
+		}
+		if s.stdinStop {
+			s.stdinMu.Unlock()
+			return
+		}
+		batch := s.stdinQueue
+		s.stdinQueue = nil
+		s.stdinBytes = 0
+		s.stdinMu.Unlock()
+
+		s.writeMu.Lock()
+		for _, chunk := range batch {
+			rem := chunk
+			for len(rem) > 0 {
+				n, err := s.proc.master.Write(rem)
+				if err != nil {
+					s.writeMu.Unlock()
+					s.stopStdinQueue()
+					return
+				}
+				rem = rem[n:]
+			}
+		}
+		s.writeMu.Unlock()
+	}
+}
+
 func (s *ptySession) WriteStdin(data []byte) error {
 	if len(data) == 0 {
 		return nil
 	}
 	s.mu.Lock()
-	if s.exited {
-		s.mu.Unlock()
+	exited := s.exited
+	s.mu.Unlock()
+	if exited {
 		return errors.New("session already exited")
 	}
-	s.mu.Unlock()
 
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
-	for len(data) > 0 {
-		n, err := s.proc.master.Write(data)
-		if err != nil {
-			return err
-		}
-		data = data[n:]
+	s.stdinMu.Lock()
+	defer s.stdinMu.Unlock()
+	if s.stdinStop {
+		return errors.New("session stdin closed")
 	}
+	if s.stdinBytes+len(data) > MaxSessionStdinBuf {
+		return errors.New("session stdin buffer full")
+	}
+	cp := make([]byte, len(data))
+	copy(cp, data)
+	s.stdinQueue = append(s.stdinQueue, cp)
+	s.stdinBytes += len(cp)
+	s.stdinCond.Signal()
 	return nil
+}
+
+func (s *ptySession) isObserverConn(conn *clientConn) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sub, ok := s.subs[conn]
+	return ok && !sub.closed && sub.mode == "observer"
+}
+
+func (s *ptySession) canReapExited(now time.Time, ttl time.Duration) (exited bool, exitedAt time.Time, reapable bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.exited {
+		return false, time.Time{}, false
+	}
+	hasActiveSubs := false
+	for _, sub := range s.subs {
+		if !sub.closed {
+			hasActiveSubs = true
+			break
+		}
+	}
+	if hasActiveSubs {
+		return true, s.exitedAt, false
+	}
+	return true, s.exitedAt, ttl <= 0 || (!s.exitedAt.IsZero() && now.Sub(s.exitedAt) >= ttl)
+}
+
+func (s *ptySession) releaseScrollback() {
+	s.mu.Lock()
+	s.ring = NewRingBuffer(MinScrollbackBytes)
+	s.mu.Unlock()
 }
 
 func (s *ptySession) Resize(cols, rows int) error {
@@ -415,6 +512,23 @@ func (s *ptySession) Attach(conn *clientConn, reqID string, lastCursor uint64, m
 	}
 	s.mu.Unlock()
 
+	// Stream replay snapshot asynchronously when large so serveConn is never head-of-line blocked.
+	if len(replayData) > ReplayChunkSize {
+		go s.finishAttachReplay(conn, sub, replayData, replayStart, snapCursor, validStart, truncated)
+		return
+	}
+	s.finishAttachReplay(conn, sub, replayData, replayStart, snapCursor, validStart, truncated)
+}
+
+func (s *ptySession) finishAttachReplay(
+	conn *clientConn,
+	sub *subscriber,
+	replayData []byte,
+	replayStart uint64,
+	snapCursor uint64,
+	validStart uint64,
+	truncated bool,
+) {
 	// Stream replay snapshot in 32 KiB chunks without holding session.mu.
 	for off := 0; off < len(replayData); off += ReplayChunkSize {
 		end := off + ReplayChunkSize
@@ -529,12 +643,14 @@ func (s *ptySession) Kill(grace time.Duration) {
 	s.closed = true
 	s.pauseCond.Broadcast()
 	s.pauseMu.Unlock()
-	_ = s.proc.master.Close()
+	s.stopStdinQueue()
+	_ = s.proc.CloseMaster()
 }
 
 type clientConn struct {
 	netConn net.Conn
 	daemon  *Daemon
+	authed  atomic.Bool
 
 	outMu    sync.Mutex
 	outCond  *sync.Cond
@@ -647,15 +763,28 @@ func (c *clientConn) sendError(reqID, sessionID, code, message string) {
 
 type Daemon struct {
 	socketPath        string
+	secretFile        string
+	authSecret        string
 	pidFile           string
 	defaultScrollback int
+	exitedTTL         time.Duration
+	maxActiveSessions int
+	maxExitedRetained int
 	startedAt         time.Time
 
 	mu       sync.Mutex
 	listener net.Listener
 	sessions map[string]*ptySession
 	conns    map[*clientConn]struct{}
+	stopCh   chan struct{}
 	stopping bool
+}
+
+func defaultSecretPathForSocket(socketPath string) string {
+	if env := strings.TrimSpace(os.Getenv("PTY_DAEMON_SECRET_FILE")); env != "" {
+		return env
+	}
+	return filepath.Join(filepath.Dir(socketPath), "pty.secret")
 }
 
 func NewDaemon(socketPath string, defaultScrollback int, pidFile string) *Daemon {
@@ -664,12 +793,70 @@ func NewDaemon(socketPath string, defaultScrollback int, pidFile string) *Daemon
 	}
 	return &Daemon{
 		socketPath:        socketPath,
+		secretFile:        defaultSecretPathForSocket(socketPath),
 		pidFile:           pidFile,
 		defaultScrollback: defaultScrollback,
+		exitedTTL:         ExitedSessionRetentionTTL,
+		maxActiveSessions: MaxActiveSessions,
+		maxExitedRetained: MaxExitedRetainedSessions,
 		startedAt:         time.Now(),
 		sessions:          make(map[string]*ptySession),
 		conns:             make(map[*clientConn]struct{}),
+		stopCh:            make(chan struct{}),
 	}
+}
+
+func (d *Daemon) ensureAuthSecret() error {
+	secretPath := strings.TrimSpace(d.secretFile)
+	if secretPath == "" {
+		secretPath = defaultSecretPathForSocket(d.socketPath)
+		d.secretFile = secretPath
+	}
+	if err := os.MkdirAll(filepath.Dir(secretPath), 0o700); err != nil {
+		return fmt.Errorf("mkdir secret dir: %w", err)
+	}
+	if fi, err := os.Lstat(secretPath); err == nil {
+		if fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
+			return fmt.Errorf("refusing non-regular secret path %s", secretPath)
+		}
+		if raw, rErr := os.ReadFile(secretPath); rErr == nil {
+			tok := strings.TrimSpace(string(raw))
+			if len(tok) >= 32 {
+				_ = os.Chmod(secretPath, 0o600)
+				d.authSecret = tok
+				return nil
+			}
+		}
+	}
+	var buf [32]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		return fmt.Errorf("generate pty secret: %w", err)
+	}
+	tok := hex.EncodeToString(buf[:])
+	tmpPath := fmt.Sprintf("%s.tmp.%d", secretPath, os.Getpid())
+	oldMask := syscall.Umask(0o077)
+	f, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	syscall.Umask(oldMask)
+	if err != nil {
+		return fmt.Errorf("create temp secret %s: %w", tmpPath, err)
+	}
+	if _, err := f.WriteString(tok + "\n"); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("write temp secret: %w", err)
+	}
+	if err := f.Chmod(0o600); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("chmod temp secret: %w", err)
+	}
+	_ = f.Close()
+	if err := os.Rename(tmpPath, secretPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("rename secret %s: %w", secretPath, err)
+	}
+	d.authSecret = tok
+	return nil
 }
 
 func (d *Daemon) Start() error {
@@ -684,13 +871,22 @@ func (d *Daemon) Start() error {
 		return fmt.Errorf("chmod 0700 socket dir %s: %w", dir, err)
 	}
 
-	// Refuse to clobber an active daemon on the same socket; clean up stale socket files.
-	if _, err := os.Stat(d.socketPath); err == nil {
+	// Refuse to clobber an active daemon or non-socket file/symlink; clean up stale socket files safely via Lstat.
+	if fi, err := os.Lstat(d.socketPath); err == nil {
+		if fi.Mode()&os.ModeSymlink != 0 || fi.Mode()&os.ModeSocket == 0 {
+			return fmt.Errorf("refusing to remove non-socket path %s (mode=%v)", d.socketPath, fi.Mode())
+		}
 		if probe, dialErr := net.DialTimeout("unix", d.socketPath, 300*time.Millisecond); dialErr == nil {
 			_ = probe.Close()
 			return fmt.Errorf("pty-daemon already listening on %s", d.socketPath)
 		}
 		_ = os.Remove(d.socketPath)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("lstat socket %s: %w", d.socketPath, err)
+	}
+
+	if err := d.ensureAuthSecret(); err != nil {
+		return err
 	}
 
 	oldMask := syscall.Umask(0o077)
@@ -715,7 +911,77 @@ func (d *Daemon) Start() error {
 	}
 
 	go d.acceptLoop(ln)
+	go d.gcLoop()
 	return nil
+}
+
+func (d *Daemon) gcLoop() {
+	ticker := time.NewTicker(1 * time.Minute)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-d.stopCh:
+			return
+		case now := <-ticker.C:
+			d.reapExitedSessions(now.UTC())
+		}
+	}
+}
+
+func (d *Daemon) reapExitedSessions(now time.Time) int {
+	d.mu.Lock()
+	type exitedCandidate struct {
+		id       string
+		sess     *ptySession
+		exitedAt time.Time
+		expired  bool
+	}
+	candidates := make([]exitedCandidate, 0)
+	for id, s := range d.sessions {
+		exited, exitedAt, expired := s.canReapExited(now, d.exitedTTL)
+		if exited {
+			candidates = append(candidates, exitedCandidate{
+				id:       id,
+				sess:     s,
+				exitedAt: exitedAt,
+				expired:  expired,
+			})
+		}
+	}
+	var evicted []*ptySession
+	kept := make([]exitedCandidate, 0, len(candidates))
+	for _, c := range candidates {
+		if c.expired {
+			delete(d.sessions, c.id)
+			evicted = append(evicted, c.sess)
+		} else {
+			kept = append(kept, c)
+		}
+	}
+	maxRetained := d.maxExitedRetained
+	if maxRetained <= 0 {
+		maxRetained = MaxExitedRetainedSessions
+	}
+	if len(kept) > maxRetained {
+		sort.Slice(kept, func(i, j int) bool {
+			return kept[i].exitedAt.Before(kept[j].exitedAt)
+		})
+		excess := len(kept) - maxRetained
+		for i := 0; i < excess; i++ {
+			// Only evict if zero active subscribers remain.
+			_, _, noSubs := kept[i].sess.canReapExited(now, 0)
+			if noSubs {
+				delete(d.sessions, kept[i].id)
+				evicted = append(evicted, kept[i].sess)
+			}
+		}
+	}
+	d.mu.Unlock()
+
+	for _, s := range evicted {
+		s.releaseScrollback()
+	}
+	return len(evicted)
 }
 
 func (d *Daemon) acceptLoop(ln net.Listener) {
@@ -730,8 +996,13 @@ func (d *Daemon) acceptLoop(ln net.Listener) {
 			}
 			continue
 		}
-		cc := newClientConn(conn, d)
 		d.mu.Lock()
+		if len(d.conns) >= MaxClientConns || d.stopping {
+			d.mu.Unlock()
+			_ = conn.Close()
+			continue
+		}
+		cc := newClientConn(conn, d)
 		d.conns[cc] = struct{}{}
 		d.mu.Unlock()
 		go d.serveConn(cc)
@@ -778,6 +1049,10 @@ func (d *Daemon) detachConnFromAllSessions(cc *clientConn) {
 }
 
 func (d *Daemon) handleStdinFrame(cc *clientConn, payload []byte) {
+	if !cc.authed.Load() {
+		cc.sendError("", "", "unauthorized", "authentication required before writing stdin")
+		return
+	}
 	sid, raw, err := DecodeStdinPayload(payload)
 	if err != nil {
 		cc.sendError("", "", "malformed_stdin", err.Error())
@@ -786,6 +1061,10 @@ func (d *Daemon) handleStdinFrame(cc *clientConn, payload []byte) {
 	s := d.getSession(sid)
 	if s == nil {
 		cc.sendError("", sid, "session_not_found", fmt.Sprintf("session %q not found", sid))
+		return
+	}
+	if s.isObserverConn(cc) {
+		cc.sendError("", sid, "observer_read_only", "observer connection cannot write stdin")
 		return
 	}
 	if err := s.WriteStdin(raw); err != nil {
@@ -797,6 +1076,27 @@ func (d *Daemon) handleCtrlFrame(cc *clientConn, payload []byte) {
 	var req CtrlRequest
 	if err := json.Unmarshal(payload, &req); err != nil {
 		cc.sendError("", "", "invalid_json", err.Error())
+		return
+	}
+
+	if req.Op == "auth" {
+		tok := strings.TrimSpace(req.Token)
+		expected := d.authSecret
+		if len(expected) == 0 || len(tok) != len(expected) || subtle.ConstantTimeCompare([]byte(tok), []byte(expected)) != 1 {
+			cc.sendError(req.ReqID, "", "unauthorized", "invalid pty-daemon auth token")
+			return
+		}
+		cc.authed.Store(true)
+		cc.sendCtrl(map[string]any{
+			"req_id": req.ReqID,
+			"op":     "auth",
+			"ok":     true,
+		})
+		return
+	}
+
+	if !cc.authed.Load() {
+		cc.sendError(req.ReqID, req.ID, "unauthorized", "authentication required (send op=auth first)")
 		return
 	}
 
@@ -820,11 +1120,15 @@ func (d *Daemon) handleCtrlFrame(cc *clientConn, payload []byte) {
 
 	case "list":
 		d.mu.Lock()
-		list := make([]SessionInfo, 0, len(d.sessions))
+		snap := make([]*ptySession, 0, len(d.sessions))
 		for _, s := range d.sessions {
-			list = append(list, s.Info())
+			snap = append(snap, s)
 		}
 		d.mu.Unlock()
+		list := make([]SessionInfo, 0, len(snap))
+		for _, s := range snap {
+			list = append(list, s.Info())
+		}
 		sort.Slice(list, func(i, j int) bool {
 			return list[i].CreatedAt < list[j].CreatedAt
 		})
@@ -836,15 +1140,34 @@ func (d *Daemon) handleCtrlFrame(cc *clientConn, payload []byte) {
 		})
 
 	case "create":
+		d.reapExitedSessions(time.Now().UTC())
 		id := strings.TrimSpace(req.ID)
 		if id == "" {
 			id = generateSessionID()
 		}
 		d.mu.Lock()
 		_, exists := d.sessions[id]
+		snap := make([]*ptySession, 0, len(d.sessions))
+		for _, s := range d.sessions {
+			snap = append(snap, s)
+		}
+		maxActive := d.maxActiveSessions
 		d.mu.Unlock()
 		if exists {
 			cc.sendError(req.ReqID, id, "session_exists", fmt.Sprintf("session %q already exists", id))
+			return
+		}
+		if maxActive <= 0 {
+			maxActive = MaxActiveSessions
+		}
+		activeCount := 0
+		for _, s := range snap {
+			if !s.Info().Exited {
+				activeCount++
+			}
+		}
+		if activeCount >= maxActive {
+			cc.sendError(req.ReqID, id, "max_sessions_reached", fmt.Sprintf("active session limit (%d) reached", maxActive))
 			return
 		}
 		sb := req.ScrollbackBytes
@@ -899,6 +1222,10 @@ func (d *Daemon) handleCtrlFrame(cc *clientConn, payload []byte) {
 			cc.sendError(req.ReqID, req.ID, "session_not_found", fmt.Sprintf("session %q not found", req.ID))
 			return
 		}
+		if s.isObserverConn(cc) {
+			cc.sendError(req.ReqID, req.ID, "observer_read_only", "observer connection cannot resize session")
+			return
+		}
 		if err := s.Resize(req.Cols, req.Rows); err != nil {
 			cc.sendError(req.ReqID, req.ID, "resize_failed", err.Error())
 			return
@@ -916,6 +1243,10 @@ func (d *Daemon) handleCtrlFrame(cc *clientConn, payload []byte) {
 		s := d.getSession(req.ID)
 		if s == nil {
 			cc.sendError(req.ReqID, req.ID, "session_not_found", fmt.Sprintf("session %q not found", req.ID))
+			return
+		}
+		if s.isObserverConn(cc) {
+			cc.sendError(req.ReqID, req.ID, "observer_read_only", "observer connection cannot signal session")
 			return
 		}
 		sigStr, err := decodeSignalField(req.Signal)
@@ -941,6 +1272,15 @@ func (d *Daemon) handleCtrlFrame(cc *clientConn, payload []byte) {
 		})
 
 	case "kill":
+		sCheck := d.getSession(req.ID)
+		if sCheck == nil {
+			cc.sendError(req.ReqID, req.ID, "session_not_found", fmt.Sprintf("session %q not found", req.ID))
+			return
+		}
+		if sCheck.isObserverConn(cc) {
+			cc.sendError(req.ReqID, req.ID, "observer_read_only", "observer connection cannot kill session")
+			return
+		}
 		d.mu.Lock()
 		s := d.sessions[req.ID]
 		if s != nil && req.Remove {
@@ -951,24 +1291,33 @@ func (d *Daemon) handleCtrlFrame(cc *clientConn, payload []byte) {
 			cc.sendError(req.ReqID, req.ID, "session_not_found", fmt.Sprintf("session %q not found", req.ID))
 			return
 		}
-		s.Kill(300 * time.Millisecond)
-		if !req.Remove {
-			d.mu.Lock()
-			delete(d.sessions, req.ID)
-			d.mu.Unlock()
-		}
-		cc.sendCtrl(map[string]any{
-			"req_id": req.ReqID,
-			"op":     "kill",
-			"ok":     true,
-			"id":     req.ID,
-		})
+		go func(reqCopy CtrlRequest, sess *ptySession) {
+			sess.Kill(300 * time.Millisecond)
+			if !reqCopy.Remove {
+				d.mu.Lock()
+				delete(d.sessions, reqCopy.ID)
+				d.mu.Unlock()
+			}
+			sess.releaseScrollback()
+			cc.sendCtrl(map[string]any{
+				"req_id": reqCopy.ReqID,
+				"op":     "kill",
+				"ok":     true,
+				"id":     reqCopy.ID,
+			})
+		}(req, s)
 
 	case "pause_read":
 		s := d.getSession(req.ID)
 		if s == nil {
 			if req.ReqID != "" {
 				cc.sendError(req.ReqID, req.ID, "session_not_found", fmt.Sprintf("session %q not found", req.ID))
+			}
+			return
+		}
+		if s.isObserverConn(cc) {
+			if req.ReqID != "" {
+				cc.sendError(req.ReqID, req.ID, "observer_read_only", "observer connection cannot pause PTY master")
 			}
 			return
 		}
@@ -1022,6 +1371,7 @@ func (d *Daemon) Shutdown() {
 		return
 	}
 	d.stopping = true
+	close(d.stopCh)
 	ln := d.listener
 	conns := make([]*clientConn, 0, len(d.conns))
 	for cc := range d.conns {
@@ -1094,6 +1444,7 @@ func defaultSocketPath() string {
 
 func main() {
 	socketFlag := flag.String("socket", defaultSocketPath(), "Unix domain socket path")
+	secretFileFlag := flag.String("secret-file", "", "Optional 0600 shared secret file path (defaults to <socket_dir>/pty.secret)")
 	scrollbackFlag := flag.Int("scrollback", DefaultScrollbackBytes, "Default scrollback capacity in bytes per session")
 	pidFileFlag := flag.String("pidfile", "", "Optional PID file path")
 	versionFlag := flag.Bool("version", false, "Print version and target architecture then exit")
@@ -1107,6 +1458,9 @@ func main() {
 	signal.Ignore(syscall.SIGPIPE)
 
 	d := NewDaemon(*socketFlag, *scrollbackFlag, *pidFileFlag)
+	if strings.TrimSpace(*secretFileFlag) != "" {
+		d.secretFile = strings.TrimSpace(*secretFileFlag)
+	}
 	if err := d.Start(); err != nil {
 		log.Fatalf("pty-daemon start failed: %v", err)
 	}

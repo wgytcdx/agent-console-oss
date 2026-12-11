@@ -99,8 +99,8 @@
       "session": {
         "id": "pty-sess-001",
         "task_id": "task-code-001",
-        "title": "shero · Swift 6 契约层联调",
-        "repo_path": "/Users/example/projects/shero",
+        "title": "demo-app · Swift 6 契约层联调",
+        "repo_path": "/Users/example/projects/demo-app",
         "worktree_path": "/Users/example/agent-console/hub/workspaces/task-code-001/repository",
         "branch": "agent-task/task-code-001",
         "cli": "codex",

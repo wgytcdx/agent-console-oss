@@ -5,12 +5,21 @@ import {execFileSync} from 'node:child_process'
 import {timingSafeEqual} from 'node:crypto'
 import {fileURLToPath} from 'node:url'
 
-export const WORKER_VERSION='0.15.0'
+export const WORKER_VERSION='0.16.0'
 export const DEFAULT_WORKER_ROOT=path.resolve(process.env.WIN_WORKER_HOME || fileURLToPath(new URL('../',import.meta.url)))
 const TAILSCALE_IPV4_RE=/^100\.(?:6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.\d{1,3}\.\d{1,3}$/
+const SAFE_WORKER_TASK_ID_RE=/^[A-Za-z0-9_-]{2,96}$/
 
 export function fail(message,status=400,code=null) {
   throw Object.assign(new Error(message),{status,code})
+}
+
+export function assertSafeWorkerTaskId(taskId) {
+  const clean=typeof taskId==='string' ? taskId.trim() : String(taskId ?? '').trim()
+  if(!SAFE_WORKER_TASK_ID_RE.test(clean)) {
+    fail('无效的任务标识 task_id',400,'invalid_task_id')
+  }
+  return clean
 }
 
 export function now() {
@@ -109,7 +118,7 @@ export function bearerAuthorized(req,token) {
 
 export function redactWorkerText(text,cfg={}) {
   let out=String(text || '')
-  for(const secret of [cfg?.token,cfg?.magpieKey].filter(Boolean)) {
+  for(const secret of [cfg?.token,cfg?.magpieKey,cfg?.jarvisSigningSecret].filter(Boolean)) {
     out=out.replaceAll(secret,'[已隐藏]')
   }
   return out
@@ -161,6 +170,8 @@ export function normalizeWorkerConfig(raw={},workerRoot=DEFAULT_WORKER_ROOT) {
     port,
     hubUrl,
     token,
+    magpieKey:typeof raw.magpieKey==='string' ? raw.magpieKey.trim() : '',
+    jarvisSigningSecret:typeof raw.jarvisSigningSecret==='string' ? raw.jarvisSigningSecret.trim() : '',
     allowLoopbackTest,
     heartbeatIntervalMs:Number.isInteger(raw.heartbeatIntervalMs) && raw.heartbeatIntervalMs>=2000 ? raw.heartbeatIntervalMs : 15000,
     workerRoot,
@@ -193,7 +204,7 @@ export function loadWorkerConfig(configFile=process.env.WIN_WORKER_CONFIG || pat
   const parsed=JSON.parse(fs.readFileSync(configFile,'utf8'))
   const workerRoot=path.dirname(path.resolve(configFile))
   for(const sub of ['data','logs','workspaces','dsh-home']) {
-    fs.mkdirSync(path.join(workerRoot,sub),{recursive:true})
+    fs.mkdirSync(path.join(workerRoot,sub),{recursive:true,mode:0o700})
   }
   return normalizeWorkerConfig(parsed,workerRoot)
 }

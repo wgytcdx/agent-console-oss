@@ -4,6 +4,27 @@ export const WINDOW_PROTECTION_FLOOR_PCT = 20
 export const EXPIRING_SOON_HOURS = 48
 const HOUR_MS = 3600 * 1000
 
+/**
+ * Classifies a quota window / pool into one of the three configurable reminder lines
+ * aligned with agent-console's quota model:
+ * - `'5h'`: short rolling windows (`5h`, `5 hours`, `24h`, `daily`)
+ * - `'7d'`: weekly rolling windows (`7d`, `7 days`, `weekly`, `1 week`, `周池`)
+ * - `'expiring'`: expiring credit batches, near-expiry idle reminders, monthly/other windows
+ */
+export function classifyQuotaAlertLine(windowName, {isExpiring = false} = {}) {
+  if (isExpiring) return 'expiring'
+  const w = String(windowName || '').trim()
+  if (!w) return 'expiring'
+  if (/expiring|临期|到期/i.test(w)) return 'expiring'
+  if (/(?:^|[\s·_/-])(?:7\s*(?:days?|d)|1\s*(?:weeks?|w)|weekly)\b/i.test(w) || /7\s*天|周池|每周/.test(w)) {
+    return '7d'
+  }
+  if (/(?:^|[\s·_/-])(?:5\s*(?:hours?|hrs?|h)|24\s*(?:hours?|hrs?|h)|daily)\b/i.test(w) || /5\s*小时|日池|每日/.test(w)) {
+    return '5h'
+  }
+  return 'expiring'
+}
+
 const EXECUTOR_PROVIDER_HINTS = Object.freeze({
   codex: ['codex', 'openai', 'gpt'],
   gemini: ['antigravity', 'gemini'],
@@ -131,6 +152,7 @@ export class JarvisQuotaGuard {
         const entry = {
           provider,
           window: windowName,
+          alert_line: classifyQuotaAlertLine(windowName),
           remaining_pct: rem,
           resets_at_utc: resetsAt,
           hours_until_reset: hoursLeft !== null ? Math.round(hoursLeft * 10) / 10 : null,
@@ -152,6 +174,7 @@ export class JarvisQuotaGuard {
           expiring48h.push({
             provider,
             window: 'expiring_batch',
+            alert_line: 'expiring',
             remaining_pct: typeof p?.remaining_pct === 'number' ? p.remaining_pct : null,
             resets_at_utc: expiresAt,
             hours_until_reset: Math.round(hoursLeft * 10) / 10,
@@ -169,13 +192,15 @@ export class JarvisQuotaGuard {
         const resetsAt = row.resets_at_utc || null
         const resetMs = resetsAt ? Date.parse(resetsAt) : NaN
         const hoursLeft = Number.isFinite(resetMs) ? (resetMs - nowMs) / HOUR_MS : null
+        const winLabel = String(row.window_kind || row.window_name || '5h')
         const entry = {
           provider: String(row.provider || 'unknown'),
-          window: String(row.window_kind || row.window_name || '5h'),
+          window: winLabel,
+          alert_line: classifyQuotaAlertLine(winLabel),
           remaining_pct: rem,
           resets_at_utc: resetsAt,
           hours_until_reset: hoursLeft !== null ? Math.round(hoursLeft * 10) / 10 : null,
-          short_window: /5h|24h|daily/i.test(String(row.window_kind || row.window_name || ''))
+          short_window: /5h|24h|daily/i.test(winLabel)
         }
         pools.push(entry)
         if (rem !== null && rem < WINDOW_PROTECTION_FLOOR_PCT && entry.short_window) {

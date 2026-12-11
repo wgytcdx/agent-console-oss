@@ -1,0 +1,26 @@
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+  - package-ecosystem: "gomod"
+    directory: "/hub/pty-daemon"
+    schedule:
+      interval: "weekly"
+  - package-ecosystem: "gradle"
+    directory: "/android"
+    schedule:
+      interval: "weekly"
+    ignore:
+      # Current Android toolchain is pinned to compileSdk 35 & Gradle 8.9;
+      # defer major upgrades requiring compileSdk 37 or Gradle 8.14+/9.6+ until a planned toolchain migration.
+      - dependency-name: "*"
+        update-types:
+          - "version-update:semver-major"
+      - dependency-name: "org.jetbrains.kotlin.*"
+        versions:
+          - ">= 2.1.0"
+      - dependency-name: "androidx.compose:compose-bom"
+        versions:
+          - ">= 2025.01.00"

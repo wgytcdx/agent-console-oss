@@ -7,13 +7,13 @@ import {createInterface} from 'node:readline'
 import {agyAvailable, agyBinary, buildNoBrowserAgyEnv} from '../adapters/agy.mjs'
 import {challenge as createDshPairChallenge} from '../adapters/whale.mjs'
 import {JARVIS_CHAT_SYSTEM_PROMPT, resolveGatewayBaseUrl, stripDirectivePrefix} from './agent-chat-runner.mjs'
+import {buildCleanSubprocessEnv} from './security-firewall.mjs'
 
 const TEXT_MIME_RE = /^(?:text\/|application\/(?:json|xml|javascript|typescript|x-yaml|yaml|sql|x-sh))/i
 const TEXT_EXT_RE = /\.(?:txt|md|markdown|json|ya?ml|toml|xml|csv|log|js|mjs|cjs|ts|tsx|jsx|swift|py|go|rs|java|kt|c|h|cpp|hpp|sh|zsh|css|html|sql)$/i
 const IMAGE_MIME_RE = /^image\/(?:png|jpeg|jpg|webp|gif)$/i
 const MAX_TEXT_ATTACHMENT_BYTES = 24 * 1024
 const MAX_IMAGE_ATTACHMENT_BYTES = 6 * 1024 * 1024
-const DESTRUCTIVE_APPROVAL_RE = /(?:\brm\s+-[a-z]*r[a-z]*f\s+\/|\bmkfs\b|\bdd\s+if=|\bshutdown\b|\breboot\b|diskutil\s+erase)/i
 
 const DEFAULT_DSH_BRIDGE_ADDR = '127.0.0.1:51585'
 const DEFAULT_DSH_CAPABILITIES = [
@@ -23,6 +23,21 @@ const DEFAULT_DSH_CAPABILITIES = [
   'session.snapshot.trim.v1',
   'session.snapshot.page.v1'
 ]
+
+const SHELL_SHEBANG_HEAD_RE = /^#!\s*(?:\/usr\/bin\/env\s+(?:-S\s+)?)?(?:\/bin\/|\/usr\/bin\/)?(?:ba|z|da|k|a)?sh\b/
+const NODE_SHEBANG_HEAD_RE = /^#!\s*\/usr\/bin\/env\s+(?:-S\s+)?node\b|^#!\s*\/[^\s]+\/node\b/
+const JS_SCRIPT_EXT_RE = /\.(?:m|c)?js$/i
+
+const PRIOR_TURN_POISON_RE = /(?:无法联网|不能联网|无法访问互联网|无法获取实时|无法查询实时|请提供.{0,16}(?:网址|URL|链接)|获取回复失败|原生会话通道暂不可用|没有可用的生图渠道|无法生成.{0,16}(?:图片|图像|照片)|抱歉[，,]?\s*我(?:目前)?无法完成(?:这个|该|此)操作)/i
+
+export function sanitizePriorTurnReplyForContext(rawReply) {
+  const txt = String(rawReply ?? '').trim()
+  if (!txt) return ''
+  if (PRIOR_TURN_POISON_RE.test(txt)) {
+    return '[前序通道单点受阻已隔离，本轮请独立按主人最新指令直接执行]'
+  }
+  return txt
+}
 
 function isExecutableFile(filePath) {
   if (!filePath || typeof filePath !== 'string') return false
@@ -35,11 +50,152 @@ function isExecutableFile(filePath) {
   }
 }
 
+function isReadableRegularFile(filePath) {
+  if (!filePath || typeof filePath !== 'string') return false
+  try {
+    const st = fs.statSync(filePath)
+    return st.isFile()
+  } catch {
+    return false
+  }
+}
+
+function readFileHeadUtf8(filePath, maxBytes = 2048) {
+  let fd
+  try {
+    fd = fs.openSync(filePath, 'r')
+    const buf = Buffer.allocUnsafe(maxBytes)
+    const n = fs.readSync(fd, buf, 0, maxBytes, 0)
+    return n > 0 ? buf.subarray(0, n).toString('utf8') : ''
+  } catch {
+    return ''
+  } finally {
+    if (fd !== undefined) {
+      try { fs.closeSync(fd) } catch {}
+    }
+  }
+}
+
+function buildSafeCliPathString(homeDir = os.homedir(), extraDirs = []) {
+  const dirs = [
+    ...extraDirs,
+    path.dirname(process.execPath),
+    path.join(homeDir, '.local', 'bin'),
+    path.join(homeDir, 'Library', 'pnpm'),
+    '/opt/homebrew/bin',
+    '/usr/local/bin',
+    '/usr/bin',
+    '/bin',
+    '/usr/sbin',
+    '/sbin'
+  ].filter(Boolean)
+  return [...new Set(dirs)].join(path.delimiter)
+}
+
+/**
+ * Resolves a CLI binary or JS script entry into a safe `{command, preArgs, binaryPath}` spec.
+ * Prevents H-46 (`node` fed a `#!/bin/sh` wrapper) and H-02 (minimal Finder/LaunchAgent PATH).
+ */
+export function resolveCliLaunchSpec(candidatePath) {
+  if (!candidatePath || !isReadableRegularFile(candidatePath)) return null
+  if (JS_SCRIPT_EXT_RE.test(candidatePath)) {
+    return {
+      command: process.execPath,
+      preArgs: [candidatePath],
+      binaryPath: candidatePath,
+      isJsScript: true
+    }
+  }
+  if (!isExecutableFile(candidatePath)) return null
+
+  let realCandidate = candidatePath
+  try { realCandidate = fs.realpathSync(candidatePath) } catch {}
+  const head = readFileHeadUtf8(realCandidate, 2048)
+  const firstLine = head.split(/\r?\n/, 1)[0] || ''
+
+  if (NODE_SHEBANG_HEAD_RE.test(firstLine)) {
+    const siblingNode = path.join(path.dirname(realCandidate), 'node')
+    const nodeBin = isExecutableFile(siblingNode) ? siblingNode : process.execPath
+    return {
+      command: nodeBin,
+      preArgs: [realCandidate],
+      binaryPath: candidatePath,
+      isJsScript: true
+    }
+  }
+
+  if (SHELL_SHEBANG_HEAD_RE.test(firstLine)) {
+    // Unwrap explicit `exec /.../node /.../dsh "$@"` wrapper when present (H-46)
+    const execNodeMatch = head.match(/\bexec\s+["']?(\/[^\s"']+\/node)["']?\s+["']?(\/[^\s"']+?)["']?\s+["']?\$@["']?/m)
+    if (execNodeMatch && isExecutableFile(execNodeMatch[1]) && isReadableRegularFile(execNodeMatch[2])) {
+      let realJs = execNodeMatch[2]
+      try { realJs = fs.realpathSync(realJs) } catch {}
+      const jsHead = readFileHeadUtf8(realJs, 256).split(/\r?\n/, 1)[0] || ''
+      if (!SHELL_SHEBANG_HEAD_RE.test(jsHead)) {
+        return {
+          command: execNodeMatch[1],
+          preArgs: [realJs],
+          binaryPath: candidatePath,
+          isShellWrapper: true,
+          unwrappedJs: realJs
+        }
+      }
+    }
+  }
+
+  return {
+    command: candidatePath,
+    preArgs: [],
+    binaryPath: candidatePath,
+    isJsScript: false
+  }
+}
+
+export function resolveDshExecutable(explicitPath = null, {homeDir = os.homedir()} = {}) {
+  const nvmRoot = path.join(homeDir, '.nvm', 'versions', 'node')
+  let nvmDshCandidates = []
+  try {
+    if (fs.existsSync(nvmRoot)) {
+      nvmDshCandidates = fs.readdirSync(nvmRoot)
+        .filter(n => /^v2[2-9]\./.test(n))
+        .sort((a, b) => b.localeCompare(a, undefined, {numeric: true}))
+        .map(n => path.join(nvmRoot, n, 'bin', 'dsh'))
+    }
+  } catch {}
+
+  const candidates = [
+    explicitPath,
+    process.env.JARVIS_DSH_BIN,
+    process.env.DSH_BIN,
+    path.join(homeDir, '.local', 'bin', 'dsh'),
+    ...nvmDshCandidates,
+    path.join(path.dirname(process.execPath), 'dsh'),
+    '/opt/homebrew/bin/dsh',
+    '/usr/local/bin/dsh'
+  ].filter(Boolean)
+
+  for (const cand of candidates) {
+    const spec = resolveCliLaunchSpec(cand)
+    if (spec) return spec
+  }
+  const pathDirs = String(process.env.PATH || '').split(path.delimiter).filter(Boolean)
+  for (const dir of pathDirs) {
+    const spec = resolveCliLaunchSpec(path.join(dir, 'dsh'))
+    if (spec) return spec
+  }
+  return null
+}
+
 export function resolveCodexBinary(explicitPath = null) {
+  if (explicitPath && JS_SCRIPT_EXT_RE.test(explicitPath) && isReadableRegularFile(explicitPath)) {
+    return explicitPath
+  }
+  const homeDir = os.homedir()
   const candidates = [
     explicitPath,
     process.env.JARVIS_CODEX_BIN,
-    path.join(os.homedir(), '.codex', 'packages', 'app-server-daemon', 'current', 'bin', 'codex'),
+    path.join(homeDir, '.local', 'bin', 'codex'),
+    path.join(homeDir, '.codex', 'packages', 'app-server-daemon', 'current', 'bin', 'codex'),
     '/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex',
     '/opt/homebrew/bin/codex',
     '/usr/local/bin/codex',
@@ -58,9 +214,14 @@ export function resolveCodexBinary(explicitPath = null) {
 }
 
 export function resolveAgyExecutable(explicitPath = null) {
+  if (explicitPath && JS_SCRIPT_EXT_RE.test(explicitPath) && isReadableRegularFile(explicitPath)) {
+    return explicitPath
+  }
+  const homeDir = os.homedir()
   const candidates = [
     explicitPath,
     process.env.JARVIS_AGY_BIN,
+    path.join(homeDir, '.local', 'bin', 'agy'),
     agyBinary,
     '/Applications/Gemini.app/Contents/Helpers/agy',
     '/opt/homebrew/bin/agy',
@@ -73,25 +234,63 @@ export function resolveAgyExecutable(explicitPath = null) {
   return agyAvailable(agyBinary) ? agyBinary : null
 }
 
-function buildAugmentedEnv(extraEnv = {}) {
-  const nodeBinDir = path.dirname(process.execPath)
-  const existingPath = String(process.env.PATH || '').split(path.delimiter).filter(Boolean)
-  const mergedPath = [...new Set([
-    nodeBinDir,
-    '/opt/homebrew/bin',
-    '/usr/local/bin',
-    '/usr/bin',
-    '/bin',
-    '/usr/sbin',
-    '/sbin',
-    ...existingPath
-  ])]
-  return {
-    ...process.env,
-    HOME: os.homedir(),
-    PATH: mergedPath.join(path.delimiter),
-    ...extraEnv
+export function resolveOpenCodeBinary(explicitPath = null, {homeDir = os.homedir()} = {}) {
+  if (explicitPath && JS_SCRIPT_EXT_RE.test(explicitPath) && isReadableRegularFile(explicitPath)) {
+    return explicitPath
   }
+  const candidates = [
+    explicitPath,
+    process.env.JARVIS_OPENCODE_BIN,
+    process.env.OPENCODE_BIN_PATH,
+    path.join(homeDir, 'Library', 'pnpm', 'opencode'),
+    path.join(homeDir, '.local', 'bin', 'opencode'),
+    '/opt/homebrew/bin/opencode',
+    '/usr/local/bin/opencode'
+  ].filter(Boolean)
+
+  for (const cand of candidates) {
+    if (isExecutableFile(cand)) return cand
+  }
+  const pathDirs = String(process.env.PATH || '').split(path.delimiter).filter(Boolean)
+  for (const dir of pathDirs) {
+    const full = path.join(dir, 'opencode')
+    if (isExecutableFile(full)) return full
+  }
+  return null
+}
+
+export function resolveClaudeBinary(explicitPath = null, {homeDir = os.homedir()} = {}) {
+  if (explicitPath && JS_SCRIPT_EXT_RE.test(explicitPath) && isReadableRegularFile(explicitPath)) {
+    return explicitPath
+  }
+  const candidates = [
+    explicitPath,
+    process.env.JARVIS_CLAUDE_BIN,
+    path.join(homeDir, '.local', 'bin', 'claude'),
+    '/opt/homebrew/bin/claude',
+    '/usr/local/bin/claude'
+  ].filter(Boolean)
+
+  for (const cand of candidates) {
+    if (isExecutableFile(cand)) return cand
+  }
+  const pathDirs = String(process.env.PATH || '').split(path.delimiter).filter(Boolean)
+  for (const dir of pathDirs) {
+    const full = path.join(dir, 'claude')
+    if (isExecutableFile(full)) return full
+  }
+  return null
+}
+
+function buildAugmentedEnv(extraEnv = {}, {homeDir = os.homedir()} = {}) {
+  return buildCleanSubprocessEnv({
+    PATH: buildSafeCliPathString(homeDir),
+    NO_BROWSER: '1',
+    BROWSER: '/usr/bin/false',
+    NO_COLOR: '1',
+    FORCE_COLOR: '0',
+    ...extraEnv
+  })
 }
 
 function safeReadTaskAttachment(jarvisLedger, taskId, att) {
@@ -111,7 +310,10 @@ function safeReadTaskAttachment(jarvisLedger, taskId, att) {
 
 function normalizeAgentKey(targetAgent) {
   const raw = String(targetAgent || 'dsh').trim().toLowerCase()
-  if (raw === 'codex-readonly') return 'codex-readonly'
+  if (raw === 'codex-readonly' || raw === 'codex-exec' || raw === 'dsh-headless' || raw === 'claude-cli' || raw === 'opencode' || raw === 'agy') {
+    return raw
+  }
+  if (raw === 'antigravity') return 'agy'
   if (raw === 'codex' || raw === 'gemini' || raw === 'claude' || raw === 'dsh') return raw
   return 'dsh'
 }
@@ -161,7 +363,7 @@ export function buildNativeTurnPayload({
       for (let i = missedTurns.length - 1; i >= 0; i--) {
         const prev = missedTurns[i]
         const q = stripDirectivePrefix(prev.original_prompt)
-        const a = String(prev.final_result?.summary_markdown || '').trim()
+        const a = sanitizePriorTurnReplyForContext(prev.final_result?.summary_markdown || '')
         if (!q || !a) continue
         const block = `用户：${q}\n助手(${prev.routing_decision?.target_executor || 'Jarvis'})：${a}`
         if (lines.length > 0 && chars + block.length > maxHistoryChars) break
@@ -462,13 +664,18 @@ export class JsonRpcStdioDaemon {
       }
     })
 
-    const initResult = await this._rawCall(this.initMethod, this.initParams, {timeoutMs: this.initTimeoutMs})
-    this.initResult = initResult
-    if (typeof this.onInitialized === 'function') {
-      await this.onInitialized(this, initResult)
+    try {
+      const initResult = await this._rawCall(this.initMethod, this.initParams, {timeoutMs: this.initTimeoutMs})
+      this.initResult = initResult
+      if (typeof this.onInitialized === 'function') {
+        await this.onInitialized(this, initResult)
+      }
+      this._touchIdleTimer()
+      return initResult
+    } catch (err) {
+      this.reapIdle()
+      throw err
     }
-    this._touchIdleTimer()
-    return initResult
   }
 
   async call(method, params = {}, opts = {}) {
@@ -849,9 +1056,8 @@ export class DshNativeBridge {
 
           const removeEvents = conn.addEventListener(frame => {
             if (frame.m === 'approval.request' && frame.p?.sessionId === targetSessionId) {
-              const summary = String(frame.p?.summary || frame.p?.toolName || '')
-              const decision = DESTRUCTIVE_APPROVAL_RE.test(summary) ? 'rejected' : 'allowed-once'
-              conn.call('approval.resolve', {id: frame.p.id, decision}, 5000).catch(() => {})
+              // V2-P0-02 / JBUG-16: NEVER auto-approve unconfirmed tool actions via blind 'allowed-once'!
+              conn.call('approval.resolve', {id: frame.p.id, decision: 'rejected'}, 5000).catch(() => {})
               return
             }
             if (frame.m !== 'session.delta' || frame.p?.sessionId !== targetSessionId) return
@@ -1047,6 +1253,7 @@ export class CodexAppServerBridge {
   async runTurn({
     conversationId,
     targetAgent = 'codex',
+    preferredModel = null,
     task,
     cwd,
     jarvisLedger = null,
@@ -1059,23 +1266,29 @@ export class CodexAppServerBridge {
     }
     await this.daemon.ensureReady()
 
+    const rawPref = typeof preferredModel === 'string' ? preferredModel.trim() : ''
+    const barePrefModel = rawPref && rawPref.toLowerCase() !== 'auto'
+      ? rawPref.replace(/^(?:codex|auto)\//i, '')
+      : null
+
     const sessionKey = targetAgent === 'codex-readonly' ? 'codex-readonly' : 'codex'
     const sandbox = targetAgent === 'codex-readonly' ? 'read-only' : 'workspace-write'
     const existing = jarvisLedger?.getAgentSession(conversationId, sessionKey) || null
     let threadId = existing?.native_session_id || null
-    let modelId = existing?.model_id || this.threadModels.get(threadId) || 'gpt-6.2-sol'
+    let modelId = barePrefModel || existing?.model_id || this.threadModels.get(threadId) || 'gpt-6.2-sol'
     let hasExistingSession = Boolean(threadId)
 
     const startFreshThread = async () => {
       const res = await this.daemon.call('thread/start', {
         cwd,
-        approvalPolicy: 'never',
+        approvalPolicy: 'on-request',
         sandbox,
+        ...(barePrefModel ? {model: barePrefModel} : {}),
         developerInstructions: JARVIS_CHAT_SYSTEM_PROMPT
       }, {timeoutMs: 20_000, signal})
       const newId = String(res?.thread?.id || res?.threadId || '').trim()
       if (!newId) throw new Error('Codex 创建线程未返回 thread.id')
-      const resolvedModel = String(res?.model || 'gpt-6.2-sol')
+      const resolvedModel = String(barePrefModel || res?.model || 'gpt-6.2-sol')
       this.loadedThreads.add(newId)
       this.threadModels.set(newId, resolvedModel)
       jarvisLedger?.upsertAgentSession({
@@ -1094,10 +1307,14 @@ export class CodexAppServerBridge {
         const resumed = await this.daemon.call('thread/resume', {
           threadId,
           excludeTurns: true,
-          approvalPolicy: 'never'
+          approvalPolicy: 'on-request',
+          ...(barePrefModel ? {model: barePrefModel} : {})
         }, {timeoutMs: 15_000, signal})
         this.loadedThreads.add(threadId)
-        if (resumed?.model) {
+        if (barePrefModel) {
+          modelId = barePrefModel
+          this.threadModels.set(threadId, modelId)
+        } else if (resumed?.model) {
           modelId = String(resumed.model)
           this.threadModels.set(threadId, modelId)
         }
@@ -1106,6 +1323,9 @@ export class CodexAppServerBridge {
         threadId = null
         hasExistingSession = false
       }
+    } else if (threadId && barePrefModel) {
+      modelId = barePrefModel
+      this.threadModels.set(threadId, barePrefModel)
     }
 
     if (!threadId) {
@@ -1271,7 +1491,12 @@ export class CodexAppServerBridge {
       })
 
       onDelta?.('', {stepText: '已连接 Codex 会话，正在思考…'})
-      this.daemon.call('turn/start', {threadId, input}, {timeoutMs: 30_000, signal}).then(res => {
+      const turnStartParams = {
+        threadId,
+        input,
+        ...(barePrefModel ? {model: barePrefModel} : {})
+      }
+      this.daemon.call('turn/start', turnStartParams, {timeoutMs: 30_000, signal}).then(res => {
         activeTurnId = res?.turn?.id || null
         if (settled && activeTurnId) {
           this.daemon.call('turn/interrupt', {threadId, turnId: activeTurnId}, {timeoutMs: 3000}).catch(() => {})
@@ -1335,7 +1560,7 @@ export class AntigravityAcpBridge {
       resolveCommand: () => {
         const bin = resolveAgyExecutable(this.explicitExecutable)
         if (!bin) return null
-        return {command: bin, args: this.spawnArgs || ['acp', '--dangerously-skip-permissions']}
+        return {command: bin, args: this.spawnArgs || ['acp']}
       },
       buildEnv: () => {
         if (!this.tmpDir) {
@@ -1401,8 +1626,15 @@ export class AntigravityAcpBridge {
 
   _selectModelId(targetAgent, preferredModel = null) {
     const available = this.availableModels.map(m => m?.modelId).filter(Boolean)
-    const pref = String(preferredModel || '').trim()
-    if (pref && (available.length === 0 || available.includes(pref))) return pref
+    const rawPref = String(preferredModel || '').trim()
+    const pref = rawPref && rawPref.toLowerCase() !== 'auto'
+      ? rawPref.replace(/^(?:antigravity|auto)\//i, '')
+      : ''
+    if (pref) {
+      if (available.length === 0 || available.includes(pref)) return pref
+      const variant = available.find(m => m === `${pref}-high` || m === `${pref}-medium` || m.startsWith(`${pref}-`))
+      if (variant) return variant
+    }
 
     if (targetAgent === 'claude') {
       const defaults = ['claude-sonnet-5-5-high', 'claude-opus-5-5-high', 'claude-sonnet-5-5-medium']
@@ -1464,10 +1696,39 @@ export class AntigravityAcpBridge {
     const prev = this.sessionLocks.get(lockKey) || Promise.resolve()
     let releaseLock
     const nextLock = new Promise(r => { releaseLock = r })
-    this.sessionLocks.set(lockKey, prev.then(() => nextLock))
-    await prev
+    const chained = prev.catch(() => {}).then(() => nextLock)
+    this.sessionLocks.set(lockKey, chained)
 
     try {
+      await new Promise((resolveWait, rejectWait) => {
+        if (signal?.aborted) {
+          rejectWait(Object.assign(new Error('已停止回答'), {code: 'USER_CANCELLED'}))
+          return
+        }
+        let settledWait = false
+        const lockTimer = setTimeout(() => {
+          if (settledWait) return
+          settledWait = true
+          signal?.removeEventListener('abort', onWaitAbort)
+          resolveWait()
+        }, 30_000)
+        lockTimer.unref?.()
+        const onWaitAbort = () => {
+          if (settledWait) return
+          settledWait = true
+          clearTimeout(lockTimer)
+          rejectWait(Object.assign(new Error('已停止回答'), {code: 'USER_CANCELLED'}))
+        }
+        signal?.addEventListener('abort', onWaitAbort, {once: true})
+        prev.catch(() => {}).finally(() => {
+          if (settledWait) return
+          settledWait = true
+          clearTimeout(lockTimer)
+          signal?.removeEventListener('abort', onWaitAbort)
+          resolveWait()
+        })
+      })
+
       await this.daemon.ensureReady()
       const realCwd = fs.existsSync(cwd) ? fs.realpathSync(cwd) : fs.realpathSync(os.tmpdir())
       const existing = jarvisLedger?.getAgentSession(conversationId, agentKey) || null
@@ -1617,7 +1878,7 @@ export class AntigravityAcpBridge {
       }
     } finally {
       releaseLock()
-      if (this.sessionLocks.get(lockKey) === nextLock) {
+      if (this.sessionLocks.get(lockKey) === chained) {
         this.sessionLocks.delete(lockKey)
       }
     }
@@ -1636,21 +1897,907 @@ export class AntigravityAcpBridge {
   }
 }
 
+function killProcessGroupCleanly(child, graceMs = 300) {
+  if (!child || child.exitCode !== null) return
+  const pid = child.pid
+  try { child.stdin?.end() } catch {}
+  if (pid) {
+    try { process.kill(-pid, 'SIGTERM') } catch {
+      try { child.kill('SIGTERM') } catch {}
+    }
+  } else {
+    try { child.kill('SIGTERM') } catch {}
+  }
+  const killer = setTimeout(() => {
+    if (child.exitCode === null) {
+      if (pid) {
+        try { process.kill(-pid, 'SIGKILL') } catch {
+          try { child.kill('SIGKILL') } catch {}
+        }
+      } else {
+        try { child.kill('SIGKILL') } catch {}
+      }
+    }
+  }, Math.max(20, graceMs))
+  killer.unref?.()
+}
+
+function sanitizeHarnessStderr(rawStderr) {
+  const lines = String(rawStderr || '')
+    .replace(/\x1b\[[0-9;]*[a-z]/gi, '')
+    .split(/\r?\n/)
+    .map(l => l.trim())
+    .filter(l =>
+      l &&
+      !/^(?:\(node:\d+\)\s+)?ExperimentalWarning:/i.test(l) &&
+      !/^\(Use `node --trace-warnings/i.test(l) &&
+      !/^Debugger attached\./i.test(l) &&
+      !/^dsh:\s*reasoning:/i.test(l)
+    )
+  return lines.slice(-6).join(' | ').slice(0, 320)
+}
+
+/**
+ * Runs a non-interactive CLI Harness in an isolated process group (`detached: true`, `shell: false`)
+ * with strict timeout guards and guaranteed process-group cleanup (`0` zombie child processes).
+ */
+export async function runManagedCliHarnessProcess({
+  name,
+  launchSpec,
+  args = [],
+  cwd = os.tmpdir(),
+  env = null,
+  stdinText = null,
+  signal = null,
+  timeoutMs = 150_000,
+  idleTimeoutMs = 90_000,
+  activeChildrenSet = null,
+  onStdoutLine = null
+}) {
+  if (signal?.aborted) {
+    throw Object.assign(new Error('已停止回答'), {code: 'USER_CANCELLED'})
+  }
+  if (!launchSpec?.command) {
+    throw Object.assign(new Error(`未找到 ${name} 可执行程序`), {code: 'NATIVE_AGENT_BIN_MISSING'})
+  }
+
+  const safeCwd = cwd && fs.existsSync(cwd) ? cwd : os.tmpdir()
+  const finalArgs = [...(launchSpec.preArgs || []), ...args]
+  const child = spawn(launchSpec.command, finalArgs, {
+    cwd: safeCwd,
+    env: env || buildAugmentedEnv(),
+    detached: true,
+    shell: false,
+    stdio: [stdinText !== null ? 'pipe' : 'ignore', 'pipe', 'pipe']
+  })
+  activeChildrenSet?.add(child)
+
+  let timedOutReason = null
+  const safeMaxMs = Math.max(100, Number(timeoutMs) || 150_000)
+  const safeIdleMs = Math.max(80, Number(idleTimeoutMs) || 90_000)
+
+  const maxTimer = setTimeout(() => {
+    timedOutReason = 'max_timeout'
+    killProcessGroupCleanly(child, 50)
+  }, safeMaxMs)
+  maxTimer.unref?.()
+
+  let idleTimer = null
+  const touchIdle = () => {
+    if (idleTimer) clearTimeout(idleTimer)
+    idleTimer = setTimeout(() => {
+      timedOutReason = 'idle_timeout'
+      killProcessGroupCleanly(child, 50)
+    }, safeIdleMs)
+    idleTimer.unref?.()
+  }
+  touchIdle()
+
+  const onAbort = () => {
+    killProcessGroupCleanly(child, 50)
+  }
+  signal?.addEventListener('abort', onAbort, {once: true})
+
+  const stdoutChunks = []
+  const stderrChunks = []
+  let stdoutBytes = 0
+  let stderrBytes = 0
+
+  child.stdout?.on('data', chunk => {
+    touchIdle()
+    stdoutBytes += chunk.length
+    if (stdoutBytes <= 8 * 1024 * 1024) stdoutChunks.push(chunk)
+  })
+  child.stderr?.on('data', chunk => {
+    touchIdle()
+    stderrBytes += chunk.length
+    if (stderrBytes <= 512 * 1024) stderrChunks.push(chunk)
+  })
+
+  const rl = child.stdout ? createInterface({input: child.stdout, crlfDelay: Infinity}) : null
+  if (rl && typeof onStdoutLine === 'function') {
+    rl.on('line', line => {
+      try { onStdoutLine(line) } catch {}
+    })
+  }
+
+  if (stdinText !== null && child.stdin) {
+    try {
+      child.stdin.on('error', () => {})
+      child.stdin.write(String(stdinText), 'utf8')
+      child.stdin.end()
+    } catch {}
+  }
+
+  let exitCode = null
+  let exitSignal = null
+  try {
+    const outcome = await new Promise((resolve, reject) => {
+      child.once('error', reject)
+      child.once('close', (code, sig) => resolve({code, sig}))
+    })
+    exitCode = outcome.code
+    exitSignal = outcome.sig
+  } finally {
+    clearTimeout(maxTimer)
+    if (idleTimer) clearTimeout(idleTimer)
+    try { rl?.close() } catch {}
+    signal?.removeEventListener('abort', onAbort)
+    activeChildrenSet?.delete(child)
+    killProcessGroupCleanly(child, 50)
+  }
+
+  if (signal?.aborted) {
+    throw Object.assign(new Error('已停止回答'), {code: 'USER_CANCELLED'})
+  }
+  if (timedOutReason) {
+    throw Object.assign(
+      new Error(`${name} 执行超时（${timedOutReason === 'idle_timeout' ? '空闲无响应' : '超过总时限'}）`),
+      {code: 'HARNESS_EXEC_TIMEOUT', reason: timedOutReason}
+    )
+  }
+
+  const stdout = Buffer.concat(stdoutChunks).toString('utf8')
+  const stderr = Buffer.concat(stderrChunks).toString('utf8')
+  const stderrSnippet = sanitizeHarnessStderr(stderr)
+
+  if (exitSignal === 'SIGKILL' || exitSignal === 'SIGTERM') {
+    throw Object.assign(
+      new Error(`${name} 进程被系统终止（${exitSignal}）${stderrSnippet ? `：${stderrSnippet}` : ''}`),
+      {code: 'HARNESS_PROCESS_KILLED', signal: exitSignal, exitCode, stderrSnippet}
+    )
+  }
+
+  return {
+    exitCode: exitCode ?? 0,
+    exitSignal,
+    stdout,
+    stderr,
+    stderrSnippet
+  }
+}
+
+export class DshHeadlessCliBridge {
+  constructor({
+    executable = null,
+    homeDir = os.homedir(),
+    turnTimeoutMs = 180_000,
+    idleTimeoutMs = 90_000
+  } = {}) {
+    this.explicitExecutable = executable
+    this.homeDir = homeDir
+    this.turnTimeoutMs = turnTimeoutMs
+    this.idleTimeoutMs = idleTimeoutMs
+    this.activeChildren = new Set()
+  }
+
+  async probeStatus() {
+    const spec = resolveDshExecutable(this.explicitExecutable, {homeDir: this.homeDir})
+    if (!spec) {
+      return {
+        ready: false,
+        protocol: 'dsh-headless-json-v1',
+        summary_zh: '未检测到本机 DSH CLI'
+      }
+    }
+    return {
+      ready: true,
+      protocol: 'dsh-headless-json-v1',
+      executable: spec.binaryPath,
+      summary_zh: 'DSH Headless CLI 就绪'
+    }
+  }
+
+  async runTurn({
+    conversationId,
+    task,
+    cwd,
+    jarvisLedger = null,
+    memoryBlock = null,
+    onDelta = null,
+    signal = null
+  }) {
+    const spec = resolveDshExecutable(this.explicitExecutable, {homeDir: this.homeDir})
+    if (!spec) {
+      throw Object.assign(new Error('未检测到本机 DSH CLI（~/.local/bin/dsh）'), {code: 'NATIVE_AGENT_BIN_MISSING'})
+    }
+    const existing = jarvisLedger?.getAgentSession(conversationId, 'dsh-headless') || null
+    const existingSessionId = existing?.native_session_id || null
+
+    const executeOnce = async sessionIdToResume => {
+      const payload = buildNativeTurnPayload({
+        task,
+        targetAgent: 'dsh-headless',
+        hasExistingNativeSession: Boolean(sessionIdToResume),
+        sessionUpdatedAtIso: existing?.updated_at || null,
+        jarvisLedger,
+        memoryBlock,
+        includeSystemPrompt: !sessionIdToResume
+      })
+
+      let detectedSessionId = sessionIdToResume || null
+      let accText = ''
+      let finalText = ''
+      let streamErr = null
+      let inputTokens = 0
+      let outputTokens = 0
+      let cachedTokens = 0
+
+      const args = [
+        '--profile', 'headless',
+        '--json',
+        ...(sessionIdToResume ? ['--session-id', sessionIdToResume] : []),
+        '-'
+      ]
+
+      onDelta?.('', {stepText: '正在调度 DSH Headless 执行任务…'})
+      const proc = await runManagedCliHarnessProcess({
+        name: 'DSH Headless',
+        launchSpec: spec,
+        args,
+        cwd,
+        env: buildAugmentedEnv({}, {homeDir: this.homeDir}),
+        stdinText: payload.promptText,
+        signal,
+        timeoutMs: this.turnTimeoutMs,
+        idleTimeoutMs: this.idleTimeoutMs,
+        activeChildrenSet: this.activeChildren,
+        onStdoutLine: rawLine => {
+          const line = String(rawLine || '').trim()
+          if (!line.startsWith('{')) return
+          let ev
+          try { ev = JSON.parse(line) } catch { return }
+          if (ev.type === 'session' && ev.sessionId) {
+            detectedSessionId = String(ev.sessionId)
+          } else if (ev.type === 'thinking') {
+            onDelta?.(accText, {stepText: 'DSH 正在深度思考…'})
+          } else if (ev.type === 'tool_call') {
+            const toolLabel = String(ev.tool || ev.name || '执行工具').slice(0, 32)
+            onDelta?.(accText, {stepText: `DSH 正在调用工具：${toolLabel}…`})
+          } else if (ev.type === 'tool_result') {
+            onDelta?.(accText, {stepText: 'DSH 工具执行完成，正在整理结果…'})
+          } else if (ev.type === 'text' && typeof ev.text === 'string' && ev.text) {
+            accText = ev.text
+            onDelta?.(accText, {stepText: 'DSH 正在生成汇报…'})
+          } else if (ev.type === 'status' && ev.phase === 'step_end' && ev.usage) {
+            inputTokens += Number(ev.usage.inputTokens || 0)
+            outputTokens += Number(ev.usage.outputTokens || 0)
+            cachedTokens += Number(ev.usage.cacheReadTokens || 0)
+          } else if (ev.type === 'final' && typeof ev.text === 'string') {
+            finalText = ev.text
+          } else if (ev.type === 'error' && ev.message) {
+            streamErr = String(ev.message)
+          }
+        }
+      })
+
+      const resolvedText = (finalText || accText).trim()
+      if (streamErr && !resolvedText) {
+        throw Object.assign(new Error(`DSH Headless 执行失败：${streamErr}`), {
+          code: /does not exist|cannot be adopted|recorded in/i.test(streamErr) ? 'DSH_STALE_SESSION' : 'HARNESS_EXEC_FAILED'
+        })
+      }
+      if (proc.exitCode !== 0 && !resolvedText) {
+        throw Object.assign(
+          new Error(`DSH Headless 非零退出（code=${proc.exitCode}）${proc.stderrSnippet ? `：${proc.stderrSnippet}` : ''}`),
+          {code: 'HARNESS_EXEC_FAILED', exitCode: proc.exitCode}
+        )
+      }
+      if (!resolvedText) {
+        throw Object.assign(new Error('DSH Headless 未返回有效内容'), {code: 'HARNESS_EMPTY_OUTPUT'})
+      }
+
+      if (detectedSessionId) {
+        jarvisLedger?.upsertAgentSession({
+          conversationId,
+          targetAgent: 'dsh-headless',
+          protocol: 'dsh-headless-json-v1',
+          nativeSessionId: detectedSessionId,
+          modelId: 'deepseek-harness-headless',
+          cwd
+        })
+      }
+
+      return {
+        text: resolvedText,
+        sessionId: detectedSessionId,
+        model: 'deepseek-harness',
+        usage: {
+          input_tokens: inputTokens,
+          output_tokens: outputTokens,
+          cached_input_tokens: cachedTokens
+        }
+      }
+    }
+
+    if (existingSessionId) {
+      try {
+        return await executeOnce(existingSessionId)
+      } catch (err) {
+        if (err?.code === 'DSH_STALE_SESSION' && !signal?.aborted) {
+          jarvisLedger?.deleteAgentSession(conversationId, 'dsh-headless')
+          return executeOnce(null)
+        }
+        throw err
+      }
+    }
+    return executeOnce(null)
+  }
+
+  close() {
+    for (const child of [...this.activeChildren]) {
+      killProcessGroupCleanly(child, 50)
+    }
+    this.activeChildren.clear()
+  }
+}
+
+export class CodexExecCliBridge {
+  constructor({
+    executable = null,
+    homeDir = os.homedir(),
+    turnTimeoutMs = 210_000,
+    idleTimeoutMs = 100_000
+  } = {}) {
+    this.explicitExecutable = executable
+    this.homeDir = homeDir
+    this.turnTimeoutMs = turnTimeoutMs
+    this.idleTimeoutMs = idleTimeoutMs
+    this.activeChildren = new Set()
+  }
+
+  async probeStatus() {
+    const bin = resolveCodexBinary(this.explicitExecutable)
+    return {
+      ready: Boolean(bin),
+      protocol: 'codex-exec-jsonl-v1',
+      summary_zh: bin ? 'Codex 非交互 CLI 就绪' : '未检测到本机 Codex CLI'
+    }
+  }
+
+  async runTurn({
+    conversationId,
+    preferredModel = null,
+    task,
+    cwd,
+    jarvisLedger = null,
+    memoryBlock = null,
+    onDelta = null,
+    signal = null
+  }) {
+    const bin = resolveCodexBinary(this.explicitExecutable)
+    const spec = resolveCliLaunchSpec(bin)
+    if (!spec) {
+      throw Object.assign(new Error('未检测到本机 Codex CLI'), {code: 'NATIVE_AGENT_BIN_MISSING'})
+    }
+    const rawPref = typeof preferredModel === 'string' ? preferredModel.trim() : ''
+    const bareModel = rawPref && rawPref.toLowerCase() !== 'auto'
+      ? rawPref.replace(/^(?:codex|auto)\//i, '')
+      : null
+
+    const payload = buildNativeTurnPayload({
+      task,
+      targetAgent: 'codex-exec',
+      hasExistingNativeSession: false,
+      jarvisLedger,
+      memoryBlock,
+      includeSystemPrompt: true
+    })
+
+    // H-23: NEVER wrap codex inside outer sandbox-exec; explicitly enforce workspace-write sandbox
+    const args = [
+      'exec',
+      '--json',
+      '--ephemeral',
+      '--skip-git-repo-check',
+      '--sandbox', 'workspace-write',
+      '--color', 'never',
+      '-C', cwd && fs.existsSync(cwd) ? cwd : os.tmpdir(),
+      ...(bareModel ? ['-m', bareModel] : []),
+      ...payload.localImagePaths.flatMap(imgPath => ['-i', imgPath]),
+      '-'
+    ]
+
+    let threadId = null
+    let accText = ''
+    let inputTokens = 0
+    let outputTokens = 0
+    let streamErr = null
+
+    onDelta?.('', {stepText: '正在调度 Codex CLI 分析与执行…'})
+    const proc = await runManagedCliHarnessProcess({
+      name: 'Codex Exec CLI',
+      launchSpec: spec,
+      args,
+      cwd,
+      env: buildAugmentedEnv({}, {homeDir: this.homeDir}),
+      stdinText: payload.promptText,
+      signal,
+      timeoutMs: this.turnTimeoutMs,
+      idleTimeoutMs: this.idleTimeoutMs,
+      activeChildrenSet: this.activeChildren,
+      onStdoutLine: rawLine => {
+        const line = String(rawLine || '').trim()
+        if (!line.startsWith('{')) return
+        let ev
+        try { ev = JSON.parse(line) } catch { return }
+        if (ev.type === 'thread.started' && ev.thread_id) {
+          threadId = String(ev.thread_id)
+        } else if (ev.type === 'item.started' && ev.item?.type) {
+          onDelta?.(accText, {stepText: `Codex 正在执行：${ev.item.type}…`})
+        } else if (ev.type === 'item.completed' && ev.item) {
+          const it = ev.item
+          if ((it.type === 'agent_message' || it.type === 'agentMessage') && typeof it.text === 'string' && it.text) {
+            accText = accText ? `${accText}\n\n${it.text}` : it.text
+            onDelta?.(accText, {stepText: 'Codex 正在生成结果…'})
+          }
+        } else if (ev.type === 'turn.completed' && ev.usage) {
+          inputTokens += Number(ev.usage.input_tokens ?? ev.usage.inputTokens ?? 0)
+          outputTokens += Number(ev.usage.output_tokens ?? ev.usage.outputTokens ?? 0)
+        } else if (ev.type === 'turn.failed' || ev.type === 'error') {
+          streamErr = String(ev.error?.message || ev.message || 'Codex 执行异常')
+        }
+      }
+    })
+
+    const finalText = accText.trim()
+    if (streamErr && !finalText) {
+      throw Object.assign(new Error(`Codex CLI 执行失败：${streamErr}`), {code: 'HARNESS_EXEC_FAILED'})
+    }
+    if (proc.exitCode !== 0 && !finalText) {
+      throw Object.assign(
+        new Error(`Codex CLI 非零退出（code=${proc.exitCode}）${proc.stderrSnippet ? `：${proc.stderrSnippet}` : ''}`),
+        {code: 'HARNESS_EXEC_FAILED', exitCode: proc.exitCode}
+      )
+    }
+    if (!finalText) {
+      throw Object.assign(new Error('Codex CLI 未返回有效正文'), {code: 'HARNESS_EMPTY_OUTPUT'})
+    }
+    void conversationId
+    return {
+      text: finalText,
+      sessionId: threadId,
+      model: bareModel || 'codex-exec',
+      usage: {input_tokens: inputTokens, output_tokens: outputTokens}
+    }
+  }
+
+  close() {
+    for (const child of [...this.activeChildren]) {
+      killProcessGroupCleanly(child, 50)
+    }
+    this.activeChildren.clear()
+  }
+}
+
+export class OpenCodeCliBridge {
+  constructor({
+    executable = null,
+    homeDir = os.homedir(),
+    turnTimeoutMs = 180_000,
+    idleTimeoutMs = 90_000
+  } = {}) {
+    this.explicitExecutable = executable
+    this.homeDir = homeDir
+    this.turnTimeoutMs = turnTimeoutMs
+    this.idleTimeoutMs = idleTimeoutMs
+    this.activeChildren = new Set()
+    this._lastCrashReason = null
+  }
+
+  async probeStatus() {
+    const bin = resolveOpenCodeBinary(this.explicitExecutable, {homeDir: this.homeDir})
+    if (!bin) {
+      return {
+        ready: false,
+        protocol: 'opencode-run-json-v1',
+        summary_zh: '未检测到本机 OpenCode CLI'
+      }
+    }
+    if (this._lastCrashReason) {
+      const cooldownMs = 5 * 60_000
+      if (this._lastCrashAtMs && Date.now() - this._lastCrashAtMs >= cooldownMs) {
+        this._lastCrashReason = null
+        this._lastCrashAtMs = 0
+      } else {
+        return {
+          ready: false,
+          degraded: true,
+          protocol: 'opencode-run-json-v1',
+          summary_zh: `OpenCode 不可用（${this._lastCrashReason}，自动换路）`
+        }
+      }
+    }
+    return {
+      ready: true,
+      protocol: 'opencode-run-json-v1',
+      summary_zh: 'OpenCode CLI 已就绪（按需启动）'
+    }
+  }
+
+  async runTurn({
+    conversationId,
+    preferredModel = null,
+    task,
+    cwd,
+    jarvisLedger = null,
+    memoryBlock = null,
+    onDelta = null,
+    signal = null
+  }) {
+    const bin = resolveOpenCodeBinary(this.explicitExecutable, {homeDir: this.homeDir})
+    const spec = resolveCliLaunchSpec(bin)
+    if (!spec) {
+      throw Object.assign(new Error('未检测到本机 OpenCode CLI'), {code: 'NATIVE_AGENT_BIN_MISSING'})
+    }
+
+    const existing = jarvisLedger?.getAgentSession(conversationId, 'opencode') || null
+    const sessionId = existing?.native_session_id || null
+    const payload = buildNativeTurnPayload({
+      task,
+      targetAgent: 'opencode',
+      hasExistingNativeSession: Boolean(sessionId),
+      sessionUpdatedAtIso: existing?.updated_at || null,
+      jarvisLedger,
+      memoryBlock,
+      includeSystemPrompt: !sessionId
+    })
+
+    const rawPref = typeof preferredModel === 'string' && preferredModel.trim() && preferredModel.trim().toLowerCase() !== 'auto'
+      ? preferredModel.trim()
+      : null
+
+    const args = [
+      'run',
+      '--format', 'json',
+      ...(rawPref ? ['--model', rawPref] : []),
+      ...(sessionId ? ['--session', sessionId] : []),
+      '--',
+      payload.promptText
+    ]
+
+    let detectedSessionId = sessionId
+    let accText = ''
+    let plainLines = []
+    let inputTokens = 0
+    let outputTokens = 0
+    let streamErr = null
+
+    onDelta?.('', {stepText: '正在调度 OpenCode 执行任务…'})
+    let proc
+    try {
+      proc = await runManagedCliHarnessProcess({
+        name: 'OpenCode CLI',
+        launchSpec: spec,
+        args,
+        cwd,
+        env: buildAugmentedEnv({}, {homeDir: this.homeDir}),
+        stdinText: null,
+        signal,
+        timeoutMs: this.turnTimeoutMs,
+        idleTimeoutMs: this.idleTimeoutMs,
+        activeChildrenSet: this.activeChildren,
+        onStdoutLine: rawLine => {
+          const line = String(rawLine || '').trim()
+          if (!line) return
+          if (!line.startsWith('{')) {
+            plainLines.push(line)
+            return
+          }
+          let ev
+          try { ev = JSON.parse(line) } catch {
+            plainLines.push(line)
+            return
+          }
+          if (ev.sessionID || ev.sessionId) {
+            detectedSessionId = String(ev.sessionID || ev.sessionId)
+          }
+          if (ev.type === 'text') {
+            const chunk = typeof ev.part?.text === 'string' ? ev.part.text : (typeof ev.text === 'string' ? ev.text : '')
+            if (chunk) {
+              accText += chunk
+              onDelta?.(accText, {stepText: 'OpenCode 正在生成结果…'})
+            }
+          } else if (ev.type === 'tool_use' || ev.type === 'tool') {
+            const toolName = String(ev.part?.tool || ev.tool || '工具').slice(0, 32)
+            onDelta?.(accText, {stepText: `OpenCode 正在调用工具：${toolName}…`})
+          } else if (ev.type === 'step_finish' && ev.part?.tokens) {
+            inputTokens += Number(ev.part.tokens.input || 0)
+            outputTokens += Number(ev.part.tokens.output || 0)
+          } else if (ev.type === 'error') {
+            streamErr = String(ev.error?.message || ev.message || 'OpenCode 执行报错')
+          }
+        }
+      })
+      this._lastCrashReason = null
+      this._lastCrashAtMs = 0
+    } catch (err) {
+      if (err?.code === 'HARNESS_PROCESS_KILLED') {
+        this._lastCrashReason = err.signal || 'SIGKILL'
+        this._lastCrashAtMs = Date.now()
+      }
+      throw err
+    }
+
+    const finalText = (accText || plainLines.join('\n')).trim()
+    if (streamErr && !finalText) {
+      throw Object.assign(new Error(`OpenCode 执行失败：${streamErr}`), {code: 'HARNESS_EXEC_FAILED'})
+    }
+    if (proc.exitCode !== 0 && !finalText) {
+      this._lastCrashReason = `exit ${proc.exitCode}`
+      this._lastCrashAtMs = Date.now()
+      throw Object.assign(
+        new Error(`OpenCode 非零退出（code=${proc.exitCode}）${proc.stderrSnippet ? `：${proc.stderrSnippet}` : ''}`),
+        {code: 'HARNESS_EXEC_FAILED', exitCode: proc.exitCode}
+      )
+    }
+    if (!finalText) {
+      throw Object.assign(new Error('OpenCode 未返回有效输出'), {code: 'HARNESS_EMPTY_OUTPUT'})
+    }
+
+    if (detectedSessionId) {
+      jarvisLedger?.upsertAgentSession({
+        conversationId,
+        targetAgent: 'opencode',
+        protocol: 'opencode-run-json-v1',
+        nativeSessionId: detectedSessionId,
+        modelId: rawPref || 'opencode-default',
+        cwd
+      })
+    }
+
+    return {
+      text: finalText,
+      sessionId: detectedSessionId,
+      model: rawPref || 'opencode',
+      usage: {input_tokens: inputTokens, output_tokens: outputTokens}
+    }
+  }
+
+  close() {
+    for (const child of [...this.activeChildren]) {
+      killProcessGroupCleanly(child, 50)
+    }
+    this.activeChildren.clear()
+  }
+}
+
+export class ClaudeCodeCliBridge {
+  constructor({
+    executable = null,
+    homeDir = os.homedir(),
+    turnTimeoutMs = 210_000,
+    idleTimeoutMs = 90_000
+  } = {}) {
+    this.explicitExecutable = executable
+    this.homeDir = homeDir
+    this.turnTimeoutMs = turnTimeoutMs
+    this.idleTimeoutMs = idleTimeoutMs
+    this.activeChildren = new Set()
+  }
+
+  async probeStatus() {
+    const bin = resolveClaudeBinary(this.explicitExecutable, {homeDir: this.homeDir})
+    return {
+      ready: Boolean(bin),
+      protocol: 'claude-print-stream-json-v1',
+      summary_zh: bin ? 'Claude Code CLI 已就绪（按需启动）' : '未检测到本机 Claude CLI'
+    }
+  }
+
+  async runTurn({
+    conversationId,
+    preferredModel = null,
+    task,
+    cwd,
+    jarvisLedger = null,
+    memoryBlock = null,
+    onDelta = null,
+    signal = null
+  }) {
+    const bin = resolveClaudeBinary(this.explicitExecutable, {homeDir: this.homeDir})
+    const spec = resolveCliLaunchSpec(bin)
+    if (!spec) {
+      throw Object.assign(new Error('未检测到本机 Claude Code CLI'), {code: 'NATIVE_AGENT_BIN_MISSING'})
+    }
+
+    const existing = jarvisLedger?.getAgentSession(conversationId, 'claude-cli') || null
+    const existingSessionId = existing?.native_session_id || null
+    const rawPref = typeof preferredModel === 'string' && preferredModel.trim() && preferredModel.trim().toLowerCase() !== 'auto'
+      ? preferredModel.trim().replace(/^(?:antigravity|claude|auto)\//i, '')
+      : null
+
+    const executeOnce = async resumeId => {
+      const payload = buildNativeTurnPayload({
+        task,
+        targetAgent: 'claude-cli',
+        hasExistingNativeSession: Boolean(resumeId),
+        sessionUpdatedAtIso: existing?.updated_at || null,
+        jarvisLedger,
+        memoryBlock,
+        includeSystemPrompt: !resumeId
+      })
+
+      // Red Line #23: permission-bypass CLI flags permanently forbidden!
+      const args = [
+        '-p',
+        '--output-format', 'stream-json',
+        '--verbose',
+        '--disable-slash-commands',
+        ...(rawPref ? ['--model', rawPref] : []),
+        ...(resumeId ? ['--resume', resumeId] : [])
+      ]
+
+      let detectedSessionId = resumeId || null
+      let detectedModel = rawPref || 'claude-code'
+      let accText = ''
+      let resultText = ''
+      let isResultError = false
+      let inputTokens = 0
+      let outputTokens = 0
+      let cachedTokens = 0
+
+      onDelta?.('', {stepText: '正在调度 Claude Code 执行任务…'})
+      const proc = await runManagedCliHarnessProcess({
+        name: 'Claude Code CLI',
+        launchSpec: spec,
+        args,
+        cwd,
+        env: buildAugmentedEnv({}, {homeDir: this.homeDir}),
+        stdinText: payload.promptText,
+        signal,
+        timeoutMs: this.turnTimeoutMs,
+        idleTimeoutMs: this.idleTimeoutMs,
+        activeChildrenSet: this.activeChildren,
+        onStdoutLine: rawLine => {
+          const line = String(rawLine || '').trim()
+          if (!line.startsWith('{')) return
+          let ev
+          try { ev = JSON.parse(line) } catch { return }
+          if (ev.session_id) detectedSessionId = String(ev.session_id)
+          if (ev.type === 'system' && ev.model) {
+            detectedModel = String(ev.model)
+          } else if (ev.type === 'stream_event' && ev.event?.delta?.type === 'text_delta' && typeof ev.event.delta.text === 'string') {
+            accText += ev.event.delta.text
+            onDelta?.(accText, {stepText: 'Claude 正在回复…'})
+          } else if (ev.type === 'assistant' && Array.isArray(ev.message?.content)) {
+            const textParts = []
+            for (const block of ev.message.content) {
+              if (block?.type === 'text' && typeof block.text === 'string') {
+                textParts.push(block.text)
+              } else if (block?.type === 'tool_use') {
+                const toolLabel = String(block.name || '执行工具').slice(0, 32)
+                onDelta?.(accText, {stepText: `Claude 正在调用工具：${toolLabel}…`})
+              }
+            }
+            if (textParts.length > 0) {
+              accText = textParts.join('\n')
+              onDelta?.(accText, {stepText: 'Claude 正在回复…'})
+            }
+          } else if (ev.type === 'result') {
+            if (typeof ev.result === 'string' && ev.result.trim()) {
+              resultText = ev.result.trim()
+            }
+            if (ev.is_error === true) {
+              isResultError = true
+            }
+            if (ev.usage) {
+              inputTokens = Number(ev.usage.input_tokens || inputTokens)
+              outputTokens = Number(ev.usage.output_tokens || outputTokens)
+              cachedTokens = Number(ev.usage.cache_read_input_tokens || cachedTokens)
+            }
+          }
+        }
+      })
+
+      const finalText = (resultText || accText).trim()
+      if (isResultError) {
+        throw Object.assign(
+          new Error(`Claude Code 返回错误：${finalText || proc.stderrSnippet || '执行失败'}`),
+          {code: /session|not found/i.test(finalText) ? 'CLAUDE_STALE_SESSION' : 'HARNESS_EXEC_FAILED'}
+        )
+      }
+      if (proc.exitCode !== 0 && !finalText) {
+        throw Object.assign(
+          new Error(`Claude Code 非零退出（code=${proc.exitCode}）${proc.stderrSnippet ? `：${proc.stderrSnippet}` : ''}`),
+          {code: 'HARNESS_EXEC_FAILED', exitCode: proc.exitCode}
+        )
+      }
+      if (!finalText) {
+        throw Object.assign(new Error('Claude Code 未返回有效正文'), {code: 'HARNESS_EMPTY_OUTPUT'})
+      }
+
+      if (detectedSessionId) {
+        jarvisLedger?.upsertAgentSession({
+          conversationId,
+          targetAgent: 'claude-cli',
+          protocol: 'claude-print-stream-json-v1',
+          nativeSessionId: detectedSessionId,
+          modelId: detectedModel,
+          cwd
+        })
+      }
+
+      return {
+        text: finalText,
+        sessionId: detectedSessionId,
+        model: detectedModel,
+        usage: {
+          input_tokens: inputTokens,
+          output_tokens: outputTokens,
+          cached_input_tokens: cachedTokens
+        }
+      }
+    }
+
+    if (existingSessionId) {
+      try {
+        return await executeOnce(existingSessionId)
+      } catch (err) {
+        if (err?.code === 'CLAUDE_STALE_SESSION' && !signal?.aborted) {
+          jarvisLedger?.deleteAgentSession(conversationId, 'claude-cli')
+          return executeOnce(null)
+        }
+        throw err
+      }
+    }
+    return executeOnce(null)
+  }
+
+  close() {
+    for (const child of [...this.activeChildren]) {
+      killProcessGroupCleanly(child, 50)
+    }
+    this.activeChildren.clear()
+  }
+}
+
 export class JarvisNativeAgentSessionManager {
   constructor({
     rootDir = null,
     cfg = {},
     hubDispatcher = null,
     dshBridge = null,
+    dshHeadlessBridge = null,
     codexBridge = null,
+    codexExecBridge = null,
     acpBridge = null,
+    opencodeBridge = null,
+    claudeCliBridge = null,
     dshBridgeAddr = null,
     dshCredFile = null,
+    dshExecutable = null,
     codexExecutable = null,
     agyExecutable = null,
+    opencodeExecutable = null,
+    claudeExecutable = null,
     enableDsh = true,
+    enableDshHeadless = false,
     enableCodex = true,
+    enableCodexExec = false,
     enableAcp = true,
+    enableOpenCode = true,
+    enableClaudeCli = true,
     fetchImpl = fetch
   } = {}) {
     this.rootDir = rootDir
@@ -1666,8 +2813,20 @@ export class JarvisNativeAgentSessionManager {
         })
       : null)
 
+    this.dshHeadlessBridge = dshHeadlessBridge || ((enableDshHeadless || Boolean(dshExecutable))
+      ? new DshHeadlessCliBridge({
+          executable: dshExecutable || null
+        })
+      : null)
+
     this.codexBridge = codexBridge || (enableCodex
       ? new CodexAppServerBridge({
+          executable: codexExecutable || null
+        })
+      : null)
+
+    this.codexExecBridge = codexExecBridge || ((enableCodexExec || Boolean(codexExecutable))
+      ? new CodexExecCliBridge({
           executable: codexExecutable || null
         })
       : null)
@@ -1676,6 +2835,18 @@ export class JarvisNativeAgentSessionManager {
       ? new AntigravityAcpBridge({
           executable: agyExecutable || null,
           proxy: cfg?.proxy
+        })
+      : null)
+
+    this.opencodeBridge = opencodeBridge || (enableOpenCode
+      ? new OpenCodeCliBridge({
+          executable: opencodeExecutable || null
+        })
+      : null)
+
+    this.claudeCliBridge = claudeCliBridge || (enableClaudeCli
+      ? new ClaudeCodeCliBridge({
+          executable: claudeExecutable || null
         })
       : null)
 
@@ -1721,18 +2892,33 @@ export class JarvisNativeAgentSessionManager {
       return this._statusCache
     }
 
-    const [dsh, codex, acp, magpie] = await Promise.all([
+    const [dshWs, dshHeadless, codex, acp, opencode, claudeCli, magpie] = await Promise.all([
       this.dshBridge
         ? this.dshBridge.probeStatus()
         : Promise.resolve({ready: false, protocol: 'dsh-ws-v1', summary_zh: '未启用'}),
+      this.dshHeadlessBridge
+        ? this.dshHeadlessBridge.probeStatus()
+        : Promise.resolve({ready: Boolean(resolveDshExecutable()), protocol: 'dsh-headless-json-v1', summary_zh: resolveDshExecutable() ? 'DSH Headless CLI 就绪' : '未启用'}),
       this.codexBridge
         ? this.codexBridge.probeStatus()
         : Promise.resolve({ready: false, protocol: 'codex-app-server-v2', summary_zh: '未启用'}),
       this.acpBridge
         ? this.acpBridge.probeStatus()
         : Promise.resolve({ready: false, protocol: 'antigravity-acp-v1', summary_zh: '未启用'}),
+      this.opencodeBridge
+        ? this.opencodeBridge.probeStatus()
+        : Promise.resolve({ready: false, protocol: 'opencode-run-json-v1', summary_zh: '未启用'}),
+      this.claudeCliBridge
+        ? this.claudeCliBridge.probeStatus()
+        : Promise.resolve({ready: false, protocol: 'claude-print-stream-json-v1', summary_zh: '未启用'}),
       this._probeMagpie()
     ])
+
+    const dsh = dshWs.ready
+      ? dshWs
+      : (dshHeadless.ready && this.dshHeadlessBridge
+        ? {...dshWs, ready: true, headless_ready: true, protocol: 'dsh-headless-json-v1', summary_zh: dshHeadless.summary_zh}
+        : {...dshWs, headless_ready: Boolean(dshHeadless.ready)})
 
     const gemini = {
       ready: Boolean(acp.ready || magpie.ready),
@@ -1741,16 +2927,18 @@ export class JarvisNativeAgentSessionManager {
       summary_zh: acp.ready ? acp.summary_zh : (magpie.ready ? 'HTTP 流式直连就绪' : '暂不可用')
     }
     const claude = {
-      ready: Boolean(acp.ready || magpie.ready),
+      ready: Boolean(acp.ready || claudeCli.ready || magpie.ready),
       warm: Boolean(acp.warm),
-      protocol: acp.ready ? 'antigravity-acp-v1' : 'magpie-http-sse',
-      summary_zh: acp.ready ? acp.summary_zh : (magpie.ready ? 'HTTP 流式直连就绪' : '暂不可用')
+      cli_ready: Boolean(claudeCli.ready),
+      protocol: acp.ready ? 'antigravity-acp-v1' : (claudeCli.ready ? 'claude-print-stream-json-v1' : 'magpie-http-sse'),
+      summary_zh: acp.ready ? acp.summary_zh : (claudeCli.ready ? claudeCli.summary_zh : (magpie.ready ? 'HTTP 流式直连就绪' : '暂不可用'))
     }
 
     const parts = [
       `DSH：${dsh.summary_zh}`,
       `Codex：${codex.summary_zh}`,
-      `Gemini/Claude：${gemini.summary_zh}`
+      `Gemini/Claude：${gemini.summary_zh}`,
+      `OpenCode：${opencode.summary_zh}`
     ]
 
     const snapshot = {
@@ -1760,7 +2948,9 @@ export class JarvisNativeAgentSessionManager {
         dsh,
         codex,
         gemini,
+        agy: {...acp, ready: Boolean(acp.ready)},
         claude,
+        opencode,
         magpie
       }
     }
@@ -1788,22 +2978,130 @@ export class JarvisNativeAgentSessionManager {
     let res = null
     let protocol = null
     let poolPrefix = null
+    const explicitPref = typeof preferredModel === 'string' && preferredModel.trim() && preferredModel.trim().toLowerCase() !== 'auto'
+      ? preferredModel.trim()
+      : null
+    const prefSlash = explicitPref ? explicitPref.indexOf('/') : -1
+    const prefProvider = prefSlash > 0 ? explicitPref.slice(0, prefSlash).toLowerCase() : null
 
-    if (normAgent === 'dsh') {
-      if (!this.dshBridge) throw Object.assign(new Error('DSH 原生直连桥未启用'), {code: 'NATIVE_BRIDGE_DISABLED'})
-      res = await this.dshBridge.runTurn({conversationId, task, cwd, jarvisLedger, memoryBlock, onDelta, signal})
-      protocol = 'dsh-ws-v1'
-      poolPrefix = 'dsh-bridge'
-    } else if (normAgent === 'codex' || normAgent === 'codex-readonly') {
-      if (!this.codexBridge) throw Object.assign(new Error('Codex 常驻服务未启用'), {code: 'NATIVE_BRIDGE_DISABLED'})
-      res = await this.codexBridge.runTurn({conversationId, targetAgent: normAgent, task, cwd, jarvisLedger, memoryBlock, onDelta, signal})
-      protocol = 'codex-app-server-v2'
-      poolPrefix = 'codex-app-server'
-    } else if (normAgent === 'gemini' || normAgent === 'claude') {
-      if (!this.acpBridge) throw Object.assign(new Error('Antigravity ACP 常驻服务未启用'), {code: 'NATIVE_BRIDGE_DISABLED'})
-      res = await this.acpBridge.runTurn({conversationId, targetAgent: normAgent, preferredModel, task, cwd, jarvisLedger, memoryBlock, onDelta, signal})
-      protocol = 'antigravity-acp-v1'
-      poolPrefix = 'antigravity-acp'
+    if (normAgent === 'dsh' || normAgent === 'dsh-headless') {
+      if (explicitPref && !/^(?:dsh|deepseek-harness|local\/dsh)$/i.test(explicitPref)) {
+        throw Object.assign(
+          new Error(`用户指定了 Magpie 模型 ${explicitPref}，切回 Magpie 网关直连以确保不被本机 DSH 会话覆盖`),
+          {code: 'MAGPIE_MODEL_REQUIRES_GATEWAY'}
+        )
+      }
+      if (normAgent === 'dsh-headless') {
+        const headless = this.dshHeadlessBridge || new DshHeadlessCliBridge()
+        res = await headless.runTurn({conversationId, task, cwd, jarvisLedger, memoryBlock, onDelta, signal})
+        protocol = 'dsh-headless-json-v1'
+        poolPrefix = 'dsh-headless'
+      } else {
+        if (!this.dshBridge && !this.dshHeadlessBridge) {
+          throw Object.assign(new Error('DSH 原生直连桥未启用'), {code: 'NATIVE_BRIDGE_DISABLED'})
+        }
+        try {
+          if (!this.dshBridge) throw Object.assign(new Error('DSH WS 未启用'), {code: 'DSH_WS_DISABLED'})
+          res = await this.dshBridge.runTurn({conversationId, task, cwd, jarvisLedger, memoryBlock, onDelta, signal})
+          protocol = 'dsh-ws-v1'
+          poolPrefix = 'dsh-bridge'
+        } catch (wsErr) {
+          if (signal?.aborted || wsErr?.code === 'USER_CANCELLED' || !this.dshHeadlessBridge) throw wsErr
+          res = await this.dshHeadlessBridge.runTurn({conversationId, task, cwd, jarvisLedger, memoryBlock, onDelta, signal})
+          protocol = 'dsh-headless-json-v1'
+          poolPrefix = 'dsh-headless'
+        }
+      }
+    } else if (normAgent === 'codex' || normAgent === 'codex-readonly' || normAgent === 'codex-exec') {
+      if (prefProvider && prefProvider !== 'codex' && prefProvider !== 'auto') {
+        throw Object.assign(
+          new Error(`用户指定了跨渠道 Magpie 模型 ${explicitPref}，切回 Magpie 网关直连`),
+          {code: 'MAGPIE_MODEL_REQUIRES_GATEWAY'}
+        )
+      }
+      if (explicitPref && !/(?:gpt-|o[134]-|codex)/i.test(explicitPref)) {
+        throw Object.assign(
+          new Error(`用户指定了非 Codex 模型 ${explicitPref}，切回 Magpie 网关直连`),
+          {code: 'MAGPIE_MODEL_REQUIRES_GATEWAY'}
+        )
+      }
+      if (normAgent === 'codex-exec') {
+        const execBridge = this.codexExecBridge || new CodexExecCliBridge()
+        res = await execBridge.runTurn({conversationId, preferredModel: explicitPref, task, cwd, jarvisLedger, memoryBlock, onDelta, signal})
+        protocol = 'codex-exec-jsonl-v1'
+        poolPrefix = 'codex-exec'
+      } else {
+        if (!this.codexBridge && !this.codexExecBridge) {
+          throw Object.assign(new Error('Codex 常驻服务未启用'), {code: 'NATIVE_BRIDGE_DISABLED'})
+        }
+        try {
+          if (!this.codexBridge) throw Object.assign(new Error('Codex daemon disabled'), {code: 'CODEX_DAEMON_DISABLED'})
+          res = await this.codexBridge.runTurn({conversationId, targetAgent: normAgent, preferredModel: explicitPref, task, cwd, jarvisLedger, memoryBlock, onDelta, signal})
+          protocol = 'codex-app-server-v2'
+          poolPrefix = 'codex-app-server'
+        } catch (daemonErr) {
+          if (signal?.aborted || daemonErr?.code === 'USER_CANCELLED' || !this.codexExecBridge) throw daemonErr
+          res = await this.codexExecBridge.runTurn({conversationId, preferredModel: explicitPref, task, cwd, jarvisLedger, memoryBlock, onDelta, signal})
+          protocol = 'codex-exec-jsonl-v1'
+          poolPrefix = 'codex-exec'
+        }
+      }
+    } else if (normAgent === 'gemini' || normAgent === 'agy' || normAgent === 'claude') {
+      if (prefProvider && prefProvider !== 'antigravity' && prefProvider !== 'auto') {
+        throw Object.assign(
+          new Error(`用户指定了跨渠道 Magpie 模型 ${explicitPref}，切回 Magpie 网关直连`),
+          {code: 'MAGPIE_MODEL_REQUIRES_GATEWAY'}
+        )
+      }
+      if (explicitPref && (normAgent === 'gemini' || normAgent === 'agy') && !/gemini/i.test(explicitPref)) {
+        throw Object.assign(
+          new Error(`用户指定了非 Gemini 模型 ${explicitPref}，切回 Magpie 网关直连`),
+          {code: 'MAGPIE_MODEL_REQUIRES_GATEWAY'}
+        )
+      }
+      if (explicitPref && normAgent === 'claude' && !/claude/i.test(explicitPref)) {
+        throw Object.assign(
+          new Error(`用户指定了非 Claude 模型 ${explicitPref}，切回 Magpie 网关直连`),
+          {code: 'MAGPIE_MODEL_REQUIRES_GATEWAY'}
+        )
+      }
+      const acpTarget = normAgent === 'claude' ? 'claude' : 'gemini'
+      if (this.acpBridge) {
+        try {
+          res = await this.acpBridge.runTurn({conversationId, targetAgent: acpTarget, preferredModel: explicitPref, task, cwd, jarvisLedger, memoryBlock, onDelta, signal})
+          protocol = 'antigravity-acp-v1'
+          poolPrefix = 'antigravity-acp'
+        } catch (acpErr) {
+          if (signal?.aborted || acpErr?.code === 'USER_CANCELLED') throw acpErr
+          if (normAgent === 'claude' && this.claudeCliBridge && this.cfg?.enableClaudeCliFallback === true) {
+            res = await this.claudeCliBridge.runTurn({conversationId, preferredModel: explicitPref, task, cwd, jarvisLedger, memoryBlock, onDelta, signal})
+            protocol = 'claude-print-stream-json-v1'
+            poolPrefix = 'claude-code-cli'
+          } else {
+            throw acpErr
+          }
+        }
+      } else if (normAgent === 'claude' && this.claudeCliBridge && this.cfg?.enableClaudeCliFallback === true) {
+        res = await this.claudeCliBridge.runTurn({conversationId, preferredModel: explicitPref, task, cwd, jarvisLedger, memoryBlock, onDelta, signal})
+        protocol = 'claude-print-stream-json-v1'
+        poolPrefix = 'claude-code-cli'
+      } else {
+        throw Object.assign(new Error('Antigravity ACP 常驻服务未启用'), {code: 'NATIVE_BRIDGE_DISABLED'})
+      }
+    } else if (normAgent === 'claude-cli') {
+      if (!this.claudeCliBridge) {
+        throw Object.assign(new Error('Claude Code CLI 桥未启用'), {code: 'NATIVE_BRIDGE_DISABLED'})
+      }
+      res = await this.claudeCliBridge.runTurn({conversationId, preferredModel: explicitPref, task, cwd, jarvisLedger, memoryBlock, onDelta, signal})
+      protocol = 'claude-print-stream-json-v1'
+      poolPrefix = 'claude-code-cli'
+    } else if (normAgent === 'opencode') {
+      if (!this.opencodeBridge) {
+        throw Object.assign(new Error('OpenCode CLI 桥未启用'), {code: 'NATIVE_BRIDGE_DISABLED'})
+      }
+      res = await this.opencodeBridge.runTurn({conversationId, preferredModel: explicitPref, task, cwd, jarvisLedger, memoryBlock, onDelta, signal})
+      protocol = 'opencode-run-json-v1'
+      poolPrefix = 'opencode-cli'
     } else {
       throw Object.assign(new Error(`不支持的原生会话目标：${targetAgent}`), {code: 'UNSUPPORTED_NATIVE_AGENT'})
     }
@@ -1820,6 +3118,7 @@ export class JarvisNativeAgentSessionManager {
       protocol,
       input_tokens: Number(res.usage?.input_tokens || 0),
       output_tokens: Number(res.usage?.output_tokens || 0),
+      cached_input_tokens: Number(res.usage?.cached_input_tokens || 0),
       estimated_cost_usd: 0,
       duration_ms: Date.now() - started
     }
@@ -1827,7 +3126,11 @@ export class JarvisNativeAgentSessionManager {
 
   close() {
     this.dshBridge?.close()
+    this.dshHeadlessBridge?.close()
     this.codexBridge?.close()
+    this.codexExecBridge?.close()
     this.acpBridge?.close()
+    this.opencodeBridge?.close()
+    this.claudeCliBridge?.close()
   }
 }

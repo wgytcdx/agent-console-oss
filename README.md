@@ -1,10 +1,10 @@
 # Agent Console
 
-[![Version](https://img.shields.io/badge/version-v0.15.0-10b981)](./android/app/build.gradle.kts)
+[![Version](https://img.shields.io/badge/version-v0.16.0-10b981)](./android/app/build.gradle.kts)
 [![CI](https://github.com/wgytcdx/agent-console-oss/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/wgytcdx/agent-console-oss/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-MIT-blue)](./LICENSE)
 [![Runtime](https://img.shields.io/badge/Hub-Node.js%2022%20%2B%20SQLite%20WAL-2563eb)](./hub)
-[![macOS](https://img.shields.io/badge/macOS-Swift%206%20(AppKit%20%2B%20SwiftUI)-111827)](./macos)
+[![PTY Daemon](https://img.shields.io/badge/PTY%20Daemon-Go%201.22%2B%20(0%20CGO)-00add8)](./hub/pty-daemon)
 [![Android](https://img.shields.io/badge/Android-Jetpack%20Compose%20(minSdk%2026)-3ddc84)](./android)
 [![Zero Deps](https://img.shields.io/badge/dependencies-0%20npm%20packages-64748b)](./hub/src)
 [![LINUX DO](https://img.shields.io/badge/Community-LINUX%20DO-ffb000)](https://linux.do)
@@ -12,7 +12,7 @@
 
 **简体中文** | [English](./README.en.md)
 
-面向多智能体并行开发、订阅额度窗口控制与交付物核验的本地调度中枢与多端控制台（macOS 原生应用 + Web + Windows Worker + Android）。
+面向多智能体并行开发、订阅额度窗口控制与交付物核验的本地调度中枢与多端控制台（Node.js Hub + Go `pty-daemon` + Web + Windows Worker + Android）。
 
 [界面图集](docs/product-showcase.md) · [同类对比](#与同类工具对比) · [协同拓扑](#协同拓扑) · [核心能力](#核心能力) · [系统架构](#系统架构) · [快速开始](#快速开始) · [目录与文档](#目录与文档) · [许可与致谢](#许可与致谢) · [Changelog](#changelog)
 
@@ -22,7 +22,7 @@
 
 同时使用多个编程智能体（Codex、Claude、Gemini 等 CLI 或 API）、订阅周期窗口与远程构建节点时，常见问题集中在三处：任务分散在多个终端难以跟踪状态、订阅短窗口超限或临期体验额度闲置过期、异步执行缺少实质产物校验就结束交付。
 
-**Agent Console** 以单进程 **Node.js 22 零第三方 npm 依赖服务（Hub）** 为核心，使用内置 `node:sqlite`（WAL 模式）维护任务、事件与配额账本，配合 **Swift 6 纯原生 macOS 桌面应用（`macos/`，含高密度 Desk & Sheets 工作台、340pt Bento 菜单栏面板与刘海灵动岛）**、原生 ES Module Web 界面、Windows 常驻执行端（`win-worker`）和 Jetpack Compose Android 客户端，把任务分派、Git Worktree 隔离执行、只读代码审查、配额门禁与构建归档收敛到同一套本地可审计流程中。
+**Agent Console** 以单进程 **Node.js 22 零第三方 npm 依赖服务（Hub）** 与独立防重启原生 **Go `pty-daemon` 守护进程**为核心，使用内置 `node:sqlite`（WAL 模式）维护任务、事件与配额账本，配合原生 ES Module Web 界面、标准化 `Hub API v2` 双通道契约、Windows 常驻执行端（`win-worker`）和 Jetpack Compose Android 客户端，把任务分派、Git Worktree 隔离执行、只读代码审查、配额门禁与构建归档收敛到同一套本地可审计流程中。
 
 ---
 
@@ -49,7 +49,7 @@
 | **配额窗口控制** | **内置 `5h / 7d` 周期窗口门禁（`<20%` 自动排队保护）、48h 临期额度定向消耗、`429` 单日避让切换与双维 Token 台账** | 无内置订阅周期门禁，超限后由底层 CLI 报错中止 | 无内置配额感知与窗口排队控制 |
 | **交付与审查门禁** | **零改动硬拦截（`delivery_requires_diff`）、可选 A/B 双盲独立方案汇总、最多 2 轮只读代码审查 + 第三方裁判、合入前自动单测门禁** | 提供可视化 Git Worktree Diff 与手动合并操作，无内置双盲方案或自动二审门禁 | 仅管理隔离分支与终端会话，测试与代码审查需人工在终端执行 |
 | **本地 Hub 与运行时依赖** | **Node.js 22 零第三方 npm 依赖** + 内置 `node:sqlite` WAL 审计账本 + 原生 ESM Web 界面（免构建、无需 `npm install`） | Rust 后端 + React 前端构建产物（通过 `npx` 分发） | Go 二进制 + 强依赖本机 `tmux` 终端复用器 |
-| **多端与跨机节点** | **macOS 纯原生桌面座舱（主窗 + Bento 托盘 + 灵动岛） + Windows 常驻执行节点（`win-worker`） + Android 原生客户端** + 双传输 MCP 服务（`stdio` / `HTTP`） | 单机本地 Web 界面（支持暴露 MCP 创建工单，无跨系统构建节点或原生移动端） | 单机本地终端 TUI |
+| **多端与跨机节点** | **macOS/Linux 本地 Hub + 防重启 Go `pty-daemon` + Windows 常驻执行节点（`win-worker`） + Android 原生客户端** + 双传输 MCP 服务（`stdio` / `HTTP`） + `Hub API v2` | 单机本地 Web 界面（支持暴露 MCP 创建工单，无跨系统构建节点或原生移动端） | 单机本地终端 TUI |
 
 ---
 
@@ -178,8 +178,8 @@ claude mcp add agent-console -- "$PWD/hub/scripts/node22" "$PWD/hub/scripts/mcp-
 # 运行 Hub 单元、集成与一致性测试（使用独立临时 SQLite，不影响本地数据）
 npm --prefix hub test && npm --prefix hub run smoke -- --skip-ui
 
-# 运行 macOS 原生客户端单元测试与 Release .app 打包签名
-swift test --package-path macos && ./macos/Tools/build.sh "$PWD/macos/.build/AgentConsole.app"
+# 运行 Go pty-daemon 静态检查与竞态单元测试
+(cd hub/pty-daemon && go vet ./... && go test -race -count=1 ./...)
 
 # 运行 Windows 执行端测试
 npm --prefix win-worker test
@@ -195,10 +195,10 @@ cd android && ./gradlew :app:testDebugUnitTest :app:assembleDebug --no-daemon
 ```text
 agent-console/
 ├── hub/                        # Node.js 22 核心服务与原生 ESM Web 控制台
+│   ├── pty-daemon/             # 纯 Go 标准库防重启交互式 PTY 守护进程（零 CGO）
 │   ├── src/                    # 路由门禁、协作状态机、配额同步、图像评估、前端源码
 │   ├── scripts/                # Node 22 启动器、MCP 入口、环境自检、双仓同步与隐私审计脚本
 │   └── test/                   # 单元测试、冒烟门禁与 HTTP/WebSocket 集成测试
-├── macos/                      # Swift 6 纯原生 macOS 桌面座舱（AppKit + SwiftUI，macOS 14+）
 ├── android/                    # Jetpack Compose Android 客户端（minSdk 26）
 ├── win-worker/                 # Windows 零依赖常驻执行与构建节点
 ├── docs/                       # 架构、接入、可插拔配置与运维文档
@@ -223,7 +223,7 @@ agent-console/
 
 ## 许可与致谢
 
-- **开源协议**：本项目基于 [MIT License](./LICENSE) 完整开源，包含 `hub`、Web 控制台、`macos`、`win-worker` 与 `android` 客户端全部源码。
+- **开源协议**：本项目基于 [MIT License](./LICENSE) 完整开源，包含 `hub`、`hub/pty-daemon`、Web 控制台、`win-worker` 与 `android` 客户端全部源码。
 - **社区致谢**：本项目认可并支持 [LINUX DO](https://linux.do) 社区的开源分享精神，感谢社区成员的交流与反馈。
 
 ---
@@ -232,6 +232,10 @@ agent-console/
 
 > 仅保留最近 5 个版本摘要，更早记录可通过 `git log` 查看。
 
+- **v0.16.0**（2026-12-11）
+  - 新增 Web 端第 5 套 **`v5 · 液态玻璃（Glisse + 极光）`** 按需主题插件（复刻 Apple Liquid Glass Canvas Rim Light 边缘高光、Chromium SVG 实时斜面折射与按压弹性形变，支持深浅双模与 390px 移动端自适应，并完成两轮无头 Chrome 全页面零溢出、零嵌套模糊视觉回归精修），完整保留 `v1–v4`。
+  - 新增解耦式 **夜间临期算力收割引擎（Idle Quota Harvester）与后管常驻 5 项任务面板**：支持全仓滚动双盲体检（自动开 4 段式 Draft PR 并落控制台工单）、主人习惯/问题/反馈蒸馏、多轮红蓝对抗研报、真实会话体验自进化 PR 与每日一页算力晨报，全量产出自动同步控制台台账留痕并支持按需单项/随机唤起。
+  - 全面强化个人 OS 助理与运行稳健性：上线独立 `/jarvis` 网页端、真实 Chrome CDP 浏览器驱动、7 目标看门狗（含 Hub `/health` 鉴权与 SQLite 活性探针）、3 级告警治理、可配置额度告警开关与审批检查点护栏，并补齐 Jarvis 权限/沙箱/Worktree 与 Win-Worker 安全稳定加固。
 - **v0.15.0**（2026-12-08）
   - 新增独立防重启原生 `arm64` Go 守护层 `pty-daemon`（纯 Go 标准库零 CGO、Unix Socket 定长头二进制帧、`4 MB` UTF-8/ANSI 对齐环形回放缓冲与 `setsid`+`TIOCSCTTY` 真实控制终端），Hub `DrainReloader` 热重启期间活跃 PTY 进程 `0` 退出、`<1s` 无损接管续接。
   - 落地单一事实源 `Hub API v2`（`hub/contract/v2/v2.schema.json`、`X-Hub-Contract-Version: 2.0` 与 12 份黄金固件）与双通道物理隔离 WebSocket（控制面 `/v2/events?since=&epoch=` 3000 帧补发/`resync_required` ⊥ 数据面 `/v2/pty/:id` 裸字节微合批与 2 MB 两级背压），100% 兼容既有 v1 路由。
@@ -239,13 +243,10 @@ agent-console/
 - **v0.14.1**（2026-12-08）
   - Hub 内核全面止血降载：`usage.jsonl` 改用字节偏移增量 tail 与三张紧凑内存索引（支持 590s 跨午夜乱序、168 桶 7d 滑窗与全历史 `callerKeyId` 审计），移除 `usage.jsonl` 文件监听与易变时间戳指纹抖动，新增 `agy` 探活失败指数退避，并补齐 5 处 SQLite 索引与视图批量查询去 N+1。
   - 终结空载高频风暴与阻塞 I/O：Win 节点常规心跳 45s 落库节流并隔离业务缓存版本号（`total_changes - heartbeatDbWrites` + `PRAGMA data_version`）、仅状态变化广播 `node_status`、`sweep` 熔断不再重建 `dashboard()`、`/health` 改后台异步缓存、`/manifest` 嵌套仓检视改异步与 TTL/状态令牌缓存，新增安全工作区 GC（`hub/scripts/workspace-gc.mjs`）并根治 `watchdog` 单测子进程泄漏。
-  - 解除 `macos/` 9 处发版锁步与开源同步绑定（调整为 8 处锁步并将 `macos/` 纳入 `.ossignore`），独立原生桌面端迁移至平级私有仓 `../shero`，同时完整保留 Hub 对通用 `macos_app_script` 工程的自动构建与替换能力。
+  - 解除 `macos/` 9 处发版锁步与开源同步绑定（调整为 8 处锁步并将 `macos/` 纳入 `.ossignore`），独立原生桌面端解耦至独立工程演进，同时完整保留 Hub 对通用 `macos_app_script` 工程的自动构建与替换能力。
 - **v0.14.0**（2026-12-08）
   - 新增 `macos/` 纯原生 Swift 6（AppKit + SwiftUI）桌面座舱（`AgentConsole.app`，零外部 Swift 依赖）：包含高信息密度 Desk & Sheets 主窗口（动态休眠毛玻璃、32pt 血缘树、单排胶囊检视器、双击 `⌘Q` 倒计时护栏与 macOS Keychain 自动免输配对）、340pt 4 列可编排 Bento 菜单栏面板，以及不抢夺键盘焦点的轻量预览版刘海灵动岛。
   - Web 工作台同步新增第 4 套 `Kettu` 高密度主题（中性石墨/雪白底色、`0.5px` Retina 细边线与待办专属醒目橙），并将 `macos/Resources/Info.plist` 与 `/Applications/AgentConsole.app` 自动构建验签替换纳入 9 处版本锁步与自迭代发布链路。
 - **v0.13.7**（2026-12-07）
   - 双端新建任务支持插入图片与常规文件（Word / Excel / PPT / Markdown / PDF / CSV / TXT / ZIP 等，单文件 ≤25MB、单任务 ≤50MB）：Web 端支持输入框直接粘贴、拖拽与「+」选择本地文件并配 64px 等高混排架与撤销删除；Android 端采用克制微感知「+」菜单（相册选图 / 拍照 / 本地文件）、静默粘贴与 52dp 单行横向附件条。
   - 任务输入附件统一落盘工作区 `inputs/`、自动注入 `TASK.md` 输入附件清单并同步至 Win 远端节点，与输出交付物严格隔离且不误锁代码执行者。
-- **v0.13.6**（2026-12-07）
-  - 新增免外部依赖的一键可复跑闭环演示（`npm --prefix hub run demo`），建立开发仓与开源生产仓稳定版门禁晋级机制，并修复 Linux CI 默认 Git 分支测试兼容与实时 CI 徽章。
-  - 为 Antigravity CLI 探针与无头执行补齐四层防浏览器自动弹窗保护（测试/空目录短路、禁浏览器环境垫片与 macOS `lsopen` 权限拦截）。

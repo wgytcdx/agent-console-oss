@@ -7,6 +7,7 @@
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <link rel="apple-touch-icon" href="/favicon.svg">
 <link rel="stylesheet" href="/dashboard.css">
+<link rel="stylesheet" href="/theme-runtime.css">
 <link rel="stylesheet" href="/jarvis-m1.css">
 <link rel="modulepreload" href="/dashboard.js">
 <script type="module" src="/dashboard.js"></script>
@@ -27,6 +28,13 @@
     <div class="appearance topbar-actions" aria-label="快捷操作与个人设置">
       <button id="open-jarvis-btn" type="button" class="btn outline sm" title="打开 Jarvis 统一 7 态任务中心与透明路由看板">Jarvis 看板</button>
       <button id="open-onboarding-btn" type="button" class="btn outline sm" hidden title="环境必要条件自检、一键复制智能体接入提示词与个人智能体注册"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg><span class="lbl-m">接入与插件</span></button>
+      <div class="seg theme-seg" id="seg-theme" role="group" aria-label="界面主题版本">
+        <button type="button" data-v="v1" title="v1 · 现有指挥台">v1</button>
+        <button type="button" data-v="v2" title="v2 · 聚焦">v2</button>
+        <button type="button" data-v="v3" title="v3 · 指挥舱">v3</button>
+        <button type="button" data-v="v4" title="v4 · 纸感">v4</button>
+        <button type="button" data-v="v5" title="v5 · 液态玻璃">v5</button>
+      </div>
       <button id="quick-create" type="button" class="btn primary sm" hidden>＋ 新建任务</button>
       <div class="notif-wrap" id="notif-wrap" hidden>
         <button id="notif-btn" type="button" class="btn outline sm notif-btn" aria-expanded="false" aria-controls="notif-panel" title="任务关键节点消息提醒">
@@ -67,7 +75,7 @@
           </section>
           <section class="avatar-cat" aria-label="外观与主题风格">
             <div class="avatar-cat-title">外观与主题风格</div>
-            <div class="avatar-setting-stack">
+            <div class="avatar-setting-stack" data-theme-only="v1">
               <span class="meta">界面风格</span>
               <div class="seg avatar-seg" id="seg-style" role="group" aria-label="界面风格">
                 <button type="button" data-v="codex">Codex</button>
@@ -224,6 +232,9 @@
       <!-- P0: actionable plan first (pending suggestions → expiring credits), diagnostics after -->
       <div id="sweep-sections" class="sweep-sections"></div>
 
+      <!-- Resident Idle Quota Harvester (5 always-visible tasks with on-demand & random launch) -->
+      <section id="harvester-panel-root" class="card hv-panel" aria-label="Jarvis 临期算力常驻任务"></section>
+
       <section id="rsi-secretary-panel" class="card rsi-panel" aria-label="系统自检与秘书简报">
         <div class="sweep-head-row rsi-head-row">
           <div>
@@ -342,6 +353,13 @@
         <div id="policy-box" class="card"></div>
       </section>
     </section>
+    <div id="theme-mount" class="theme-mount" hidden></div>
+  </div>
+  <div id="theme-loading" class="theme-loading" hidden role="status" aria-live="polite">
+    <div class="theme-loading-card">
+      <span class="theme-loading-spinner" aria-hidden="true"></span>
+      <span id="theme-loading-text" class="theme-loading-text">正在切换主题…</span>
+    </div>
   </div>
 </main>
 <!-- Narrow screens: floating shortcut back to the task list after auto-scrolling into the detail pane -->

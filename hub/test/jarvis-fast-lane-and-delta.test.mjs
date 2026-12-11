@@ -44,7 +44,7 @@ test('deterministicClassifyIntent & JarvisRouter prevent SVG/Mermaid from misrou
   assert.notEqual(mermaid.routing_decision.target_executor, 'image')
   assert.equal(mermaid.execution_lane, 'fast')
 
-  const poster = await router.route({prompt: '画一张赛博朋克城市夜景海报'})
+  const poster = await router.route({prompt: '@image 画一张赛博朋克城市夜景海报'})
   assert.equal(poster.ok, true)
   assert.equal(poster.routing_decision.target_executor, 'image')
   assert.equal(poster.execution_lane, 'fast')
@@ -53,7 +53,7 @@ test('deterministicClassifyIntent & JarvisRouter prevent SVG/Mermaid from misrou
   assert.equal(hello.ok, true)
   assert.equal(hello.execution_lane, 'fast')
 
-  const coding = await router.route({prompt: '帮我修 bug 并重构 ~/repo/App.swift 的状态同步'})
+  const coding = await router.route({prompt: '@codex 帮我修 bug 并重构 ~/repo/App.swift 的状态同步'})
   assert.equal(coding.ok, true)
   assert.equal(coding.routing_decision.task_type, 'coding')
   assert.equal(coding.execution_lane, 'deep')
@@ -303,11 +303,11 @@ test('P1-1 & P2-2: non-local dsh accurately discloses cloud egress + sensitive b
   assert.equal(localPrivacy.routing_decision.cloud_egress_disclosure.disclosure_banner, null)
 
   // 5. Truly local-only executors MUST remain will_send_to_cloud=false
-  const quotaRead = await router.route({prompt: '查一下 Magpie 实时额度水位'})
+  const quotaRead = await router.route({prompt: '查一下 Magpie 实时额度水位', actionParams: {capability_id: 'magpie.quota.read'}})
   assert.equal(quotaRead.routing_decision.target_executor, 'magpie-quota-executor')
   assert.equal(quotaRead.routing_decision.cloud_egress_disclosure.will_send_to_cloud, false)
 
-  const docSearch = await router.route({prompt: '搜索本地文档里的个人合同'})
+  const docSearch = await router.route({prompt: '搜索本地文档里的个人合同', actionParams: {capability_id: 'knowledge.docs_photos.search'}})
   assert.equal(docSearch.routing_decision.target_executor, 'knowledge-index-executor')
   assert.equal(docSearch.routing_decision.cloud_egress_disclosure.will_send_to_cloud, false)
   assert.equal(docSearch.routing_decision.cloud_egress_disclosure.disclosure_banner, null)
@@ -443,14 +443,14 @@ test('P2-1: Fast-Lane prefers open loopback Magpie (0 key-mint spawns) and order
     targetAgent: 'dsh'
   })
   assert.equal(dshCandidates[0].kind, 'magpie-loopback')
-  assert.equal(`${dshCandidates[0].provider}/${dshCandidates[0].model}`, 'workbuddy/deepseek-v4.1-flash')
-  assert.equal(dshCandidates[0].reasoning_effort, 'low')
+  assert.equal(`${dshCandidates[0].provider}/${dshCandidates[0].model}`, 'siliconflow/deepseek-ai/DeepSeek-V4.1-Flash')
+  assert.equal(dshCandidates[0].reasoning_effort, undefined)
   const topIds = dshCandidates.slice(0, 5).map(c => `${c.provider}/${c.model}`)
   assert.deepEqual(topIds, [
+    'siliconflow/deepseek-ai/DeepSeek-V4.1-Flash',
     'workbuddy/deepseek-v4.1-flash',
-    'auto/gemini-2.5-flash-lite',
-    'antigravity/gemini-3.5-flash-lite',
     'auto/deepseek-v4.1-flash',
+    'antigravity/gemini-3.5-flash-lite',
     'auto/glm-5.3-flash'
   ])
   const raccoonIdx = dshCandidates.findIndex(c => c.provider === 'raccoon')
@@ -483,7 +483,7 @@ test('P2-1: Fast-Lane prefers open loopback Magpie (0 key-mint spawns) and order
     },
     targetAgent: 'dsh'
   })
-  assert.equal(`${gatedCandidates[0].provider}/${gatedCandidates[0].model}`, 'workbuddy/deepseek-v4.1-flash')
+  assert.equal(`${gatedCandidates[0].provider}/${gatedCandidates[0].model}`, 'siliconflow/deepseek-ai/DeepSeek-V4.1-Flash')
   assert.ok(gatedCandidates.findIndex(c => c.provider === 'raccoon') > 4)
 
   // End-to-end open loopback Fast-Lane call pays ZERO gateway.issue CLI key-mint calls!
@@ -533,9 +533,10 @@ test('P2-1: Fast-Lane prefers open loopback Magpie (0 key-mint spawns) and order
   })
   assert.equal(issueCalls, 0, 'open loopback Magpie must pay ZERO ScopedKeyPool.acquire / gateway.issue spawns')
   assert.equal(seenRequests[0].auth, null)
-  assert.equal(seenRequests[0].body.model, 'workbuddy/deepseek-v4.1-flash')
-  assert.equal(seenRequests[0].body.reasoning_effort, 'low')
-  assert.equal(out.pool_name, 'fast-lane/workbuddy/deepseek-v4.1-flash')
+  assert.equal(seenRequests[0].body.model, 'siliconflow/deepseek-ai/DeepSeek-V4.1-Flash')
+  assert.equal(seenRequests[0].body.reasoning_effort, undefined)
+  assert.equal(seenRequests[0].body.enable_thinking, false)
+  assert.equal(out.pool_name, 'fast-lane/siliconflow/deepseek-ai/DeepSeek-V4.1-Flash')
   assert.equal(out.summary_markdown, '极速直连秒回')
 })
 
@@ -754,8 +755,8 @@ test('v1.0 P0: getPoolHealth() runs 0 listTasks calls, router.route() evaluates 
     return origGetPoolHealth(...args)
   }
 
-  // Layer 3 coding route evaluates 4 candidates (codex, gemini, claude, dsh) -> MUST call getPoolHealth ONCE & listTasks ZERO times
-  const r1 = await router.route({prompt: '帮我重构 ~/repo/app.swift 的状态同步'})
+  // Explicit @codex route evaluates pool health ONCE & listTasks ZERO times
+  const r1 = await router.route({prompt: '@codex 帮我重构 ~/repo/app.swift 的状态同步'})
   assert.equal(r1.ok, true)
   assert.equal(r1.routing_decision.target_executor, 'codex')
   assert.equal(poolHealthCalls, 1, 'router.route() must call getPoolHealth() at most once across all candidates')
@@ -769,17 +770,17 @@ test('v1.0 P0: getPoolHealth() runs 0 listTasks calls, router.route() evaluates 
   assert.equal(getLiveQuotasCalls, 1, 'warm getPoolHealth cache must avoid recomputing live Magpie snapshot')
   assert.equal(listTasksCalls, 0)
 
-  // @本地 calls getPoolHealth ZERO times
+  // @本地 calls getPoolHealth once at top of route() or hits warm cache -> 0 new getLiveQuotas calls
   const rLocal = await router.route({prompt: '@本地 总结本地文件'})
   assert.equal(rLocal.ok, true)
-  assert.equal(poolHealthCalls, 2, '@本地 must not call getPoolHealth()')
+  assert.equal(getLiveQuotasCalls, 1, '@本地 must not trigger fresh live quota fetch')
 
-  // quotaSource.onChange invalidates cache immediately -> codex < 20% protection trips cleanly
+  // quotaSource.onChange invalidates cache immediately -> @codex < 20% protection trips cleanly
   codexPct = 10
   onChangeHandler?.()
-  const r3 = await router.route({prompt: '修一个 Swift 编译报错'})
-  assert.equal(r3.ok, true)
-  assert.notEqual(r3.routing_decision.target_executor, 'codex', 'invalidated cache must immediately reflect <20% breaker')
+  const r3 = await router.route({prompt: '@codex 修一个 Swift 编译报错'})
+  assert.equal(r3.ok, false)
+  assert.equal(r3.failure_info.code, 'BLOCKED_WINDOW_PROTECTION', 'invalidated cache must immediately reflect <20% breaker')
   assert.equal(getLiveQuotasCalls, 2)
   assert.equal(listTasksCalls, 0)
 

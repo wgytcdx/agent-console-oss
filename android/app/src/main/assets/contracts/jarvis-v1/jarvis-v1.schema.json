@@ -84,6 +84,356 @@
         "L3"
       ]
     },
+    "TaintLevel": {
+      "type": "string",
+      "enum": [
+        "T0",
+        "T1",
+        "T2",
+        "T3"
+      ]
+    },
+    "StructuredCardType": {
+      "type": "string",
+      "enum": [
+        "hotlist_card",
+        "workspace_health_card",
+        "download_job_card",
+        "tiered_approval_card",
+        "memory_candidate_card",
+        "comparison_card"
+      ]
+    },
+    "StructuredCardAction": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["action_id", "label"],
+      "properties": {
+        "action_id": {"$ref": "#/$defs/NonEmptyString"},
+        "label": {"$ref": "#/$defs/NonEmptyString"},
+        "kind": {
+          "type": ["string", "null"],
+          "enum": ["follow_up_prompt", "open_url", "open_path", "http_action", "confirm", "reject", null]
+        },
+        "prompt": {"type": ["string", "null"]},
+        "url": {"type": ["string", "null"]},
+        "path": {"type": ["string", "null"]},
+        "method": {"type": ["string", "null"]},
+        "endpoint": {"type": ["string", "null"]},
+        "payload": {"type": ["object", "null"]}
+      }
+    },
+    "HotlistItem": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["rank", "title"],
+      "properties": {
+        "rank": {"type": "integer", "minimum": 1},
+        "title": {"$ref": "#/$defs/NonEmptyString"},
+        "heat_text": {"type": ["string", "null"]},
+        "heat_score": {"type": ["number", "null"]},
+        "excerpt": {"type": ["string", "null"]},
+        "url": {"type": ["string", "null"]},
+        "follow_up_prompt": {"type": ["string", "null"]}
+      }
+    },
+    "HotlistCard": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["card_type", "title", "items"],
+      "properties": {
+        "card_type": {"type": "string", "const": "hotlist_card"},
+        "card_id": {"type": ["string", "null"]},
+        "title": {"$ref": "#/$defs/NonEmptyString"},
+        "subtitle": {"type": ["string", "null"]},
+        "source_name": {"type": ["string", "null"]},
+        "source_url": {"type": ["string", "null"]},
+        "taint_level": {
+          "anyOf": [
+            {"$ref": "#/$defs/TaintLevel"},
+            {"type": "null"}
+          ]
+        },
+        "provenance_badge": {"type": ["string", "null"]},
+        "fetched_at": {
+          "anyOf": [
+            {"$ref": "#/$defs/UtcDateTime"},
+            {"type": "null"}
+          ]
+        },
+        "latency_ms": {"type": ["number", "null"], "minimum": 0},
+        "items": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/HotlistItem"}
+        },
+        "actions": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/StructuredCardAction"}
+        }
+      }
+    },
+    "WorkspaceDaemonStatus": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["name", "status"],
+      "properties": {
+        "name": {"$ref": "#/$defs/NonEmptyString"},
+        "status": {
+          "type": "string",
+          "enum": ["running", "healthy", "degraded", "stopped", "unknown"]
+        },
+        "pid": {"type": ["integer", "null"]},
+        "port": {"type": ["integer", "null"]},
+        "detail": {"type": ["string", "null"]}
+      }
+    },
+    "WorkspaceTaskCounts": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "total": {"type": "integer", "minimum": 0},
+        "completed": {"type": "integer", "minimum": 0},
+        "running": {"type": "integer", "minimum": 0},
+        "pending_review": {"type": "integer", "minimum": 0},
+        "stalled": {"type": "integer", "minimum": 0},
+        "failed": {"type": "integer", "minimum": 0}
+      }
+    },
+    "WorkspaceHealthCard": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["card_type", "title", "workspace_path"],
+      "properties": {
+        "card_type": {"type": "string", "const": "workspace_health_card"},
+        "card_id": {"type": ["string", "null"]},
+        "title": {"$ref": "#/$defs/NonEmptyString"},
+        "subtitle": {"type": ["string", "null"]},
+        "workspace_alias": {"type": ["string", "null"]},
+        "workspace_path": {"$ref": "#/$defs/NonEmptyString"},
+        "git_branch": {"type": ["string", "null"]},
+        "git_head": {"type": ["string", "null"]},
+        "dirty_count": {"type": "integer", "minimum": 0},
+        "stash_count": {"type": ["integer", "null"], "minimum": 0},
+        "overall_status": {
+          "type": "string",
+          "enum": ["healthy", "degraded", "warning", "critical"]
+        },
+        "daemons": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/WorkspaceDaemonStatus"}
+        },
+        "task_counts": {
+          "anyOf": [
+            {"$ref": "#/$defs/WorkspaceTaskCounts"},
+            {"type": "null"}
+          ]
+        },
+        "alerts": {
+          "type": "array",
+          "items": {"type": "string"}
+        },
+        "quota_summary": {"type": ["string", "null"]},
+        "latency_ms": {"type": ["number", "null"], "minimum": 0},
+        "suggested_actions": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/StructuredCardAction"}
+        },
+        "actions": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/StructuredCardAction"}
+        }
+      }
+    },
+    "DownloadJobCard": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["card_type", "title", "status", "target_path"],
+      "properties": {
+        "card_type": {"type": "string", "const": "download_job_card"},
+        "card_id": {"type": ["string", "null"]},
+        "job_id": {"type": ["string", "null"]},
+        "title": {"$ref": "#/$defs/NonEmptyString"},
+        "subtitle": {"type": ["string", "null"]},
+        "status": {
+          "type": "string",
+          "enum": ["queued", "awaiting_approval", "downloading", "verifying", "completed", "failed", "cancelled"]
+        },
+        "engine": {
+          "type": ["string", "null"],
+          "enum": ["aria2c", "yt-dlp", "direct", null]
+        },
+        "source_url": {"type": ["string", "null"]},
+        "target_path": {"$ref": "#/$defs/NonEmptyString"},
+        "progress_pct": {"type": "number", "minimum": 0, "maximum": 100},
+        "downloaded_bytes": {"type": ["integer", "null"], "minimum": 0},
+        "total_bytes": {"type": ["integer", "null"], "minimum": 0},
+        "speed_bps": {"type": ["number", "null"], "minimum": 0},
+        "speed_text": {"type": ["string", "null"]},
+        "eta_seconds": {"type": ["integer", "null"], "minimum": 0},
+        "free_disk_bytes": {"type": ["integer", "null"], "minimum": 0},
+        "ffprobe_verified": {"type": ["boolean", "null"]},
+        "media_summary": {"type": ["string", "null"]},
+        "actions": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/StructuredCardAction"}
+        }
+      }
+    },
+    "TieredApprovalCard": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["card_type", "title", "risk_level"],
+      "properties": {
+        "card_type": {"type": "string", "const": "tiered_approval_card"},
+        "card_id": {"type": ["string", "null"]},
+        "confirmation_id": {"type": ["string", "null"]},
+        "task_id": {"type": ["string", "null"]},
+        "step_id": {"type": ["string", "null"]},
+        "risk_level": {
+          "type": "string",
+          "enum": ["L2", "L3"]
+        },
+        "tier": {
+          "type": ["integer", "null"],
+          "enum": [2, 3, null]
+        },
+        "title": {"$ref": "#/$defs/NonEmptyString"},
+        "summary": {"type": ["string", "null"]},
+        "capability_id": {"type": ["string", "null"]},
+        "targets": {
+          "type": "array",
+          "items": {"type": "string"}
+        },
+        "argv": {
+          "anyOf": [
+            {"type": "array", "items": {"type": "string"}},
+            {"type": "null"}
+          ]
+        },
+        "cwd": {"type": ["string", "null"]},
+        "free_disk_bytes": {"type": ["integer", "null"], "minimum": 0},
+        "estimated_size_bytes": {"type": ["integer", "null"], "minimum": 0},
+        "estimated_cost_usd": {"type": ["number", "null"], "minimum": 0},
+        "taint_level": {
+          "anyOf": [
+            {"$ref": "#/$defs/TaintLevel"},
+            {"type": "null"}
+          ]
+        },
+        "taint_warning": {"type": ["string", "null"]},
+        "requires_hardware_signature": {"type": ["boolean", "null"]},
+        "challenge_nonce": {"type": ["string", "null"]},
+        "action_scope_sha256": {
+          "anyOf": [
+            {"$ref": "#/$defs/Sha256Hex"},
+            {"type": "null"}
+          ]
+        },
+        "expires_at": {
+          "anyOf": [
+            {"$ref": "#/$defs/UtcDateTime"},
+            {"type": "null"}
+          ]
+        },
+        "expires_at_ms": {"type": ["integer", "null"], "minimum": 0},
+        "nonce": {"type": ["string", "null"]},
+        "env_hash": {
+          "anyOf": [
+            {"$ref": "#/$defs/Sha256Hex"},
+            {"type": "null"}
+          ]
+        },
+        "status": {
+          "type": ["string", "null"],
+          "enum": ["pending", "approved", "rejected", "expired", null]
+        },
+        "actions": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/StructuredCardAction"}
+        }
+      }
+    },
+    "MemoryCandidateCard": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["card_type", "title", "candidate_id"],
+      "properties": {
+        "card_type": {"type": "string", "const": "memory_candidate_card"},
+        "card_id": {"type": ["string", "null"]},
+        "candidate_id": {"$ref": "#/$defs/NonEmptyString"},
+        "title": {"$ref": "#/$defs/NonEmptyString"},
+        "content": {"type": ["string", "null"]},
+        "kind": {
+          "type": ["string", "null"],
+          "enum": ["preference", "fact", "profile", "project", "workflow", "constraint", "note", null]
+        },
+        "scope": {"type": ["string", "null"]},
+        "tags": {
+          "type": "array",
+          "items": {"type": "string"}
+        },
+        "proposed_by": {"type": ["string", "null"]},
+        "taint_level": {
+          "anyOf": [
+            {"$ref": "#/$defs/TaintLevel"},
+            {"type": "null"}
+          ]
+        },
+        "conflict_hint": {"type": ["string", "null"]},
+        "status": {
+          "type": ["string", "null"],
+          "enum": ["pending", "confirmed", "rejected", "expired", null]
+        },
+        "queue_expires_at": {
+          "anyOf": [
+            {"$ref": "#/$defs/UtcDateTime"},
+            {"type": "null"}
+          ]
+        },
+        "actions": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/StructuredCardAction"}
+        }
+      }
+    },
+    "ComparisonCard": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["card_type", "title", "rows"],
+      "properties": {
+        "card_type": {"type": "string", "const": "comparison_card"},
+        "card_id": {"type": ["string", "null"]},
+        "title": {"$ref": "#/$defs/NonEmptyString"},
+        "subtitle": {"type": ["string", "null"]},
+        "participants": {
+          "type": "array",
+          "items": {"type": "string"}
+        },
+        "consensus_points": {
+          "type": "array",
+          "items": {"type": "string"}
+        },
+        "rows": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/ComparisonRow"}
+        },
+        "recommendation": {"type": ["string", "null"]},
+        "actions": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/StructuredCardAction"}
+        }
+      }
+    },
+    "StructuredCard": {
+      "oneOf": [
+        {"$ref": "#/$defs/HotlistCard"},
+        {"$ref": "#/$defs/WorkspaceHealthCard"},
+        {"$ref": "#/$defs/DownloadJobCard"},
+        {"$ref": "#/$defs/TieredApprovalCard"},
+        {"$ref": "#/$defs/MemoryCandidateCard"},
+        {"$ref": "#/$defs/ComparisonCard"}
+      ]
+    },
     "AssetCategory": {
       "type": "string",
       "enum": [
@@ -402,7 +752,31 @@
             {"type": "null"}
           ]
         },
-        "reversible_snapshot_id": {"type": ["string", "null"]}
+        "reversible_snapshot_id": {"type": ["string", "null"]},
+        "structured_cards": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {"$ref": "#/$defs/StructuredCard"}
+            },
+            {"type": "null"}
+          ]
+        },
+        "cards": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {"$ref": "#/$defs/StructuredCard"}
+            },
+            {"type": "null"}
+          ]
+        },
+        "taint_level": {
+          "anyOf": [
+            {"$ref": "#/$defs/TaintLevel"},
+            {"type": "null"}
+          ]
+        }
       }
     },
     "QuotaUsageBreakdown": {
@@ -505,7 +879,20 @@
         },
         "summary": {"$ref": "#/$defs/NonEmptyString"},
         "irreversible": {"type": "boolean"},
-        "estimated_cost_usd": {"type": ["number", "null"], "minimum": 0}
+        "estimated_cost_usd": {"type": ["number", "null"], "minimum": 0},
+        "argv": {
+          "anyOf": [
+            {"type": "array", "items": {"type": "string"}},
+            {"type": "null"}
+          ]
+        },
+        "cwd": {"type": ["string", "null"]},
+        "env_hash": {
+          "anyOf": [
+            {"$ref": "#/$defs/Sha256Hex"},
+            {"type": "null"}
+          ]
+        }
       }
     },
     "PendingConfirmation": {
@@ -532,7 +919,53 @@
         "action_scope": {"$ref": "#/$defs/ActionScope"},
         "action_scope_sha256": {"$ref": "#/$defs/Sha256Hex"},
         "expires_at": {"$ref": "#/$defs/UtcDateTime"},
-        "fail_closed": {"type": "boolean", "const": true}
+        "expires_at_ms": {"type": ["integer", "null"], "minimum": 0},
+        "fail_closed": {"type": "boolean", "const": true},
+        "nonce": {"type": ["string", "null"]},
+        "challenge_nonce": {"type": ["string", "null"]},
+        "requires_hardware_signature": {"type": ["boolean", "null"]},
+        "taint_level": {
+          "anyOf": [
+            {"$ref": "#/$defs/TaintLevel"},
+            {"type": "null"}
+          ]
+        },
+        "argv": {
+          "anyOf": [
+            {"type": "array", "items": {"type": "string"}},
+            {"type": "null"}
+          ]
+        },
+        "cwd": {"type": ["string", "null"]},
+        "env_hash": {
+          "anyOf": [
+            {"$ref": "#/$defs/Sha256Hex"},
+            {"type": "null"}
+          ]
+        }
+      }
+    },
+    "HardwareConfirmationRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["decision"],
+      "properties": {
+        "decision": {
+          "type": "string",
+          "enum": ["approve", "approved", "reject", "rejected", "cancel"]
+        },
+        "confirmation_id": {"type": ["string", "null"]},
+        "hardware_signature_b64": {"type": ["string", "null"]},
+        "public_key_spki_b64": {"type": ["string", "null"]},
+        "challenge_nonce": {"type": ["string", "null"]},
+        "action_scope_sha256": {
+          "anyOf": [
+            {"$ref": "#/$defs/Sha256Hex"},
+            {"type": "null"}
+          ]
+        },
+        "confirmed_by": {"type": ["string", "null"]},
+        "confirmation_device": {"type": ["string", "null"]}
       }
     },
     "OrchestrationParticipantView": {
@@ -760,7 +1193,34 @@
             {"$ref": "#/$defs/UtcDateTime"},
             {"type": "null"}
           ]
-        }
+        },
+        "taint_level": {
+          "anyOf": [
+            {"$ref": "#/$defs/TaintLevel"},
+            {"type": "null"}
+          ]
+        },
+        "structured_cards": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {"$ref": "#/$defs/StructuredCard"}
+            },
+            {"type": "null"}
+          ]
+        },
+        "cards": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {"$ref": "#/$defs/StructuredCard"}
+            },
+            {"type": "null"}
+          ]
+        },
+        "selected_model": {"type": ["string", "null"]},
+        "preferred_model": {"type": ["string", "null"]},
+        "memory_context": {"type": ["object", "null"]}
       },
       "allOf": [
         {
@@ -1018,8 +1478,14 @@
         "confirmed_by": {"$ref": "#/$defs/NonEmptyString"},
         "confirmation_device": {"$ref": "#/$defs/NonEmptyString"},
         "confirmed_at": {"$ref": "#/$defs/UtcDateTime"},
-        "signature_alg": {"type": "string", "enum": ["hmac-sha256", "ed25519"]},
-        "signature": {"type": "string", "minLength": 32}
+        "signature_alg": {
+          "type": "string",
+          "enum": ["hmac-sha256", "ed25519", "p256-ecdsa-sha256", "sep-p256-sha256"]
+        },
+        "signature": {"type": "string", "minLength": 32},
+        "hardware_signature_b64": {"type": ["string", "null"]},
+        "public_key_spki_b64": {"type": ["string", "null"]},
+        "challenge_nonce": {"type": ["string", "null"]}
       }
     },
     "AuditEvent": {
@@ -1484,6 +1950,53 @@
         }
       }
     },
+    "JarvisStreamCardPayload": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "status": {
+          "anyOf": [
+            {"$ref": "#/$defs/JarvisTaskStatus"},
+            {"type": "null"}
+          ]
+        },
+        "streaming": {"type": "boolean"},
+        "delta": {"type": "string"},
+        "offset": {"type": "integer", "minimum": 0},
+        "is_reset": {"type": "boolean"},
+        "step_text": {"type": ["string", "null"]},
+        "taint_level": {
+          "anyOf": [
+            {"$ref": "#/$defs/TaintLevel"},
+            {"type": "null"}
+          ]
+        },
+        "card": {
+          "anyOf": [
+            {"$ref": "#/$defs/StructuredCard"},
+            {"type": "null"}
+          ]
+        },
+        "structured_cards": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {"$ref": "#/$defs/StructuredCard"}
+            },
+            {"type": "null"}
+          ]
+        },
+        "cards": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {"$ref": "#/$defs/StructuredCard"}
+            },
+            {"type": "null"}
+          ]
+        }
+      }
+    },
     "JarvisEventFrame": {
       "type": "object",
       "additionalProperties": false,
@@ -1506,7 +2019,10 @@
           "enum": [
             "task.created",
             "task.routed",
+            "task.running",
             "task.progress",
+            "task.card",
+            "task.structured_card",
             "task.awaiting_confirmation",
             "task.completed",
             "task.failed",
@@ -1514,6 +2030,7 @@
             "orchestration.updated",
             "executor.heartbeat",
             "quota.updated",
+            "memory.candidate_updated",
             "resync_required"
           ]
         },
@@ -1521,6 +2038,355 @@
         "timestamp": {"$ref": "#/$defs/UtcDateTime"},
         "idempotency_key": {"type": ["string", "null"]},
         "payload": {"type": "object"}
+      }
+    },
+    "MemoryKind": {
+      "type": "string",
+      "enum": [
+        "preference",
+        "fact",
+        "profile",
+        "project",
+        "workflow",
+        "constraint",
+        "note"
+      ]
+    },
+    "MemoryItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "content",
+        "kind",
+        "tags",
+        "scope",
+        "source",
+        "content_bytes",
+        "created_at",
+        "updated_at"
+      ],
+      "properties": {
+        "id": {"$ref": "#/$defs/NonEmptyString"},
+        "content": {"$ref": "#/$defs/NonEmptyString"},
+        "kind": {"$ref": "#/$defs/MemoryKind"},
+        "tags": {
+          "type": "array",
+          "items": {"type": "string"}
+        },
+        "scope": {"$ref": "#/$defs/NonEmptyString"},
+        "source": {"$ref": "#/$defs/NonEmptyString"},
+        "content_bytes": {"type": "integer", "minimum": 1},
+        "created_at": {"$ref": "#/$defs/UtcDateTime"},
+        "updated_at": {"$ref": "#/$defs/UtcDateTime"},
+        "expires_at": {
+          "anyOf": [
+            {"$ref": "#/$defs/UtcDateTime"},
+            {"type": "null"}
+          ]
+        },
+        "score": {"type": ["number", "null"]}
+      }
+    },
+    "MemoryCandidate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "kind",
+        "tags",
+        "scope",
+        "source",
+        "proposed_by",
+        "content_bytes",
+        "created_at",
+        "queue_expires_at",
+        "plaintext_visible"
+      ],
+      "properties": {
+        "id": {"$ref": "#/$defs/NonEmptyString"},
+        "content": {"type": ["string", "null"]},
+        "kind": {"$ref": "#/$defs/MemoryKind"},
+        "tags": {
+          "type": "array",
+          "items": {"type": "string"}
+        },
+        "scope": {"$ref": "#/$defs/NonEmptyString"},
+        "source": {"$ref": "#/$defs/NonEmptyString"},
+        "proposed_by": {"$ref": "#/$defs/NonEmptyString"},
+        "content_bytes": {"type": "integer", "minimum": 1},
+        "suggested_expires_at": {
+          "anyOf": [
+            {"$ref": "#/$defs/UtcDateTime"},
+            {"type": "null"}
+          ]
+        },
+        "suggested_ttl_seconds": {"type": ["integer", "null"], "minimum": 1},
+        "similarity": {"type": ["object", "null"]},
+        "taint_level": {
+          "anyOf": [
+            {"$ref": "#/$defs/TaintLevel"},
+            {"type": "null"}
+          ]
+        },
+        "created_at": {"$ref": "#/$defs/UtcDateTime"},
+        "age_seconds": {"type": "integer", "minimum": 0},
+        "queue_expires_at": {"$ref": "#/$defs/UtcDateTime"},
+        "queue_ttl_remaining_seconds": {"type": "integer", "minimum": 0},
+        "plaintext_visible": {"type": "boolean"}
+      }
+    },
+    "LatencyPercentiles": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["count", "min", "max", "avg", "p50", "p95", "p99"],
+      "properties": {
+        "count": {"type": "integer", "minimum": 0},
+        "min": {"type": ["number", "null"]},
+        "max": {"type": ["number", "null"]},
+        "avg": {"type": ["number", "null"]},
+        "p50": {"type": ["number", "null"]},
+        "p95": {"type": ["number", "null"]},
+        "p99": {"type": ["number", "null"]}
+      }
+    },
+    "TurnTelemetrySummary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "contract_version",
+        "local_only",
+        "no_plaintext",
+        "enabled",
+        "summary"
+      ],
+      "properties": {
+        "contract_version": {"$ref": "#/$defs/ContractVersion"},
+        "local_only": {"type": "boolean", "const": true},
+        "no_plaintext": {"type": "boolean", "const": true},
+        "enabled": {"type": "boolean"},
+        "window": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "since": {
+              "anyOf": [
+                {"$ref": "#/$defs/UtcDateTime"},
+                {"type": "null"}
+              ]
+            },
+            "until": {"$ref": "#/$defs/UtcDateTime"},
+            "window_ms": {"type": ["integer", "null"], "minimum": 0}
+          }
+        },
+        "filters": {"type": ["object", "null"]},
+        "policy": {"type": ["object", "null"]},
+        "summary": {
+          "type": "object",
+          "additionalProperties": true,
+          "required": [
+            "total_turns",
+            "succeeded_turns",
+            "failed_turns",
+            "cancelled_turns",
+            "awaiting_confirmation_turns",
+            "denied_turns"
+          ],
+          "properties": {
+            "total_turns": {"type": "integer", "minimum": 0},
+            "succeeded_turns": {"type": "integer", "minimum": 0},
+            "failed_turns": {"type": "integer", "minimum": 0},
+            "cancelled_turns": {"type": "integer", "minimum": 0},
+            "awaiting_confirmation_turns": {"type": "integer", "minimum": 0},
+            "denied_turns": {"type": "integer", "minimum": 0},
+            "success_rate": {"type": ["number", "null"]},
+            "completion_success_rate": {"type": ["number", "null"]},
+            "prompt_cache_hit_rate": {"type": ["number", "null"]},
+            "cached_input_tokens": {"type": ["integer", "null"], "minimum": 0},
+            "tool_calls_count": {"type": ["integer", "null"], "minimum": 0},
+            "react_rounds": {"type": ["integer", "null"], "minimum": 0},
+            "latency_ms": {"$ref": "#/$defs/LatencyPercentiles"},
+            "first_frame_ms": {"$ref": "#/$defs/LatencyPercentiles"},
+            "memory": {"type": "object"},
+            "quota": {"type": "object"}
+          }
+        },
+        "by_route": {"type": "array", "items": {"type": "object"}},
+        "by_executor": {"type": "array", "items": {"type": "object"}},
+        "by_lane": {"type": "array", "items": {"type": "object"}},
+        "failure_codes": {"type": "array", "items": {"type": "object"}},
+        "health": {"type": "object"}
+      }
+    },
+    "DecisionInboxAction": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "action_id",
+        "label",
+        "method",
+        "endpoint",
+        "impact",
+        "requires_exec_token",
+        "requires_same_origin",
+        "auto_executed"
+      ],
+      "properties": {
+        "action_id": {"$ref": "#/$defs/NonEmptyString"},
+        "label": {"$ref": "#/$defs/NonEmptyString"},
+        "method": {"type": "string", "enum": ["GET", "POST", "DELETE", "PUT", "PATCH"]},
+        "endpoint": {"$ref": "#/$defs/NonEmptyString"},
+        "payload_hint": {"type": ["object", "null"]},
+        "impact": {"$ref": "#/$defs/NonEmptyString"},
+        "requires_exec_token": {"type": "boolean"},
+        "requires_same_origin": {"type": "boolean"},
+        "auto_executed": {"type": "boolean", "const": false}
+      }
+    },
+    "DecisionInboxItem": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": [
+        "id",
+        "category",
+        "urgency",
+        "effective_decision",
+        "superseded",
+        "title",
+        "summary",
+        "waiting_seconds",
+        "minimal_actions"
+      ],
+      "properties": {
+        "id": {"$ref": "#/$defs/NonEmptyString"},
+        "category": {
+          "type": "string",
+          "enum": ["memory_candidate", "pending_review_task", "anomaly_digest"]
+        },
+        "category_label": {"type": ["string", "null"]},
+        "urgency": {
+          "type": "string",
+          "enum": ["critical", "high", "medium", "low"]
+        },
+        "urgency_rank": {"type": "integer"},
+        "urgency_reason": {"type": ["string", "null"]},
+        "effective_decision": {"type": "boolean"},
+        "superseded": {"type": "boolean"},
+        "title": {"$ref": "#/$defs/NonEmptyString"},
+        "summary": {"type": "string"},
+        "source": {"type": "object"},
+        "waiting": {"type": "object"},
+        "waiting_since": {"type": ["string", "null"]},
+        "waiting_seconds": {"type": "integer", "minimum": 0},
+        "waiting_human": {"type": ["string", "null"]},
+        "recommended_action": {
+          "anyOf": [
+            {"$ref": "#/$defs/DecisionInboxAction"},
+            {"type": "null"}
+          ]
+        },
+        "minimal_actions": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/DecisionInboxAction"}
+        },
+        "superseded_info": {"type": ["object", "null"]},
+        "details": {"type": ["object", "null"]}
+      }
+    },
+    "DecisionInboxResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "contract_version",
+        "ok",
+        "read_only",
+        "auto_executed",
+        "local_only",
+        "no_external_push",
+        "generated_at",
+        "empty",
+        "plaintext_visible",
+        "access",
+        "summary",
+        "counts",
+        "sources",
+        "items"
+      ],
+      "properties": {
+        "contract_version": {"$ref": "#/$defs/ContractVersion"},
+        "ok": {"type": "boolean", "const": true},
+        "read_only": {"type": "boolean", "const": true},
+        "auto_executed": {"type": "boolean", "const": false},
+        "local_only": {"type": "boolean", "const": true},
+        "no_external_push": {"type": "boolean", "const": true},
+        "generated_at": {"$ref": "#/$defs/UtcDateTime"},
+        "empty": {"type": "boolean"},
+        "plaintext_visible": {"type": "boolean"},
+        "access": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["mode", "plaintext_visible", "same_origin_required_for_plaintext"],
+          "properties": {
+            "mode": {"$ref": "#/$defs/NonEmptyString"},
+            "plaintext_visible": {"type": "boolean"},
+            "same_origin_required_for_plaintext": {"type": "boolean"}
+          }
+        },
+        "summary": {"$ref": "#/$defs/NonEmptyString"},
+        "counts": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "total",
+            "effective_total",
+            "superseded_total",
+            "filtered_total",
+            "returned",
+            "by_category",
+            "by_urgency",
+            "pending_review_effective",
+            "pending_review_superseded"
+          ],
+          "properties": {
+            "total": {"type": "integer", "minimum": 0},
+            "effective_total": {"type": "integer", "minimum": 0},
+            "superseded_total": {"type": "integer", "minimum": 0},
+            "filtered_total": {"type": "integer", "minimum": 0},
+            "returned": {"type": "integer", "minimum": 0},
+            "by_category": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["memory_candidate", "pending_review_task", "anomaly_digest"],
+              "properties": {
+                "memory_candidate": {"type": "integer", "minimum": 0},
+                "pending_review_task": {"type": "integer", "minimum": 0},
+                "anomaly_digest": {"type": "integer", "minimum": 0}
+              }
+            },
+            "by_urgency": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["critical", "high", "medium", "low"],
+              "properties": {
+                "critical": {"type": "integer", "minimum": 0},
+                "high": {"type": "integer", "minimum": 0},
+                "medium": {"type": "integer", "minimum": 0},
+                "low": {"type": "integer", "minimum": 0}
+              }
+            },
+            "pending_review_effective": {"type": "integer", "minimum": 0},
+            "pending_review_superseded": {"type": "integer", "minimum": 0}
+          }
+        },
+        "linear_chains": {
+          "type": "array",
+          "items": {"type": "object"}
+        },
+        "sources": {"type": "object"},
+        "items": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/DecisionInboxItem"}
+        }
       }
     },
     "JarvisErrorResponse": {

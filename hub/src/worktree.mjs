@@ -9,14 +9,14 @@ import {IGNORED_ARTIFACT_DIRS,isIgnoredArtifactPath} from './ledger.mjs'
 const execFileAsync=promisify(execFile)
 
 function git(cwd,...args) {
-  return execFileSync('/usr/bin/git',['-c','core.hooksPath=/dev/null','-c','core.fsmonitor=false','-C',cwd,...args],
+  return execFileSync('/usr/bin/git',['-c','core.hooksPath=/dev/null','-c','core.fsmonitor=false','-c','protocol.ext.allow=never','-C',cwd,...args],
     {stdio:['ignore','pipe','pipe'],encoding:'utf8',timeout:30000,maxBuffer:4*1024*1024})
 }
 
 async function gitAsync(cwd,...args) {
   const {stdout}=await execFileAsync(
     '/usr/bin/git',
-    ['-c','core.hooksPath=/dev/null','-c','core.fsmonitor=false','-C',cwd,...args],
+    ['-c','core.hooksPath=/dev/null','-c','core.fsmonitor=false','-c','protocol.ext.allow=never','-C',cwd,...args],
     {encoding:'utf8',timeout:30000,maxBuffer:4*1024*1024}
   )
   return stdout
@@ -83,7 +83,7 @@ export function resolveBaselineHead(repoInput,task=null) {
   const requested=typeof task?.spec?.base_head==='string' && task.spec.base_head.trim()
     ? task.spec.base_head.trim()
     : (typeof task?.spec?.baseline_ref==='string' && task.spec.baseline_ref.trim() ? task.spec.baseline_ref.trim() : 'HEAD')
-  if(requested!=='HEAD' && !/^[A-Za-z0-9._/@^~-]+$/.test(requested)) {
+  if(requested!=='HEAD' && !/^(?!-)[A-Za-z0-9._/@^~-]+$/.test(requested)) {
     fail(`指定的基线引用格式无效：${requested}`,409,'invalid_base_head')
   }
   try {
@@ -1443,7 +1443,7 @@ function resolveDiffBaseHeadSync(targetDir,opts={}) {
     ? opts.baseHead.trim()
     : (typeof opts?.baseRef==='string' && opts.baseRef.trim() ? opts.baseRef.trim() : '')
   if(explicit) {
-    if(!/^[A-Za-z0-9._/@^~-]+$/.test(explicit)) fail(`无效的基线引用：${explicit}`,400,'invalid_base_head')
+    if(!/^(?!-)[A-Za-z0-9._/@^~-]+$/.test(explicit)) fail(`无效的基线引用：${explicit}`,400,'invalid_base_head')
     try {return gitDiffSync(targetDir,['rev-parse','--verify',`${explicit}^{commit}`]).trim()} catch {
       fail(`无法解析基线引用：${explicit}`,409,'invalid_base_head')
     }
@@ -1502,7 +1502,7 @@ async function resolveDiffBaseHeadAsync(targetDir,opts={}) {
     ? opts.baseHead.trim()
     : (typeof opts?.baseRef==='string' && opts.baseRef.trim() ? opts.baseRef.trim() : '')
   if(explicit) {
-    if(!/^[A-Za-z0-9._/@^~-]+$/.test(explicit)) fail(`无效的基线引用：${explicit}`,400,'invalid_base_head')
+    if(!/^(?!-)[A-Za-z0-9._/@^~-]+$/.test(explicit)) fail(`无效的基线引用：${explicit}`,400,'invalid_base_head')
     try {return (await gitDiffAsync(targetDir,['rev-parse','--verify',`${explicit}^{commit}`])).trim()} catch {
       fail(`无法解析基线引用：${explicit}`,409,'invalid_base_head')
     }
@@ -1820,11 +1820,15 @@ function synthesizeUntrackedFileDiffSync(targetDir,relPath,baseHead,maxBytes) {
     }
   }
   if(!st.isFile()) fail(`未找到变更文件：${relPath}`,404,'diff_file_not_found')
+  if(st.nlink>1) fail(`拒绝读取硬链接文件：${relPath}`,403,'diff_hardlink_forbidden')
   const readCap=Math.min(st.size,Math.max(BINARY_SNIFF_BYTES,maxBytes+8192))
   let buf=Buffer.alloc(0)
   if(readCap>0) {
-    const fd=fs.openSync(full,'r')
+    const openFlags=fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0)
+    const fd=fs.openSync(full,openFlags)
     try {
+      const fst=fs.fstatSync(fd)
+      if(!fst.isFile() || fst.nlink>1) fail(`拒绝读取非法或硬链接文件：${relPath}`,403,'diff_hardlink_forbidden')
       const tmp=Buffer.allocUnsafe(readCap)
       let offset=0
       while(offset<readCap) {
@@ -1858,11 +1862,15 @@ async function synthesizeUntrackedFileDiffAsync(targetDir,relPath,baseHead,maxBy
     }
   }
   if(!st.isFile()) fail(`未找到变更文件：${relPath}`,404,'diff_file_not_found')
+  if(st.nlink>1) fail(`拒绝读取硬链接文件：${relPath}`,403,'diff_hardlink_forbidden')
   const readCap=Math.min(st.size,Math.max(BINARY_SNIFF_BYTES,maxBytes+8192))
   let buf=Buffer.alloc(0)
   if(readCap>0) {
-    const fh=await fs.promises.open(full,'r')
+    const openFlags=fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0)
+    const fh=await fs.promises.open(full,openFlags)
     try {
+      const fst=await fh.stat()
+      if(!fst.isFile() || fst.nlink>1) fail(`拒绝读取非法或硬链接文件：${relPath}`,403,'diff_hardlink_forbidden')
       const tmp=Buffer.allocUnsafe(readCap)
       let offset=0
       while(offset<readCap) {

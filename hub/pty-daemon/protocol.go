@@ -47,26 +47,36 @@ func EncodeCtrlFrame(v any) ([]byte, error) {
 	return EncodeFrame(FrameCtrl, b), nil
 }
 
-// EncodeStdinFrame encodes [2B sid_len][sid][raw_bytes].
+// EncodeStdinFrame encodes [2B sid_len][sid][raw_bytes] in a single allocation.
 func EncodeStdinFrame(sessionID string, raw []byte) []byte {
-	sid := []byte(sessionID)
-	payload := make([]byte, 2+len(sid)+len(raw))
-	binary.BigEndian.PutUint16(payload[0:2], uint16(len(sid)))
-	copy(payload[2:2+len(sid)], sid)
-	copy(payload[2+len(sid):], raw)
-	return EncodeFrame(FrameStdin, payload)
+	sidLen := len(sessionID)
+	payloadLen := 2 + sidLen + len(raw)
+	out := make([]byte, FrameHeaderSize+payloadLen)
+	out[0] = (FrameVersion << 4) | (FrameStdin & 0x0F)
+	binary.BigEndian.PutUint32(out[1:5], uint32(payloadLen))
+	binary.BigEndian.PutUint16(out[FrameHeaderSize:FrameHeaderSize+2], uint16(sidLen))
+	copy(out[FrameHeaderSize+2:FrameHeaderSize+2+sidLen], sessionID)
+	copy(out[FrameHeaderSize+2+sidLen:], raw)
+	return out
 }
 
-// EncodeDataFrame encodes stdout or replay_chunk:
-// [2B uint16BE sid_len][sid UTF-8][8B uint64BE end_cursor][raw_bytes].
+// EncodeDataFrame encodes stdout or replay_chunk in a single allocation:
+// [5B frame_hdr][2B uint16BE sid_len][sid UTF-8][8B uint64BE end_cursor][raw_bytes].
 func EncodeDataFrame(frameType byte, sessionID string, endCursor uint64, raw []byte) []byte {
-	sid := []byte(sessionID)
-	payload := make([]byte, 2+len(sid)+8+len(raw))
-	binary.BigEndian.PutUint16(payload[0:2], uint16(len(sid)))
-	copy(payload[2:2+len(sid)], sid)
-	binary.BigEndian.PutUint64(payload[2+len(sid):2+len(sid)+8], endCursor)
-	copy(payload[2+len(sid)+8:], raw)
-	return EncodeFrame(frameType, payload)
+	sidLen := len(sessionID)
+	payloadLen := 2 + sidLen + 8 + len(raw)
+	out := make([]byte, FrameHeaderSize+payloadLen)
+	out[0] = (FrameVersion << 4) | (frameType & 0x0F)
+	binary.BigEndian.PutUint32(out[1:5], uint32(payloadLen))
+	off := FrameHeaderSize
+	binary.BigEndian.PutUint16(out[off:off+2], uint16(sidLen))
+	off += 2
+	copy(out[off:off+sidLen], sessionID)
+	off += sidLen
+	binary.BigEndian.PutUint64(out[off:off+8], endCursor)
+	off += 8
+	copy(out[off:], raw)
+	return out
 }
 
 func DecodeStdinPayload(payload []byte) (sessionID string, raw []byte, err error) {
@@ -120,6 +130,7 @@ func ReadFrame(r io.Reader) (Frame, error) {
 type CtrlRequest struct {
 	ReqID           string            `json:"req_id,omitempty"`
 	Op              string            `json:"op"`
+	Token           string            `json:"token,omitempty"`
 	ID              string            `json:"id,omitempty"`
 	Command         string            `json:"command,omitempty"`
 	Args            []string          `json:"args,omitempty"`

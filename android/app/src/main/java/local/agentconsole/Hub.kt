@@ -192,6 +192,7 @@ class Hub(connection: Connection) {
             .connectTimeout(10, TimeUnit.SECONDS).readTimeout(35, TimeUnit.SECONDS).build()
         private val videoClient = mediaClient.newBuilder()
             .readTimeout(90, TimeUnit.SECONDS).build()
+        private val SHA256_HEX_REGEX = Regex("^[0-9a-fA-F]{64}$")
     }
 
     private val etagCache = object : LruCache<String, CachedHttpEntry>(96) {}
@@ -302,8 +303,9 @@ class Hub(connection: Connection) {
             return@withContext target
         }
         val tmp = File(dir, "$keySha.${System.nanoTime()}.tmp")
+        val encodedTask = android.net.Uri.encode(taskId)
         val encoded = android.net.Uri.encode(artifact)
-        val call = videoClient.newCall(request("/tasks/$taskId/raw?name=$encoded").build())
+        val call = videoClient.newCall(request("/tasks/$encodedTask/raw?name=$encoded").build())
         try {
             call.execute().use { response ->
                 if (!response.isSuccessful) throw httpFailure(response.code, null)
@@ -392,8 +394,9 @@ class Hub(connection: Connection) {
                 if (!response.isSuccessful) throw httpFailure(response.code, null)
                 val body = response.body ?: throw IOException("安装包响应为空")
                 val total = body.contentLength().coerceAtLeast(0L)
-                val headerSha = response.header("X-APK-SHA256")?.takeIf { it.length == 64 }
-                val wantSha = expectedSha256?.takeIf { it.length == 64 } ?: headerSha
+                val headerSha = response.header("X-APK-SHA256")?.trim()?.takeIf { SHA256_HEX_REGEX.matches(it) }
+                val wantSha = expectedSha256?.trim()?.takeIf { SHA256_HEX_REGEX.matches(it) } ?: headerSha
+                    ?: throw IOException("安装包缺少有效 SHA-256 校验摘要，已拒绝不安全更新")
                 val digest = MessageDigest.getInstance("SHA-256")
                 var downloaded = 0L
                 val buf = ByteArray(32 * 1024)
@@ -415,7 +418,7 @@ class Hub(connection: Connection) {
                     throw IOException("安装包下载不完整（$downloaded / $total 字节）")
                 }
                 val actualSha = digest.digest().joinToString("") { "%02x".format(it) }
-                if (wantSha != null && !actualSha.equals(wantSha, ignoreCase = true)) {
+                if (!actualSha.equals(wantSha, ignoreCase = true)) {
                     throw IOException("安装包完整性校验未通过，请重试")
                 }
             }
@@ -440,11 +443,16 @@ class Hub(connection: Connection) {
         targetDir.mkdirs()
         targetDir.listFiles()?.forEach { if (it.name.endsWith(".tmp")) it.delete() }
         val rawLeaf = artifact.substringAfterLast('/').trim()
-        val safeLeaf = rawLeaf.replace(Regex("""[^\w.\-\u4e00-\u9fa5]"""), "_").take(96).ifBlank { "artifact.bin" }
-        val tmpFile = File(targetDir, "$safeLeaf.${System.nanoTime()}.tmp")
-        val finalFile = File(targetDir, safeLeaf)
+        val safeLeaf = rawLeaf.replace(Regex("""[^\w.\-\u4e00-\u9fa5]"""), "_").trimStart('.').take(96).ifBlank { "artifact.bin" }
+        val canonicalDir = targetDir.canonicalFile
+        val tmpFile = File(canonicalDir, "$safeLeaf.${System.nanoTime()}.tmp")
+        val finalFile = File(canonicalDir, safeLeaf)
+        if (finalFile.canonicalFile.parentFile != canonicalDir || tmpFile.canonicalFile.parentFile != canonicalDir) {
+            throw IOException("非法交付包文件名")
+        }
+        val encodedTask = android.net.Uri.encode(taskId)
         val encoded = android.net.Uri.encode(artifact)
-        val call = apkClient.newCall(request("/tasks/$taskId/download?name=$encoded").build())
+        val call = apkClient.newCall(request("/tasks/$encodedTask/download?name=$encoded").build())
         try {
             call.execute().use { response ->
                 if (!response.isSuccessful) throw httpFailure(response.code, null)

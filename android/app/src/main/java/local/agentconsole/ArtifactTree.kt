@@ -9,6 +9,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -21,11 +22,16 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import androidx.core.content.FileProvider
 import java.io.File
+import java.io.FileInputStream
+import java.security.MessageDigest
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 internal data class PackageArtifactSpec(
@@ -303,6 +309,33 @@ private fun collectAllDirPaths(dirs: List<CompactDirNode>, out: MutableList<Stri
     }
 }
 
+private data class PendingArtifactApkConfirm(
+    val file: File,
+    val packageName: String,
+    val sha256: String,
+    val sizeBytes: Long
+)
+
+private fun computeArtifactFileSha256(file: File): String {
+    val digest = MessageDigest.getInstance("SHA-256")
+    val buf = ByteArray(32 * 1024)
+    FileInputStream(file).use { input ->
+        while (true) {
+            val n = input.read(buf)
+            if (n <= 0) break
+            digest.update(buf, 0, n)
+        }
+    }
+    return digest.digest().joinToString("") { "%02x".format(it) }
+}
+
+private fun inspectArchivePackageName(context: Context, file: File): String {
+    return runCatching {
+        @Suppress("DEPRECATION")
+        context.packageManager.getPackageArchiveInfo(file.absolutePath, 0)?.packageName
+    }.getOrNull()?.takeIf { it.isNotBlank() } ?: "未知包名"
+}
+
 internal fun shareDownloadedPackage(context: Context, file: File, mime: String) {
     val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
     val send = Intent(Intent.ACTION_SEND).apply {
@@ -329,6 +362,7 @@ internal fun TaskPackagesPanel(
     var feedback by remember(taskId) { mutableStateOf<String?>(null) }
     var feedbackErr by remember(taskId) { mutableStateOf(false) }
     var pendingInstallFile by remember(taskId) { mutableStateOf<File?>(null) }
+    var confirmApkTarget by remember(taskId) { mutableStateOf<PendingArtifactApkConfirm?>(null) }
 
     Panel {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -387,16 +421,17 @@ internal fun TaskPackagesPanel(
                                         progressPair = d to tot
                                     }
                                     if (pkg.installableAndroid) {
-                                        val launched = installDownloadedApk(context, downloaded)
-                                        if (!launched) {
-                                            pendingInstallFile = downloaded
-                                            feedbackErr = false
-                                            feedback = "已下载 ${downloaded.name}，开启未知来源安装权限后点右侧「立即安装」即可"
-                                        } else {
-                                            pendingInstallFile = null
-                                            feedbackErr = false
-                                            feedback = "✓ 已拉起系统安装器：${downloaded.name}"
+                                        val (sha, parsedPkg) = withContext(Dispatchers.IO) {
+                                            computeArtifactFileSha256(downloaded) to inspectArchivePackageName(context, downloaded)
                                         }
+                                        confirmApkTarget = PendingArtifactApkConfirm(
+                                            file = downloaded,
+                                            packageName = parsedPkg,
+                                            sha256 = sha,
+                                            sizeBytes = downloaded.length()
+                                        )
+                                        feedbackErr = false
+                                        feedback = "已下载 ${downloaded.name}，请核对包名与 SHA-256 后确认安装"
                                     } else {
                                         shareDownloadedPackage(context, downloaded, pkg.mime)
                                         feedbackErr = false
@@ -420,7 +455,7 @@ internal fun TaskPackagesPanel(
                     if (pkg.installableAndroid && pendingInstallFile != null && pendingInstallFile?.exists() == true) {
                         AppButton(
                             text = "立即安装",
-                            onClick = { installDownloadedApk(context, pendingInstallFile!!) },
+                            onClick = { installDownloadedApk(context, pendingInstallFile!!, requireSameAppSignature = false) },
                             kind = BtnKind.OUTLINE,
                             small = true
                         )
@@ -431,6 +466,48 @@ internal fun TaskPackagesPanel(
 
         if (!feedback.isNullOrBlank()) {
             Text(feedback!!, color = if (feedbackErr) p.err else p.ok, fontSize = 12.sp, lineHeight = 18.sp)
+        }
+    }
+
+    val confirmTarget = confirmApkTarget
+    if (confirmTarget != null) {
+        Dialog(onDismissRequest = { confirmApkTarget = null }) {
+            Surface(
+                shape = tk.shape,
+                color = p.surface,
+                contentColor = p.text,
+                modifier = Modifier.fillMaxWidth().border(1.dp, p.border, tk.shape)
+            ) {
+                Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("确认安装任务产物 APK", fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = p.text)
+                    Muted("该 APK 来自任务构建产物（未经过平台自身升级签名锁定），请核对以下信息后继续：")
+                    Column(
+                        Modifier.fillMaxWidth().background(p.surface2, tk.shapeSm).padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Mono("文件：${confirmTarget.file.name} (${formatArtifactBytes(confirmTarget.sizeBytes)})", color = p.text, size = 12.sp)
+                        Mono("包名：${confirmTarget.packageName}", color = p.text, size = 12.sp)
+                        Mono("SHA-256：${confirmTarget.sha256}", color = p.muted, size = 11.sp, lines = 3)
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        AppButton("取消", { confirmApkTarget = null }, Modifier.weight(1f), BtnKind.OUTLINE)
+                        AppButton("确认安装", {
+                            val targetFile = confirmTarget.file
+                            confirmApkTarget = null
+                            val launched = installDownloadedApk(context, targetFile, requireSameAppSignature = false)
+                            if (!launched) {
+                                pendingInstallFile = targetFile
+                                feedbackErr = false
+                                feedback = "开启未知来源安装权限后点右侧「立即安装」即可"
+                            } else {
+                                pendingInstallFile = null
+                                feedbackErr = false
+                                feedback = "✓ 已拉起系统安装器：${targetFile.name}"
+                            }
+                        }, Modifier.weight(1f))
+                    }
+                }
+            }
         }
     }
 }

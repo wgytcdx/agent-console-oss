@@ -128,6 +128,14 @@ export function ensureMediaArchives(db) {
     );
     CREATE INDEX IF NOT EXISTS idx_media_archives_task ON media_archives(task_id, created_at);
     CREATE UNIQUE INDEX IF NOT EXISTS idx_media_archives_path ON media_archives(archived_path);
+    CREATE TABLE IF NOT EXISTS media_archive_hashes (
+      archived_path TEXT PRIMARY KEY,
+      category TEXT NOT NULL,
+      size_bytes INTEGER NOT NULL,
+      mtime_ms INTEGER NOT NULL,
+      md5 TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_media_archive_hashes_cat ON media_archive_hashes(category, md5);
   `)
 }
 
@@ -318,6 +326,19 @@ export function archiveTaskMedia(ledger, {
   const candidateSizes = new Set(prepared.map(item => item.bytes.length))
   const existingByMd5 = new Map()
   const indexedPaths = new Set()
+  const cachedHashRows = ledger.db.prepare(
+    'SELECT archived_path, size_bytes, mtime_ms, md5 FROM media_archive_hashes WHERE category=?'
+  ).all(category)
+  const cachedHashByPath = new Map(cachedHashRows.map(r => [path.resolve(r.archived_path), r]))
+  const upsertHashStmt = ledger.db.prepare(`
+    INSERT INTO media_archive_hashes(archived_path, category, size_bytes, mtime_ms, md5)
+    VALUES(?,?,?,?,?)
+    ON CONFLICT(archived_path) DO UPDATE SET
+      category=excluded.category,
+      size_bytes=excluded.size_bytes,
+      mtime_ms=excluded.mtime_ms,
+      md5=excluded.md5
+  `)
 
   const indexExistingFile = (filePath, fileName) => {
     if (!filePath) return
@@ -326,10 +347,22 @@ export function archiveTaskMedia(ledger, {
       const resolvedEx = path.resolve(filePath)
       if (indexedPaths.has(resolvedEx)) return
       indexedPaths.add(resolvedEx)
+      const lst = fs.lstatSync(resolvedEx)
+      if (!lst.isFile() || lst.isSymbolicLink() || lst.size <= 0) return
+      const mtimeInt = Math.trunc(lst.mtimeMs)
+      const cached = cachedHashByPath.get(resolvedEx)
+      if (cached && cached.size_bytes === lst.size && cached.mtime_ms === mtimeInt && cached.md5) {
+        if (!existingByMd5.has(cached.md5)) {
+          existingByMd5.set(cached.md5, {file_name: fileName || path.basename(resolvedEx), archived_path: resolvedEx})
+        }
+        return
+      }
+      if (!candidateSizes.has(lst.size)) return
       exFd = fs.openSync(resolvedEx, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK)
       const st = fs.fstatSync(exFd)
       if (!st.isFile() || st.size <= 0 || !candidateSizes.has(st.size)) return
       const exMd5 = createHash('md5').update(fs.readFileSync(exFd)).digest('hex')
+      try { upsertHashStmt.run(resolvedEx, category, st.size, Math.trunc(st.mtimeMs), exMd5) } catch {}
       if (!existingByMd5.has(exMd5)) {
         existingByMd5.set(exMd5, {file_name: fileName || path.basename(resolvedEx), archived_path: resolvedEx})
       }
@@ -419,8 +452,10 @@ export function archiveTaskMedia(ledger, {
         fail('该日期/模型/场景归档序号已达上限', 409, 'E_ARCHIVE_SEQ_FULL')
       }
 
+      let writtenMtimeMs = Date.now()
       try {
         fs.writeFileSync(createdFd, item.bytes)
+        writtenMtimeMs = Math.trunc(fs.fstatSync(createdFd).mtimeMs)
       } finally {
         fs.closeSync(createdFd)
       }
@@ -439,7 +474,10 @@ export function archiveTaskMedia(ledger, {
         seq,
         file_name: chosenName,
         archived_path: destPath,
-        created_at: now()
+        created_at: now(),
+        _md5: item.md5,
+        _size: item.bytes.length,
+        _mtime: writtenMtimeMs
       })
     }
 
@@ -466,6 +504,10 @@ export function archiveTaskMedia(ledger, {
             rec.archived_path,
             rec.created_at
           )
+          upsertHashStmt.run(rec.archived_path, rec.category, rec._size, rec._mtime, rec._md5)
+          delete rec._md5
+          delete rec._size
+          delete rec._mtime
         }
         const modelCounts = new Map()
         for (const e of entries) {
@@ -493,6 +535,374 @@ export function archiveTaskMedia(ledger, {
   } catch (err) {
     for (const p of writtenPaths) {
       try { fs.unlinkSync(p) } catch {}
+    }
+    throw err
+  }
+}
+
+async function computeMd5StreamFromPath(filePath, {expectedSize = null} = {}) {
+  const openFlags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0)
+  const fh = await fs.promises.open(filePath, openFlags)
+  try {
+    const st = await fh.stat()
+    if (!st.isFile() || st.nlink !== 1) fail('仅允许归档独立普通文件', 403, 'E_INVALID_FILE')
+    if (expectedSize !== null && st.size !== expectedSize) {
+      throw new Error('文件大小在哈希计算前发生变化')
+    }
+    const hash = createHash('md5')
+    let total = 0
+    const buf = Buffer.allocUnsafe(64 * 1024)
+    while (true) {
+      const {bytesRead} = await fh.read(buf, 0, buf.length, total)
+      if (bytesRead <= 0) break
+      hash.update(buf.subarray(0, bytesRead))
+      total += bytesRead
+    }
+    return {md5: hash.digest('hex'), size: total}
+  } finally {
+    try { await fh.close() } catch {}
+  }
+}
+
+export async function archiveTaskMediaAsync(ledger, {
+  hubRoot = defaultHubRoot,
+  archiveRoot,
+  cfg = null,
+  taskId,
+  selections,
+  category = '工作',
+  model,
+  scene,
+  date = new Date(),
+  actor = 'admin'
+} = {}) {
+  if (!ledger || !ledger.db) fail('缺少账本实例', 500)
+  if (typeof taskId !== 'string' || !taskId.trim()) fail('缺少任务编号', 400, 'E_INVALID_TASK_ID')
+  if (typeof category !== 'string' || !VALID_CATEGORY_SET.has(category)) {
+    fail('归档分类仅允许「生活」或「工作」', 400, 'E_ARCHIVE_CATEGORY')
+  }
+  if (!Array.isArray(selections) || selections.length === 0) {
+    fail('请至少选择一张图片产物进行归档', 400, 'E_EMPTY_SELECTIONS')
+  }
+  if (selections.length > MAX_SELECTIONS_PER_CALL) {
+    fail(`单次最多归档 ${MAX_SELECTIONS_PER_CALL} 张选片`, 400, 'E_TOO_MANY_SELECTIONS')
+  }
+  if (typeof hubRoot !== 'string' || !hubRoot.trim()) {
+    fail('缺少 Hub 根目录配置', 500)
+  }
+
+  ensureMediaArchives(ledger.db)
+  const parentTask = ledger.task(taskId)
+  const directChildIds = new Set(ledger.children(taskId).map(c => c.id))
+  const taskCache = new Map([[parentTask.id, parentTask]])
+  const realHubRoot = await fs.promises.realpath(hubRoot)
+
+  const prepared = []
+  for (const rawItem of selections) {
+    const item = normalizeSelectionItem(rawItem, taskId)
+    const sourceTaskId = item.source_task_id
+    if (sourceTaskId !== taskId && !directChildIds.has(sourceTaskId)) {
+      fail('越权拦截：仅允许归档当前任务及其直接子任务的产物', 403, 'E_MEDIA_NOT_OWNED')
+    }
+    let sourceTask = taskCache.get(sourceTaskId)
+    if (!sourceTask) {
+      sourceTask = ledger.task(sourceTaskId)
+      taskCache.set(sourceTaskId, sourceTask)
+    }
+
+    const artifactName = item.artifact
+    if (!artifactName || artifactName.includes('\0') || artifactName.includes('\\') || path.isAbsolute(artifactName)) {
+      fail(`非法产物路径: ${artifactName}`, 400, 'E_INVALID_ARTIFACT')
+    }
+    const segments = artifactName.split('/')
+    if (segments.some(seg => !seg || seg === '.' || seg === '..')) {
+      fail(`非法产物路径: ${artifactName}`, 400, 'E_INVALID_ARTIFACT')
+    }
+    const extWithDot = path.extname(artifactName).toLowerCase()
+    if (!MEDIA_EXTS.has(extWithDot)) {
+      fail(`仅支持归档 PNG/JPG/WebP 图片或 MP4/WebM/MOV 视频产物: ${artifactName}`, 415, 'E_UNSUPPORTED_MEDIA')
+    }
+    if (!Array.isArray(sourceTask.artifacts) || !sourceTask.artifacts.includes(artifactName)) {
+      fail(`产物未在对应任务中登记: ${artifactName}`, 404, 'E_ARTIFACT_NOT_FOUND')
+    }
+
+    const wsDir = path.join(realHubRoot, 'workspaces', sourceTaskId)
+    const checkedPath = assertNoSymlinkSegments(realHubRoot, ['workspaces', sourceTaskId, ...segments], {expectLeafFile: true})
+    const resolved = path.resolve(wsDir, artifactName)
+    if (checkedPath !== resolved || !resolved.startsWith(wsDir + path.sep)) {
+      fail('源文件路径越界', 403, 'E_PATH_ESCAPE')
+    }
+    let realFile
+    try {
+      realFile = await fs.promises.realpath(resolved)
+    } catch (e) {
+      if (e.code === 'ENOENT') fail('源文件不存在', 404, 'E_ARTIFACT_NOT_FOUND')
+      throw e
+    }
+    if (realFile !== resolved || !realFile.startsWith(wsDir + path.sep)) {
+      fail('禁止归档符号链接或越界文件', 403, 'E_SYMLINK_FORBIDDEN')
+    }
+
+    let md5Info
+    try {
+      const lst = await fs.promises.lstat(resolved)
+      if (!lst.isFile() || lst.isSymbolicLink() || lst.nlink !== 1) fail('仅允许归档独立普通文件', 403, 'E_INVALID_FILE')
+      if (lst.size <= 0) fail('源文件为空，无法归档', 400, 'E_EMPTY_FILE')
+      const maxArchBytes = VIDEO_EXTS.has(extWithDot) ? MAX_ARCHIVE_VIDEO_BYTES : MAX_ARCHIVE_FILE_BYTES
+      if (lst.size > maxArchBytes) fail(`源文件超过 ${VIDEO_EXTS.has(extWithDot) ? '256MB' : '50MB'} 归档上限`, 413, 'E_FILE_TOO_LARGE')
+      md5Info = await computeMd5StreamFromPath(resolved)
+    } catch (e) {
+      if (e.code === 'ELOOP') fail('禁止归档符号链接', 403, 'E_SYMLINK_FORBIDDEN')
+      if (e.code === 'ENOENT') fail('源文件不存在', 404, 'E_ARTIFACT_NOT_FOUND')
+      throw e
+    }
+
+    const effModelRaw = item.model || (typeof model === 'string' && model.trim() ? model.trim() : '') || inferModelTag(sourceTask, parentTask)
+    const effSceneRaw = item.scene || (typeof scene === 'string' && scene.trim() ? scene.trim() : '') || parentTask.title || sourceTask.title || '选片'
+
+    prepared.push({
+      sourceTaskId,
+      artifactName,
+      sourcePath: resolved,
+      size: md5Info.size,
+      ext: normalizeExt(extWithDot),
+      modelRaw: effModelRaw,
+      modelTag: sanitizeSegment(effModelRaw, 'model', 48),
+      sceneRaw: effSceneRaw,
+      sceneSlug: sanitizeSegment(effSceneRaw, '未命名', 48),
+      md5: md5Info.md5
+    })
+  }
+
+  const resolvedRoot = resolveArchiveRoot(cfg, archiveRoot)
+  await fs.promises.mkdir(resolvedRoot, {recursive: true, mode: 0o700})
+  const realArchiveRoot = await fs.promises.realpath(resolvedRoot)
+  const targetDir = path.join(realArchiveRoot, category)
+  if (!targetDir.startsWith(realArchiveRoot + path.sep)) {
+    fail('归档目录越界', 403, 'E_INVALID_ARCHIVE_ROOT')
+  }
+  await fs.promises.mkdir(targetDir, {recursive: true, mode: 0o700})
+  const targetStat = await fs.promises.lstat(targetDir)
+  if (targetStat.isSymbolicLink() || !targetStat.isDirectory() || (await fs.promises.realpath(targetDir)) !== targetDir) {
+    fail('归档目标分类目录路径异常或包含符号链接', 409, 'E_INVALID_ARCHIVE_DIR')
+  }
+
+  const candidateSizes = new Set(prepared.map(item => item.size))
+  const existingByMd5 = new Map()
+  const indexedPaths = new Set()
+  const cachedHashRows = ledger.db.prepare(
+    'SELECT archived_path, size_bytes, mtime_ms, md5 FROM media_archive_hashes WHERE category=?'
+  ).all(category)
+  const cachedHashByPath = new Map(cachedHashRows.map(r => [path.resolve(r.archived_path), r]))
+  const upsertHashStmt = ledger.db.prepare(`
+    INSERT INTO media_archive_hashes(archived_path, category, size_bytes, mtime_ms, md5)
+    VALUES(?,?,?,?,?)
+    ON CONFLICT(archived_path) DO UPDATE SET
+      category=excluded.category,
+      size_bytes=excluded.size_bytes,
+      mtime_ms=excluded.mtime_ms,
+      md5=excluded.md5
+  `)
+
+  const indexExistingFileAsync = async (filePath, fileName) => {
+    if (!filePath) return
+    try {
+      const resolvedEx = path.resolve(filePath)
+      if (indexedPaths.has(resolvedEx)) return
+      indexedPaths.add(resolvedEx)
+      const lst = await fs.promises.lstat(resolvedEx)
+      if (!lst.isFile() || lst.isSymbolicLink() || lst.size <= 0) return
+      const mtimeInt = Math.trunc(lst.mtimeMs)
+      const cached = cachedHashByPath.get(resolvedEx)
+      if (cached && cached.size_bytes === lst.size && cached.mtime_ms === mtimeInt && cached.md5) {
+        if (!existingByMd5.has(cached.md5)) {
+          existingByMd5.set(cached.md5, {file_name: fileName || path.basename(resolvedEx), archived_path: resolvedEx})
+        }
+        return
+      }
+      if (!candidateSizes.has(lst.size)) return
+      const {md5: exMd5} = await computeMd5StreamFromPath(resolvedEx)
+      try { upsertHashStmt.run(resolvedEx, category, lst.size, mtimeInt, exMd5) } catch {}
+      if (!existingByMd5.has(exMd5)) {
+        existingByMd5.set(exMd5, {file_name: fileName || path.basename(resolvedEx), archived_path: resolvedEx})
+      }
+    } catch {}
+  }
+
+  const existingRows = ledger.db.prepare(
+    'SELECT file_name, archived_path FROM media_archives WHERE category=? ORDER BY created_at ASC, seq ASC'
+  ).all(category)
+  for (const row of existingRows) {
+    await indexExistingFileAsync(row?.archived_path, row?.file_name)
+  }
+
+  let dirEntries = []
+  try {
+    dirEntries = (await fs.promises.readdir(targetDir, {withFileTypes: true}))
+      .filter(entry => entry.isFile())
+      .sort((a, b) => a.name.localeCompare(b.name))
+  } catch {}
+  for (const entry of dirEntries) {
+    await indexExistingFileAsync(path.join(targetDir, entry.name), entry.name)
+  }
+
+  const dateStr = normalizeDateStr(date)
+  const nextSeqByStem = new Map()
+  const writtenPaths = []
+  const entries = []
+  const skipped = []
+
+  try {
+    for (const item of prepared) {
+      const dup = existingByMd5.get(item.md5)
+      if (dup) {
+        skipped.push({
+          source_task_id: item.sourceTaskId,
+          source_artifact: item.artifactName,
+          category,
+          md5: item.md5,
+          reason: 'duplicate_md5',
+          existing_file_name: dup.file_name,
+          existing_archived_path: dup.archived_path,
+          message: `内容 MD5 (${item.md5}) 与已归档文件 ${dup.file_name} 相同，已跳过`
+        })
+        continue
+      }
+
+      const stemKey = `${dateStr}\0${item.modelTag}\0${item.sceneSlug}\0${item.ext}`
+      let seq = nextSeqByStem.get(stemKey) || 1
+      let chosenName = ''
+      let destPath = ''
+      let destFh = null
+
+      while (seq <= MAX_SEQ_ATTEMPTS) {
+        chosenName = formatArchiveFilename({
+          dateStr,
+          model: item.modelRaw,
+          scene: item.sceneRaw,
+          seq,
+          ext: item.ext
+        })
+        destPath = path.resolve(targetDir, chosenName)
+        if (!destPath.startsWith(targetDir + path.sep)) {
+          fail('归档文件路径越界', 403, 'E_PATH_ESCAPE')
+        }
+        try {
+          destFh = await fs.promises.open(
+            destPath,
+            fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW || 0),
+            0o600
+          )
+          break
+        } catch (e) {
+          if (e.code === 'EEXIST') {
+            seq++
+            continue
+          }
+          throw e
+        }
+      }
+
+      if (!destFh) {
+        fail('该日期/模型/场景归档序号已达上限', 409, 'E_ARCHIVE_SEQ_FULL')
+      }
+
+      const srcFh = await fs.promises.open(item.sourcePath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0))
+      let writtenMtimeMs = Date.now()
+      try {
+        const copyBuf = Buffer.allocUnsafe(64 * 1024)
+        let offset = 0
+        while (true) {
+          const {bytesRead} = await srcFh.read(copyBuf, 0, copyBuf.length, offset)
+          if (bytesRead <= 0) break
+          let written = 0
+          while (written < bytesRead) {
+            const {bytesWritten} = await destFh.write(copyBuf, written, bytesRead - written, offset + written)
+            written += bytesWritten
+          }
+          offset += bytesRead
+        }
+        writtenMtimeMs = Math.trunc((await destFh.stat()).mtimeMs)
+      } finally {
+        try { await srcFh.close() } catch {}
+        try { await destFh.close() } catch {}
+      }
+
+      writtenPaths.push(destPath)
+      nextSeqByStem.set(stemKey, seq + 1)
+      existingByMd5.set(item.md5, {file_name: chosenName, archived_path: destPath})
+
+      entries.push({
+        id: randomUUID(),
+        task_id: taskId,
+        source_task_id: item.sourceTaskId,
+        source_artifact: item.artifactName,
+        category,
+        model_tag: item.modelTag,
+        scene_slug: item.sceneSlug,
+        seq,
+        file_name: chosenName,
+        archived_path: destPath,
+        created_at: now(),
+        _md5: item.md5,
+        _size: item.size,
+        _mtime: writtenMtimeMs
+      })
+    }
+
+    if (entries.length > 0) {
+      ledger.tx(() => {
+        const insert = ledger.db.prepare(`
+          INSERT INTO media_archives(
+            id, task_id, source_task_id, source_artifact, category,
+            model_tag, scene_slug, seq, file_name, archived_path, created_at
+          ) VALUES(?,?,?,?,?,?,?,?,?,?,?)
+        `)
+        for (const rec of entries) {
+          insert.run(
+            rec.id,
+            rec.task_id,
+            rec.source_task_id,
+            rec.source_artifact,
+            rec.category,
+            rec.model_tag,
+            rec.scene_slug,
+            rec.seq,
+            rec.file_name,
+            rec.archived_path,
+            rec.created_at
+          )
+          upsertHashStmt.run(rec.archived_path, rec.category, rec._size, rec._mtime, rec._md5)
+          delete rec._md5
+          delete rec._size
+          delete rec._mtime
+        }
+        const modelCounts = new Map()
+        for (const e of entries) {
+          const tag = e.model_tag || 'model'
+          modelCounts.set(tag, (modelCounts.get(tag) || 0) + 1)
+        }
+        const modelSummary = [...modelCounts.entries()].map(([m, n]) => `${m} × ${n}`).join('、')
+        const skipNote = skipped.length > 0 ? `，按 MD5 跳过已归档重复产物 ${skipped.length} 项` : ''
+        ledger.event(
+          taskId,
+          actor,
+          '已归档选片',
+          `归档 ${entries.length} 张至「${category}」（${modelSummary} · 目录 ${targetDir}）${skipNote}`
+        )
+      })
+    }
+
+    const message = skipped.length > 0
+      ? (entries.length > 0
+        ? `新归档 ${entries.length} 项，按内容 MD5 跳过已归档重复产物 ${skipped.length} 项`
+        : `所选 ${skipped.length} 项产物内容（MD5）均已在「${category}」归档过，已跳过重复生成`)
+      : `已归档 ${entries.length} 项至「${category}」`
+
+    return Object.assign(entries, {skipped, skipped_count: skipped.length, message})
+  } catch (err) {
+    for (const p of writtenPaths) {
+      try { await fs.promises.unlink(p) } catch {}
     }
     throw err
   }

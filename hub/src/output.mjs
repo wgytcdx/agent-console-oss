@@ -622,16 +622,14 @@ export async function rawImageThumb(task,name,{maxPx=512,ifNoneMatch=''}={}) {
     const raw=rawImage(task,name)
     return {bytes:raw.bytes,contentType:raw.contentType,isThumb:false,etag:rawThumbEtag}
   }
-  const ws=path.join(resolveHubRoot(root),'workspaces',task.id)
-  const thumbDir=path.join(ws,'.thumbs')
+  const safeTaskDir=String(task.id || 'unknown').replace(/[^A-Za-z0-9._-]/g,'_').replace(/^\.+/,'') || 'unknown'
+  const thumbDir=path.join(resolveHubRoot(root),'data','thumbs',safeTaskDir)
   const keyHash=createHash('sha256').update(`${trimmedName}:${meta.size}:${meta.mtimeMs}:${maxPx}`).digest('hex').slice(0,24)
   const thumbFile=path.join(thumbDir,`${keyHash}.jpg`)
   try {
-    if(fs.existsSync(thumbFile)) {
-      const st=fs.lstatSync(thumbFile)
-      if(st.isFile() && !st.isSymbolicLink() && st.size>0) {
-        return {bytes:fs.readFileSync(thumbFile),contentType:'image/jpeg',isThumb:true,etag:jpgThumbEtag}
-      }
+    const st=await fs.promises.lstat(thumbFile)
+    if(st.isFile() && !st.isSymbolicLink() && st.nlink===1 && st.size>0) {
+      return {bytes:await fs.promises.readFile(thumbFile),contentType:'image/jpeg',isThumb:true,etag:jpgThumbEtag}
     }
   } catch {}
 
@@ -639,7 +637,11 @@ export async function rawImageThumb(task,name,{maxPx=512,ifNoneMatch=''}={}) {
   const job=(async()=>{
     const tmpOut=path.join(thumbDir,`.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2,8)}.jpg`)
     try {
-      fs.mkdirSync(thumbDir,{recursive:true,mode:0o700})
+      await fs.promises.mkdir(thumbDir,{recursive:true,mode:0o700})
+      const dirSt=await fs.promises.lstat(thumbDir)
+      if(!dirSt.isDirectory() || dirSt.isSymbolicLink()) {
+        throw new Error('thumbnail cache dir invalid')
+      }
       await execFileAsync('/usr/bin/sips',[
         '-Z',String(maxPx),
         '-s','format','jpeg',
@@ -647,11 +649,15 @@ export async function rawImageThumb(task,name,{maxPx=512,ifNoneMatch=''}={}) {
         meta.resolvedPath,
         '--out',tmpOut
       ],{timeout:8000})
-      const bytes=fs.readFileSync(tmpOut)
-      fs.renameSync(tmpOut,thumbFile)
+      const tmpSt=await fs.promises.lstat(tmpOut)
+      if(!tmpSt.isFile() || tmpSt.isSymbolicLink() || tmpSt.nlink!==1) {
+        throw new Error('thumbnail output invalid')
+      }
+      const bytes=await fs.promises.readFile(tmpOut)
+      await fs.promises.rename(tmpOut,thumbFile)
       return {bytes,contentType:'image/jpeg',isThumb:true,etag:jpgThumbEtag}
     } catch {
-      try {if(fs.existsSync(tmpOut)) fs.unlinkSync(tmpOut)} catch {}
+      try {await fs.promises.unlink(tmpOut)} catch {}
       const raw=rawImage(task,name)
       return {bytes:raw.bytes,contentType:raw.contentType,isThumb:false,etag:rawThumbEtag}
     } finally {

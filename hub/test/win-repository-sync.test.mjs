@@ -81,7 +81,11 @@ test('Win GitHub URL remains on the clone and branch path',async t=>{
   const repository='https://github.com/example/project.git'
   const result=await prepareTaskWorkspace({workerRoot,taskId:'github-repo',repository,
     execRunner:async (_cmd,args)=>{calls.push(args)}})
-  assert.deepEqual(calls,[['clone',repository,result.repoDir],['-C',result.repoDir,'checkout','-B','agent-task/github-repo']])
+  const safeFlags=['-c','core.hooksPath=/dev/null','-c','core.fsmonitor=false','-c','core.symlinks=false','-c','protocol.ext.allow=never']
+  assert.deepEqual(calls,[
+    [...safeFlags,'clone','--',repository,result.repoDir],
+    [...safeFlags,'-C',result.repoDir,'checkout','-B','agent-task/github-repo']
+  ])
 })
 
 test('Win Codex bounds writable roots, gates shell networking, and keeps plan/review read-only',async t=>{

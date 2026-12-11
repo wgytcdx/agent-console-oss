@@ -207,13 +207,24 @@ export async function pushOriginNonGui(repoDir,{
   if(!curBranch || curBranch==='HEAD') {
     return {status:'skipped',mode:'wincredman',detail:'当前处于分离 HEAD 状态，跳过远端推送'}
   }
+  let sanitizedRemote=remoteUrl
+  try {
+    const u=new URL(remoteUrl)
+    if(u.username || u.password) {
+      u.username=''
+      u.password=''
+      sanitizedRemote=u.toString()
+    }
+  } catch {
+    sanitizedRemote=String(remoteUrl || '').replace(/(https?:\/\/)[^/@\s]+@/gi,'$1')
+  }
   try {
     await execRunner(gitBinary,buildWinGitArgs(repoDir,['push','origin',curBranch],{platform,useWinCredMan}),{cwd:repoDir,env:pushEnv,timeout:45000})
     return {
       status:'pushed',
       mode:'wincredman',
       branch:curBranch,
-      remote:remoteUrl,
+      remote:sanitizedRemote,
       detail:`已通过 Windows 凭据管理器非 GUI 通道推送至 origin/${curBranch}`
     }
   } catch(err) {
@@ -223,7 +234,7 @@ export async function pushOriginNonGui(repoDir,{
       status:'failed',
       mode:'wincredman',
       branch:curBranch,
-      remote:remoteUrl,
+      remote:sanitizedRemote,
       detail:`非 GUI 远端推送未成功（本地已合入打包）：${cleanMsg}`
     }
   }

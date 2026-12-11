@@ -756,6 +756,19 @@ export class UsageTailIndex {
         err
       )
       this.callerRows.push(cr)
+      if (this.callerRows.length > 100000) {
+        const dropped = this.callerRows.splice(0, 10000)
+        const droppedByKey = new Map()
+        for (const oldCr of dropped) {
+          droppedByKey.set(oldCr.callerKeyId, (droppedByKey.get(oldCr.callerKeyId) || 0) + 1)
+        }
+        for (const [kId, cnt] of droppedByKey) {
+          const kEntry = this.callerKeyAudit.get(kId)
+          if (!kEntry) continue
+          kEntry.rows.splice(0, cnt)
+          if (kEntry.rows.length === 0) this.callerKeyAudit.delete(kId)
+        }
+      }
       let entry = this.callerKeyAudit.get(callerKeyId)
       if (!entry) {
         entry = { count: 0, totalTokens: 0, totalUsd: 0, errorCount: 0, rows: [] }
@@ -970,6 +983,7 @@ export class MagpieSource {
     this.agyPlan=typeof options.agyPlan==='string' && options.agyPlan.trim() ? options.agyPlan.trim() : 'Google AI Ultra(20x)'
     this.agyProxy=options.agyProxy || null
     this.agyHomeDir=typeof options.agyHomeDir==='string' && options.agyHomeDir.trim() ? options.agyHomeDir.trim() : null
+    this.allowProbeInCi=options.allowProbeInCi===true
     this.directProvider=options.directProvider || null
     this.agyCliQuota=null
     this.agyCliBackoffStepsMs=Array.isArray(options.agyCliBackoffStepsMs) && options.agyCliBackoffStepsMs.length
@@ -1032,7 +1046,7 @@ export class MagpieSource {
       this.agyCliRetryAfter=baseMs+delayMs
       return null
     }
-    if(isAgyProbeSuppressedEnv(process.env)) return null
+    if(!this.allowProbeInCi && isAgyProbeSuppressedEnv(process.env)) return null
     if(!this.agyBinary || !fs.existsSync(this.agyBinary)) return recordFailure()
     const homeDir=this.agyHomeDir || os.homedir()
     if(!hasLocalAgyAuthStore(homeDir,process.platform,process.env)) return recordFailure()

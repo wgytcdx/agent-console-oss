@@ -2,7 +2,17 @@ import {createHash, randomUUID} from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import {JARVIS_CONTRACT_VERSION} from './contract.mjs'
-import {appendAuditEvent, computeActionScopeSha256, ensureAuditEventsTable, redactJarvis} from './permissions.mjs'
+import {
+  appendAuditEvent,
+  clampSpecialHighRiskTtlSeconds,
+  classifySpecialHighRiskMatter,
+  computeActionScopeSha256,
+  doesGrantMatchMatterScope,
+  ensureAuditEventsTable,
+  inferActionKind,
+  normalizeMatterScope,
+  redactJarvis
+} from './permissions.mjs'
 import {isValidJarvisTransition, mapJarvisToHubStatus, validateJarvisTaskInvariants} from './status-mapper.mjs'
 
 const MAX_ATTACHMENTS = 24
@@ -31,6 +41,7 @@ CREATE TABLE IF NOT EXISTS jarvis_tasks (
   task_json TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_jarvis_tasks_seq ON jarvis_tasks(seq DESC);
+CREATE INDEX IF NOT EXISTS idx_jarvis_tasks_status_seq ON jarvis_tasks(status, seq DESC);
 CREATE INDEX IF NOT EXISTS idx_jarvis_tasks_status_updated ON jarvis_tasks(status, updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_jarvis_tasks_conv ON jarvis_tasks(external_conversation_id, seq);
 
@@ -85,6 +96,53 @@ CREATE TABLE IF NOT EXISTS jarvis_agent_sessions (
   PRIMARY KEY (conversation_id, target_agent)
 );
 CREATE INDEX IF NOT EXISTS idx_jarvis_agent_sessions_updated ON jarvis_agent_sessions(updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS jarvis_permission_grants (
+  grant_id TEXT PRIMARY KEY,
+  grant_mode TEXT NOT NULL CHECK (grant_mode IN ('standing', 'ttl')),
+  matter_scope_key TEXT NOT NULL,
+  matter_scope_label TEXT NOT NULL,
+  capability_id TEXT NOT NULL,
+  action_kind TEXT NOT NULL,
+  target_scope TEXT NOT NULL,
+  risk_level TEXT NOT NULL CHECK (risk_level IN ('L0','L1','L2','L3')),
+  is_special_high_risk INTEGER NOT NULL DEFAULT 0,
+  high_risk_category TEXT,
+  ttl_seconds INTEGER,
+  created_at TEXT NOT NULL,
+  created_at_ms INTEGER NOT NULL,
+  expires_at TEXT,
+  expires_at_ms INTEGER,
+  status TEXT NOT NULL CHECK (status IN ('active', 'expired', 'revoked')),
+  revoked_at TEXT,
+  granted_by TEXT NOT NULL,
+  granted_device TEXT,
+  hardware_verified INTEGER NOT NULL DEFAULT 0,
+  token_hash TEXT,
+  source_task_id TEXT,
+  hit_count INTEGER NOT NULL DEFAULT 0,
+  last_used_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_jarvis_perm_grants_scope ON jarvis_permission_grants(capability_id, action_kind, status);
+CREATE INDEX IF NOT EXISTS idx_jarvis_perm_grants_key ON jarvis_permission_grants(matter_scope_key, status);
+
+CREATE TABLE IF NOT EXISTS jarvis_pending_actions (
+  task_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  payload_json TEXT NOT NULL,
+  updated_at_ms INTEGER NOT NULL,
+  PRIMARY KEY (task_id, kind)
+);
+CREATE INDEX IF NOT EXISTS idx_jarvis_pending_actions_updated ON jarvis_pending_actions(updated_at_ms);
+
+CREATE TABLE IF NOT EXISTS jarvis_consumed_nonces (
+  scope TEXT NOT NULL,
+  nonce TEXT NOT NULL,
+  expires_at_ms INTEGER NOT NULL,
+  consumed_at_ms INTEGER NOT NULL,
+  PRIMARY KEY (scope, nonce)
+);
+CREATE INDEX IF NOT EXISTS idx_jarvis_consumed_nonces_exp ON jarvis_consumed_nonces(expires_at_ms);
 `
 
 export function utcNowIso(nowMs = Date.now()) {
@@ -95,6 +153,23 @@ function sanitizeFilename(rawName, fallbackExt = '.bin') {
   const base = path.basename(String(rawName || 'attachment')).replace(/[^A-Za-z0-9._-]/g, '_')
   const cleaned = base.replace(/^\.+/, '') || `file${fallbackExt}`
   return cleaned.slice(0, 96)
+}
+
+function safeJsonParse(raw, fallback = null) {
+  if (typeof raw !== 'string' || !raw) return fallback
+  try {
+    return JSON.parse(raw)
+  } catch {
+    return fallback
+  }
+}
+
+function sanitizeSafeWorkspaceId(rawId, prefix = 'id') {
+  const raw = String(rawId ?? '')
+  const cleaned = raw.replace(/[^A-Za-z0-9._-]/g, '_').replace(/^\.+/, '').slice(0, 96)
+  if (cleaned && cleaned !== '.' && cleaned !== '..') return cleaned
+  const digest = createHash('sha256').update(raw || prefix).digest('hex').slice(0, 12)
+  return `${prefix}-${digest}`
 }
 
 const TERMINAL_STATUS_SET = new Set(['completed', 'failed', 'cancelled'])
@@ -123,6 +198,8 @@ export class JarvisLedger {
     this._inMemoryIdemKeys = new Map()
     this._pendingFastWrites = []
     this._fastFlushScheduled = false
+    this._fastFlushRetryTimer = null
+    this._eventsSinceLastPrune = 0
     this._taskMutationVersion = 0
     this._summariesMemo = null
     this._convHistoryCache = new Map()
@@ -191,6 +268,17 @@ export class JarvisLedger {
         FROM jarvis_tasks
         ORDER BY seq DESC
         LIMIT ?
+      `),
+      listActiveNonTerminalTasks: this.db.prepare(`
+        SELECT task_json, (
+          SELECT epoch FROM jarvis_events e
+          WHERE e.task_id = jarvis_tasks.task_id
+          ORDER BY e.seq DESC
+          LIMIT 1
+        ) AS latest_event_epoch
+        FROM jarvis_tasks
+        WHERE status IN ('created', 'routed', 'running')
+        ORDER BY seq ASC
       `)
     }
 
@@ -249,6 +337,10 @@ export class JarvisLedger {
 
   flushPendingFastWrites() {
     this._fastFlushScheduled = false
+    if (this._fastFlushRetryTimer) {
+      clearTimeout(this._fastFlushRetryTimer)
+      this._fastFlushRetryTimer = null
+    }
     if (this._closed || this._pendingFastWrites.length === 0) {
       this._pendingFastWrites.length = 0
       return
@@ -262,50 +354,94 @@ export class JarvisLedger {
       startedTx = false
     }
     try {
-      for (const item of batch) {
-        const {task, ev} = item
-        this._stmts.insertEventWithSeq.run(
-          ev.seq,
-          this.epoch,
-          ev.event_type,
-          ev.task_id,
-          ev.timestamp,
-          ev.idempotency_key,
-          JSON.stringify(ev.payload || {})
-        )
-        this._stmts.insertTask.run(
-          task.task_id,
-          task.idempotency_key,
-          task.seq,
-          task.status,
-          task.hub_status,
-          item.hubTaskId ?? null,
-          task.external_conversation_id,
-          task.agent_session_id,
-          task.source_surface,
-          task.original_prompt,
-          task.routing_decision?.task_type || null,
-          task.routing_decision?.target_executor || null,
-          task.created_at,
-          task.updated_at,
-          task.routed_at,
-          task.started_at,
-          task.completed_at,
-          JSON.stringify(task)
-        )
-        this._inMemoryTasks.delete(task.task_id)
-        this._inMemoryIdemKeys.delete(task.idempotency_key)
-      }
+      this._runIsolatedWrite(() => {
+        for (const item of batch) {
+          const {task, ev} = item
+          this._stmts.insertEventWithSeq.run(
+            ev.seq,
+            this.epoch,
+            ev.event_type,
+            ev.task_id,
+            ev.timestamp,
+            ev.idempotency_key,
+            JSON.stringify(ev.payload || {})
+          )
+          this._stmts.insertTask.run(
+            task.task_id,
+            task.idempotency_key,
+            task.seq,
+            task.status,
+            task.hub_status,
+            item.hubTaskId ?? null,
+            task.external_conversation_id,
+            task.agent_session_id,
+            task.source_surface,
+            task.original_prompt,
+            task.routing_decision?.task_type || null,
+            task.routing_decision?.target_executor || null,
+            task.created_at,
+            task.updated_at,
+            task.routed_at,
+            task.started_at,
+            task.completed_at,
+            JSON.stringify(task)
+          )
+        }
+      })
       if (startedTx) this.db.exec('COMMIT')
-    } catch (err) {
-      if (startedTx) {
-        try { this.db.exec('ROLLBACK') } catch {}
-      }
+      // Only evict in-memory fast-write copies AFTER COMMIT succeeds so rollback never drops tasks.
       for (const item of batch) {
         this._inMemoryTasks.delete(item.task.task_id)
         this._inMemoryIdemKeys.delete(item.task.idempotency_key)
       }
-      if (!this._closed) throw err
+    } catch (err) {
+      if (startedTx) {
+        try { this.db.exec('ROLLBACK') } catch {}
+      }
+      if (this._closed) {
+        for (const item of batch) {
+          this._inMemoryTasks.delete(item.task.task_id)
+          this._inMemoryIdemKeys.delete(item.task.idempotency_key)
+        }
+        return
+      }
+      const requeue = []
+      for (const item of batch) {
+        const retries = (item._retryCount || 0) + 1
+        if (retries <= 3) {
+          requeue.push({...item, _retryCount: retries})
+        } else {
+          this._inMemoryTasks.delete(item.task.task_id)
+          this._inMemoryIdemKeys.delete(item.task.idempotency_key)
+        }
+      }
+      if (requeue.length > 0) {
+        this._pendingFastWrites.unshift(...requeue)
+        if (!this._fastFlushRetryTimer) {
+          this._fastFlushRetryTimer = setTimeout(() => {
+            this._fastFlushRetryTimer = null
+            try { this.flushPendingFastWrites() } catch {}
+          }, 50)
+          this._fastFlushRetryTimer.unref?.()
+        }
+      }
+      throw err
+    }
+  }
+
+  pruneOldEvents({maxEvents = 20000} = {}) {
+    if (this._closed) return {pruned: 0}
+    const cap = Math.max(500, Math.trunc(Number(maxEvents) || 20000))
+    try {
+      const bounds = this.db.prepare('SELECT COUNT(*) AS cnt, MAX(seq) AS max_seq FROM jarvis_events').get()
+      const cnt = Number(bounds?.cnt || 0)
+      const maxSeq = Number(bounds?.max_seq || 0)
+      if (cnt <= cap || maxSeq <= cap) return {pruned: 0}
+      const cutoffSeq = maxSeq - cap
+      const res = this.db.prepare('DELETE FROM jarvis_events WHERE seq <= ?').run(cutoffSeq)
+      return {pruned: Number(res?.changes || 0)}
+    } catch {
+      return {pruned: 0}
     }
   }
 
@@ -313,6 +449,10 @@ export class JarvisLedger {
     try {
       this.flushPendingFastWrites()
     } catch {}
+    if (this._fastFlushRetryTimer) {
+      clearTimeout(this._fastFlushRetryTimer)
+      this._fastFlushRetryTimer = null
+    }
     this._closed = true
     this._inMemoryTasks.clear()
     this._inMemoryIdemKeys.clear()
@@ -332,16 +472,21 @@ export class JarvisLedger {
 
   appendEvent({eventType, taskId = null, idempotencyKey = null, payload = {}, timestamp = utcNowIso(), emit = true}) {
     if (this._pendingFastWrites.length > 0) this.flushPendingFastWrites()
-    const info = this._stmts.insertEventAuto.run(
+    const info = this._runIsolatedWrite(() => this._stmts.insertEventAuto.run(
       this.epoch,
       eventType,
       taskId,
       timestamp,
       idempotencyKey,
       JSON.stringify(payload || {})
-    )
+    ))
     const seq = Number(info.lastInsertRowid)
     if (seq > this._seqCounter) this._seqCounter = seq
+    this._eventsSinceLastPrune += 1
+    if (this._eventsSinceLastPrune >= 500) {
+      this._eventsSinceLastPrune = 0
+      this.pruneOldEvents()
+    }
     const frame = {
       contract_version: JARVIS_CONTRACT_VERSION,
       seq,
@@ -367,10 +512,39 @@ export class JarvisLedger {
       ORDER BY seq ASC
       LIMIT ?
     `).all(safeSince, safeLimit)
-    return rows.map(r => {
-      const payload = JSON.parse(r.payload_json || '{}')
+    const parsedRows = rows.map(r => ({
+      row: r,
+      payload: safeJsonParse(r.payload_json, {}) || {}
+    }))
+    const hydrateIds = [...new Set(
+      parsedRows
+        .filter(({row, payload}) => row.task_id && String(row.event_type || '').startsWith('task.') && !payload.task)
+        .map(({row}) => row.task_id)
+    )]
+    const hydratedTasks = new Map()
+    if (hydrateIds.length > 0 && !this._closed) {
+      const missingDbIds = []
+      for (const tid of hydrateIds) {
+        const mem = this._inMemoryTasks.get(tid)
+        if (mem) hydratedTasks.set(tid, mem)
+        else missingDbIds.push(tid)
+      }
+      if (missingDbIds.length === 1) {
+        const one = this._stmts.getTask.get(missingDbIds[0])
+        const parsed = one ? safeJsonParse(one.task_json, null) : null
+        if (parsed) hydratedTasks.set(missingDbIds[0], parsed)
+      } else if (missingDbIds.length > 1) {
+        const placeholders = missingDbIds.map(() => '?').join(', ')
+        const dbRows = this.db.prepare(`SELECT task_id, task_json FROM jarvis_tasks WHERE task_id IN (${placeholders})`).all(...missingDbIds)
+        for (const dr of dbRows) {
+          const parsed = safeJsonParse(dr.task_json, null)
+          if (parsed) hydratedTasks.set(dr.task_id, parsed)
+        }
+      }
+    }
+    return parsedRows.map(({row: r, payload}) => {
       if (r.task_id && String(r.event_type || '').startsWith('task.') && !payload.task) {
-        const latest = this.getTask(r.task_id)
+        const latest = hydratedTasks.get(r.task_id)
         if (latest) payload.task = latest
       }
       return {
@@ -391,7 +565,7 @@ export class JarvisLedger {
     const mem = this._inMemoryTasks.get(taskId)
     if (mem) return mem
     const row = this._stmts.getTask.get(taskId)
-    return row ? JSON.parse(row.task_json) : null
+    return row ? safeJsonParse(row.task_json, null) : null
   }
 
   getTaskStatus(taskId, {allowDbFallback = true} = {}) {
@@ -412,7 +586,7 @@ export class JarvisLedger {
     const mem = this._inMemoryIdemKeys.get(idempotencyKey)
     if (mem) return mem
     const row = this._stmts.getTaskByIdem.get(idempotencyKey)
-    return row ? JSON.parse(row.task_json) : null
+    return row ? safeJsonParse(row.task_json, null) : null
   }
 
   listTasks({status = null, limit = 50} = {}) {
@@ -421,7 +595,18 @@ export class JarvisLedger {
     const rows = status
       ? this.db.prepare('SELECT task_json FROM jarvis_tasks WHERE status = ? ORDER BY seq DESC LIMIT ?').all(status, safeLimit)
       : this.db.prepare('SELECT task_json FROM jarvis_tasks ORDER BY seq DESC LIMIT ?').all(safeLimit)
-    return rows.map(r => JSON.parse(r.task_json))
+    return rows.map(r => safeJsonParse(r.task_json, null)).filter(Boolean)
+  }
+
+  listActiveNonTerminalTasks() {
+    if (this._pendingFastWrites.length > 0) this.flushPendingFastWrites()
+    const rows = this._stmts.listActiveNonTerminalTasks.all()
+    return rows
+      .map(r => ({
+        task: safeJsonParse(r.task_json, null),
+        latest_event_epoch: r.latest_event_epoch || null
+      }))
+      .filter(item => item.task !== null)
   }
 
   /**
@@ -454,10 +639,24 @@ export class JarvisLedger {
     const safeLimit = Math.max(1, Math.min(100, Math.trunc(Number(limit) || 24)))
     const rows = this._stmts.listConvTasks.all(convId, safeLimit)
     if (rows.length > 0) {
-      return rows.map(r => JSON.parse(r.task_json))
+      return rows.map(r => safeJsonParse(r.task_json, null)).filter(Boolean)
+    }
+    // Resolve alias/drifted lookups where a client queries by `task_id` (e.g. legacy null-conv task
+    // or a task whose external_conversation_id was promoted to `conv-<task_id>`).
+    const directTask = this.getTask(convId)
+    if (directTask) {
+      const canonicalConvId = String(directTask.external_conversation_id || '').trim()
+      if (canonicalConvId && canonicalConvId !== convId) {
+        const canonicalRows = this._stmts.listConvTasks.all(canonicalConvId, safeLimit)
+        if (canonicalRows.length > 0) {
+          return canonicalRows.map(r => safeJsonParse(r.task_json, null)).filter(Boolean)
+        }
+      }
+      return [directTask]
     }
     const single = this._stmts.listLegacySingleConvTask.get(convId)
-    return single ? [JSON.parse(single.task_json)] : []
+    const parsedSingle = single ? safeJsonParse(single.task_json, null) : null
+    return parsedSingle ? [parsedSingle] : []
   }
 
   /**
@@ -506,19 +705,28 @@ export class JarvisLedger {
   }
 
   taskWorkspaceDir(taskId) {
-    const safeId = String(taskId || '').replace(/[^A-Za-z0-9._-]/g, '_')
-    return path.join(this.workspacesDir, safeId)
+    const safeId = sanitizeSafeWorkspaceId(taskId, 'task')
+    const base = path.resolve(this.workspacesDir)
+    const target = path.resolve(base, safeId)
+    if (!target.startsWith(base + path.sep)) {
+      throw Object.assign(new Error('非法的工作区任务标识'), {status: 400, code: 'INVALID_TASK_WORKSPACE_ID'})
+    }
+    return target
   }
 
   conversationSessionWorkspaceDir(conversationId) {
     const raw = String(conversationId || '').trim() || 'default'
-    const safeId = raw.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 96) || 'default'
-    const dir = path.join(this.workspacesDir, 'sessions', safeId)
+    const safeId = sanitizeSafeWorkspaceId(raw, 'conv')
+    const sessionsBase = path.resolve(this.workspacesDir, 'sessions')
+    const dir = path.resolve(sessionsBase, safeId)
+    if (!dir.startsWith(sessionsBase + path.sep)) {
+      throw Object.assign(new Error('非法的会话工作区标识'), {status: 400, code: 'INVALID_CONV_WORKSPACE_ID'})
+    }
     fs.mkdirSync(dir, {recursive: true, mode: 0o700})
     try {
       return fs.realpathSync(dir)
     } catch {
-      return path.resolve(dir)
+      return dir
     }
   }
 
@@ -603,12 +811,27 @@ export class JarvisLedger {
       throw Object.assign(new Error('单任务输入附件总大小超出 50 MB 限制'), {status: 413, code: 'ATTACHMENT_TOTAL_TOO_LARGE'})
     }
 
+    const rawFilename = String(filename || 'attachment.bin').trim()
+    if (/(?:^|[/\\])(?:\.env(?:\.[^/\\]+)?|id_rsa|id_ed25519|config\.json|dot-auth\.json|.*\.pem|.*\.key|.*\.p12|.*\.keystore)$/i.test(rawFilename)) {
+      throw Object.assign(new Error(`禁止上传敏感凭据文件名: ${rawFilename}`), {status: 400, code: 'ATTACHMENT_FORBIDDEN_FILENAME'})
+    }
+    const ext = path.extname(rawFilename).toLowerCase()
+    const FORBIDDEN_EXEC_EXT = new Set(['.sh', '.bash', '.zsh', '.bat', '.cmd', '.ps1', '.exe', '.msi', '.app', '.dmg', '.pkg', '.dylib', '.so', '.dll', '.scr', '.vbs', '.command'])
+    if (FORBIDDEN_EXEC_EXT.has(ext)) {
+      throw Object.assign(new Error(`禁止上传可执行脚本或二进制附件: ${ext}`), {status: 400, code: 'ATTACHMENT_FORBIDDEN_TYPE'})
+    }
     const attId = `att-${randomUUID().slice(0, 8)}`
-    const safeFile = `${attId}-${sanitizeFilename(filename)}`
+    const safeFile = `${attId}-${sanitizeFilename(rawFilename)}`
     const storageRef = `inputs/${safeFile}`
     const fullPath = path.join(this.taskWorkspaceDir(taskId), storageRef)
-    fs.mkdirSync(path.dirname(fullPath), {recursive: true})
-    fs.writeFileSync(fullPath, buf)
+    fs.mkdirSync(path.dirname(fullPath), {recursive: true, mode: 0o700})
+    const writeFlags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW || 0)
+    const fd = fs.openSync(fullPath, writeFlags, 0o600)
+    try {
+      fs.writeFileSync(fd, buf)
+    } finally {
+      fs.closeSync(fd)
+    }
 
     const sha256 = createHash('sha256').update(buf).digest('hex')
     const inferredSensitivity = sensitivity || (['image', 'screenshot', 'file'].includes(kind) ? 'sensitive' : 'normal')
@@ -658,6 +881,9 @@ export class JarvisLedger {
     externalConversationId = null,
     agentSessionId = null,
     hubTaskId = null,
+    preferredModel = null,
+    selectedModel = null,
+    taintLevel = null,
     nowMs = Date.now()
   }) {
     const safePrompt = String(prompt ?? '').trim()
@@ -672,6 +898,7 @@ export class JarvisLedger {
 
     const now = utcNowIso(nowMs)
     const taskId = `jtask-${randomUUID().slice(0, 12)}`
+    const resolvedExternalConversationId = String(externalConversationId ?? '').trim() || `conv-${taskId}`
     const surface = ['mac', 'android', 'web'].includes(sourceSurface) ? sourceSurface : 'mac'
     const normalizedCtx = {
       app_name: contextMeta?.app_name ?? null,
@@ -699,7 +926,7 @@ export class JarvisLedger {
       seq: ev.seq,
       status: 'created',
       hub_status: hubMap.hub_status,
-      external_conversation_id: externalConversationId,
+      external_conversation_id: resolvedExternalConversationId,
       agent_session_id: agentSessionId,
       original_prompt: safePrompt,
       source_surface: surface,
@@ -732,7 +959,10 @@ export class JarvisLedger {
       updated_at: now,
       routed_at: null,
       started_at: null,
-      completed_at: null
+      completed_at: null,
+      ...(preferredModel !== null ? {preferred_model: preferredModel} : {}),
+      ...(selectedModel !== null ? {selected_model: selectedModel} : {}),
+      ...(taintLevel !== null ? {taint_level: taintLevel} : {})
     }
 
     const valid = validateJarvisTaskInvariants(task)
@@ -740,7 +970,7 @@ export class JarvisLedger {
       throw new Error(`Invalid created JarvisTask: ${JSON.stringify(valid.errors)}`)
     }
 
-    this._stmts.insertTask.run(
+    this._runIsolatedWrite(() => this._stmts.insertTask.run(
       task.task_id,
       task.idempotency_key,
       task.seq,
@@ -759,7 +989,7 @@ export class JarvisLedger {
       task.started_at,
       task.completed_at,
       JSON.stringify(task)
-    )
+    ))
     this._trackTaskStatus(task.task_id, task.status)
     this._bumpMutation()
 
@@ -782,6 +1012,9 @@ export class JarvisLedger {
     hubTaskId = null,
     routingDecision,
     executorRef,
+    preferredModel = null,
+    selectedModel = null,
+    taintLevel = null,
     progressStep = '正在思考并生成回复…',
     progressPercent = 35,
     timelineSummary = null,
@@ -802,6 +1035,7 @@ export class JarvisLedger {
 
     const now = utcNowIso(nowMs)
     const taskId = `jtask-${randomUUID().slice(0, 12)}`
+    const resolvedExternalConversationId = String(externalConversationId ?? '').trim() || `conv-${taskId}`
     const surface = ['mac', 'android', 'web'].includes(sourceSurface) ? sourceSurface : 'mac'
     const normalizedCtx = {
       app_name: contextMeta?.app_name ?? null,
@@ -826,7 +1060,7 @@ export class JarvisLedger {
       seq,
       status: 'running',
       hub_status: hubMap.hub_status,
-      external_conversation_id: externalConversationId,
+      external_conversation_id: resolvedExternalConversationId,
       agent_session_id: agentSessionId,
       original_prompt: safePrompt,
       source_surface: surface,
@@ -857,7 +1091,10 @@ export class JarvisLedger {
       updated_at: now,
       routed_at: now,
       started_at: now,
-      completed_at: null
+      completed_at: null,
+      ...(preferredModel !== null ? {preferred_model: preferredModel} : {}),
+      ...(selectedModel !== null ? {selected_model: selectedModel} : {}),
+      ...(taintLevel !== null ? {taint_level: taintLevel} : {})
     }
 
     const valid = validateJarvisTaskInvariants(task)
@@ -918,6 +1155,12 @@ export class JarvisLedger {
     externalConversationId,
     agentSessionId,
     hubTaskId,
+    taintLevel,
+    structuredCards,
+    cards,
+    selectedModel,
+    preferredModel,
+    memoryContext,
     nowMs = Date.now()
   }) {
     const current = this.getTask(taskId)
@@ -961,7 +1204,13 @@ export class JarvisLedger {
       updated_at: now,
       routed_at: nextStatus === 'routed' && !current.routed_at ? now : current.routed_at,
       started_at: nextStatus === 'running' && !current.started_at ? now : current.started_at,
-      completed_at: ['completed', 'failed', 'cancelled'].includes(nextStatus) ? now : (nextStatus === 'routed' ? null : current.completed_at)
+      completed_at: ['completed', 'failed', 'cancelled'].includes(nextStatus) ? now : (nextStatus === 'routed' ? null : current.completed_at),
+      ...(taintLevel !== undefined ? {taint_level: taintLevel} : {}),
+      ...(structuredCards !== undefined ? {structured_cards: structuredCards} : {}),
+      ...(cards !== undefined ? {cards} : (structuredCards !== undefined ? {cards: structuredCards} : {})),
+      ...(selectedModel !== undefined ? {selected_model: selectedModel} : {}),
+      ...(preferredModel !== undefined ? {preferred_model: preferredModel} : {}),
+      ...(memoryContext !== undefined ? {memory_context: memoryContext} : {})
     }
 
     const eventType = nextStatus === current.status ? 'task.progress' : `task.${nextStatus}`
@@ -992,7 +1241,7 @@ export class JarvisLedger {
     if (!valid.ok) {
       throw new Error(`JarvisTask invariant violation on ${stamped.task_id}: ${JSON.stringify(valid.errors)}`)
     }
-    this._stmts.updateTask.run(
+    this._runIsolatedWrite(() => this._stmts.updateTask.run(
       stamped.seq,
       stamped.status,
       stamped.hub_status,
@@ -1007,7 +1256,7 @@ export class JarvisLedger {
       stamped.completed_at,
       JSON.stringify(stamped),
       stamped.task_id
-    )
+    ))
     this._trackTaskStatus(stamped.task_id, stamped.status)
     this._bumpMutation()
     if (stamped.status === 'completed') {
@@ -1017,11 +1266,31 @@ export class JarvisLedger {
     return stamped
   }
 
-  createPendingConfirmation({taskId, stepId, riskLevel, targetDeviceId, actionScope, ttlSeconds = 300, nowMs = Date.now()}) {
-    const confirmationId = `cfm-${randomUUID().slice(0, 10)}`
+  createPendingConfirmation({
+    taskId,
+    stepId,
+    riskLevel,
+    targetDeviceId,
+    actionScope,
+    ttlSeconds = 300,
+    confirmationId: explicitConfirmationId = null,
+    actionScopeSha256: explicitScopeSha = null,
+    expiresAt: explicitExpiresAt = null,
+    expiresAtMs = null,
+    nonce = null,
+    challengeNonce = null,
+    requiresHardwareSignature = null,
+    taintLevel = null,
+    argv = null,
+    cwd = null,
+    envHash = null,
+    nowMs = Date.now()
+  }) {
+    const confirmationId = explicitConfirmationId || `cfm-${randomUUID().slice(0, 10)}`
     const now = utcNowIso(nowMs)
-    const expiresAt = utcNowIso(nowMs + Math.max(60, Math.min(900, Math.trunc(ttlSeconds))) * 1000)
-    const scopeSha = computeActionScopeSha256(actionScope)
+    const computedExpMs = expiresAtMs ?? (nowMs + Math.max(10, Math.min(900, Math.trunc(ttlSeconds))) * 1000)
+    const expiresAt = explicitExpiresAt || utcNowIso(computedExpMs)
+    const scopeSha = explicitScopeSha || computeActionScopeSha256(actionScope)
     this.db.prepare(`
       INSERT INTO jarvis_confirmations (
         confirmation_id, task_id, step_id, risk_level, target_device_id,
@@ -1046,7 +1315,15 @@ export class JarvisLedger {
       action_scope: actionScope,
       action_scope_sha256: scopeSha,
       expires_at: expiresAt,
-      fail_closed: true
+      expires_at_ms: Math.trunc(computedExpMs),
+      fail_closed: true,
+      ...(nonce !== null ? {nonce} : {}),
+      ...(challengeNonce !== null ? {challenge_nonce: challengeNonce} : {}),
+      ...(requiresHardwareSignature !== null ? {requires_hardware_signature: Boolean(requiresHardwareSignature)} : {}),
+      ...(taintLevel !== null ? {taint_level: taintLevel} : {}),
+      ...(argv !== null ? {argv} : {}),
+      ...(cwd !== null ? {cwd} : {}),
+      ...(envHash !== null ? {env_hash: envHash} : {})
     }
   }
 
@@ -1059,7 +1336,7 @@ export class JarvisLedger {
     if (!row) return null
     return {
       ...row,
-      action_scope: JSON.parse(row.action_scope_json)
+      action_scope: safeJsonParse(row.action_scope_json, {summary: 'corrupted_action_scope', targets: []})
     }
   }
 
@@ -1069,6 +1346,394 @@ export class JarvisLedger {
       SET status = ?, confirmed_by = ?, confirmation_device = ?, confirmed_at = ?, token_hash = ?
       WHERE confirmation_id = ?
     `).run(status, confirmedBy, confirmationDevice, confirmedAt, tokenHash, confirmationId)
+  }
+
+  _hydratePermissionGrantRow(row, nowMs = Date.now()) {
+    if (!row) return null
+    const expMs = row.expires_at_ms !== null && row.expires_at_ms !== undefined
+      ? Number(row.expires_at_ms)
+      : null
+    let effectiveStatus = row.status
+    if (effectiveStatus === 'active' && expMs !== null && Number.isFinite(expMs) && nowMs >= expMs) {
+      effectiveStatus = 'expired'
+    }
+    const remainingSeconds = expMs !== null && Number.isFinite(expMs)
+      ? Math.max(0, Math.floor((expMs - nowMs) / 1000))
+      : null
+    return {
+      grant_id: row.grant_id,
+      grant_mode: row.grant_mode,
+      matter_scope_key: row.matter_scope_key,
+      matter_scope_label: row.matter_scope_label,
+      capability_id: row.capability_id,
+      action_kind: row.action_kind,
+      target_scope: row.target_scope,
+      risk_level: row.risk_level,
+      is_special_high_risk: Boolean(row.is_special_high_risk),
+      high_risk_category: row.high_risk_category || null,
+      ttl_seconds: row.ttl_seconds !== null && row.ttl_seconds !== undefined ? Number(row.ttl_seconds) : null,
+      created_at: row.created_at,
+      created_at_ms: Number(row.created_at_ms || 0),
+      expires_at: row.expires_at || null,
+      expires_at_ms: expMs,
+      remaining_seconds: remainingSeconds,
+      status: effectiveStatus,
+      revoked_at: row.revoked_at || null,
+      granted_by: row.granted_by,
+      granted_device: row.granted_device || null,
+      hardware_verified: Boolean(row.hardware_verified),
+      token_hash: row.token_hash || null,
+      source_task_id: row.source_task_id || null,
+      hit_count: Number(row.hit_count || 0),
+      last_used_at: row.last_used_at || null
+    }
+  }
+
+  sweepExpiredPermissionGrants(nowMs = Date.now()) {
+    const res = this.db.prepare(`
+      UPDATE jarvis_permission_grants
+      SET status = 'expired'
+      WHERE status = 'active' AND expires_at_ms IS NOT NULL AND expires_at_ms <= ?
+    `).run(Math.trunc(nowMs))
+    return Number(res?.changes || 0)
+  }
+
+  upsertPermissionGrant({
+    grantMode = 'standing',
+    matterScopeKey = null,
+    matterScopeLabel = null,
+    capabilityId,
+    actionKind = null,
+    targets = [],
+    cwd = '',
+    url = '',
+    targetScope = null,
+    riskLevel = 'L2',
+    isSpecialHighRisk = null,
+    highRiskCategory = null,
+    ttlSeconds = null,
+    grantedBy = 'owner',
+    grantedDevice = 'mac-primary',
+    hardwareVerified = false,
+    tokenHash = null,
+    sourceTaskId = null,
+    homeDir = undefined,
+    nowMs = Date.now()
+  }) {
+    const scopeInfo = normalizeMatterScope({
+      capabilityId,
+      actionKind: inferActionKind(capabilityId, actionKind),
+      targets: targetScope ? [targetScope] : targets,
+      cwd,
+      url,
+      ...(homeDir ? {homeDir} : {})
+    })
+    const finalScopeKey = matterScopeKey || scopeInfo.matter_scope_key
+    const finalScopeLabel = matterScopeLabel || scopeInfo.matter_scope_label
+    const finalTargetScope = targetScope || scopeInfo.target_scope
+
+    const classified = classifySpecialHighRiskMatter({
+      capabilityId: scopeInfo.capability_id,
+      riskLevel,
+      actionKind: scopeInfo.action_kind,
+      targets: targets.length > 0 ? targets : [finalTargetScope],
+      url,
+      explicitSpecialHighRisk: isSpecialHighRisk === true ? true : null
+    })
+    const specialHighRisk = Boolean(isSpecialHighRisk === true || classified.is_special_high_risk)
+    const finalHighRiskCategory = highRiskCategory || classified.high_risk_category || null
+
+    // Enforce Alice High-Risk Invariant: special high-risk matters MUST use time-bounded TTL grants!
+    const effectiveMode = specialHighRisk || grantMode === 'ttl' ? 'ttl' : 'standing'
+    const effectiveTtl = effectiveMode === 'ttl' ? clampSpecialHighRiskTtlSeconds(ttlSeconds) : null
+    const nowIso = utcNowIso(nowMs)
+    const expMs = effectiveTtl !== null ? Math.trunc(nowMs + effectiveTtl * 1000) : null
+    const expIso = expMs !== null ? utcNowIso(expMs) : null
+    const grantId = `pgr-${randomUUID().slice(0, 12)}`
+    const safeRisk = ['L0', 'L1', 'L2', 'L3'].includes(riskLevel) ? riskLevel : 'L2'
+
+    // Supersede any existing active grant on exact same matter_scope_key
+    this.db.prepare(`
+      UPDATE jarvis_permission_grants
+      SET status = 'revoked', revoked_at = ?
+      WHERE matter_scope_key = ? AND status = 'active'
+    `).run(nowIso, finalScopeKey)
+
+    this.db.prepare(`
+      INSERT INTO jarvis_permission_grants (
+        grant_id, grant_mode, matter_scope_key, matter_scope_label,
+        capability_id, action_kind, target_scope, risk_level,
+        is_special_high_risk, high_risk_category, ttl_seconds,
+        created_at, created_at_ms, expires_at, expires_at_ms,
+        status, granted_by, granted_device, hardware_verified,
+        token_hash, source_task_id, hit_count, last_used_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, 0, NULL)
+    `).run(
+      grantId,
+      effectiveMode,
+      finalScopeKey,
+      finalScopeLabel,
+      scopeInfo.capability_id,
+      scopeInfo.action_kind,
+      finalTargetScope,
+      safeRisk,
+      specialHighRisk ? 1 : 0,
+      finalHighRiskCategory,
+      effectiveTtl,
+      nowIso,
+      Math.trunc(nowMs),
+      expIso,
+      expMs,
+      String(grantedBy || 'owner'),
+      grantedDevice ? String(grantedDevice) : null,
+      hardwareVerified ? 1 : 0,
+      tokenHash || null,
+      sourceTaskId || null
+    )
+
+    const row = this.db.prepare('SELECT * FROM jarvis_permission_grants WHERE grant_id = ?').get(grantId)
+    return this._hydratePermissionGrantRow(row, nowMs)
+  }
+
+  findMatchingPermissionGrant({
+    capabilityId,
+    actionKind = null,
+    targets = [],
+    cwd = '',
+    url = '',
+    targetScope = null,
+    matterScopeKey = null,
+    riskLevel = 'L2',
+    isSpecialHighRisk = null,
+    taintLevel = 'T0',
+    recordHit = true,
+    homeDir = undefined,
+    nowMs = Date.now()
+  }) {
+    this.sweepExpiredPermissionGrants(nowMs)
+    const upperTaint = String(taintLevel || 'T0').toUpperCase()
+    const scopeInfo = (matterScopeKey && targetScope && actionKind)
+      ? {
+          capability_id: String(capabilityId || '').trim().toLowerCase(),
+          action_kind: String(actionKind).trim().toLowerCase(),
+          target_scope: String(targetScope),
+          matter_scope_key: String(matterScopeKey)
+        }
+      : normalizeMatterScope({
+          capabilityId,
+          actionKind: inferActionKind(capabilityId, actionKind),
+          targets: targetScope ? [targetScope] : targets,
+          cwd,
+          url,
+          ...(homeDir ? {homeDir} : {})
+        })
+
+    const classified = classifySpecialHighRiskMatter({
+      capabilityId: scopeInfo.capability_id,
+      riskLevel,
+      actionKind: scopeInfo.action_kind,
+      targets: targets.length > 0 ? targets : [scopeInfo.target_scope],
+      url,
+      explicitSpecialHighRisk: isSpecialHighRisk
+    })
+    const specialHighRisk = isSpecialHighRisk !== null ? Boolean(isSpecialHighRisk) : classified.is_special_high_risk
+
+    // Taint protection: L3 / special high-risk requires T0; standing L2 blocked under T2/T3 external web taint
+    if ((specialHighRisk || riskLevel === 'L3') && upperTaint !== 'T0') {
+      return null
+    }
+    if (upperTaint === 'T2' || upperTaint === 'T3') {
+      return null
+    }
+
+    const rows = this.db.prepare(`
+      SELECT * FROM jarvis_permission_grants
+      WHERE capability_id = ? AND action_kind = ? AND status = 'active'
+      ORDER BY created_at_ms DESC
+    `).all(scopeInfo.capability_id, scopeInfo.action_kind)
+
+    for (const row of rows) {
+      const hydrated = this._hydratePermissionGrantRow(row, nowMs)
+      if (!hydrated || hydrated.status !== 'active') continue
+      if (specialHighRisk && (hydrated.grant_mode !== 'ttl' || hydrated.expires_at_ms === null || nowMs >= hydrated.expires_at_ms)) {
+        continue
+      }
+      if (riskLevel === 'L3' && !hydrated.hardware_verified) {
+        continue
+      }
+      if (doesGrantMatchMatterScope(hydrated, scopeInfo)) {
+        if (recordHit) {
+          const hitNow = utcNowIso(nowMs)
+          this.db.prepare(`
+            UPDATE jarvis_permission_grants
+            SET hit_count = hit_count + 1, last_used_at = ?
+            WHERE grant_id = ?
+          `).run(hitNow, hydrated.grant_id)
+          hydrated.hit_count += 1
+          hydrated.last_used_at = hitNow
+        }
+        return hydrated
+      }
+    }
+    return null
+  }
+
+  listPermissionGrants({includeExpired = false, readOnly = false, nowMs = Date.now()} = {}) {
+    if (!readOnly) {
+      this.sweepExpiredPermissionGrants(nowMs)
+    }
+    const rows = this.db.prepare(`
+      SELECT * FROM jarvis_permission_grants
+      ORDER BY created_at_ms DESC, rowid DESC
+      LIMIT 200
+    `).all()
+    const hydrated = rows.map(r => this._hydratePermissionGrantRow(r, nowMs)).filter(Boolean)
+    if (includeExpired) return hydrated
+    return hydrated.filter(g => g.status === 'active')
+  }
+
+  revokePermissionGrant(grantId, {revokedBy = 'owner', nowMs = Date.now()} = {}) {
+    const id = String(grantId || '').trim()
+    if (!id) return {revoked: false, grant_id: null}
+    const nowIso = utcNowIso(nowMs)
+    const res = this.db.prepare(`
+      UPDATE jarvis_permission_grants
+      SET status = 'revoked', revoked_at = ?
+      WHERE grant_id = ? AND status = 'active'
+    `).run(nowIso, id)
+    return {
+      revoked: Number(res?.changes || 0) > 0,
+      grant_id: id,
+      revoked_by: revokedBy,
+      revoked_at: nowIso
+    }
+  }
+
+  _runIsolatedWrite(fn) {
+    if (typeof this.db?._recordHeartbeatOnlyWrite === 'function') {
+      return this.db._recordHeartbeatOnlyWrite(fn)
+    }
+    return fn()
+  }
+
+  savePendingAction(taskId, kind, payload, nowMs = Date.now()) {
+    if (this._closed || !taskId || !kind) return
+    try {
+      this._runIsolatedWrite(() => {
+        this.db.prepare(`
+          INSERT INTO jarvis_pending_actions (task_id, kind, payload_json, updated_at_ms)
+          VALUES (?, ?, ?, ?)
+          ON CONFLICT(task_id, kind) DO UPDATE SET
+            payload_json = excluded.payload_json,
+            updated_at_ms = excluded.updated_at_ms
+        `).run(String(taskId), String(kind), JSON.stringify(payload ?? {}), Math.trunc(nowMs))
+      })
+    } catch {}
+  }
+
+  getPendingAction(taskId, kind) {
+    if (this._closed || !taskId || !kind) return null
+    try {
+      const row = this.db.prepare('SELECT payload_json FROM jarvis_pending_actions WHERE task_id = ? AND kind = ?').get(String(taskId), String(kind))
+      if (!row?.payload_json) return null
+      return safeJsonParse(row.payload_json, null)
+    } catch {
+      return null
+    }
+  }
+
+  deletePendingAction(taskId, kind = null) {
+    if (this._closed || !taskId) return
+    try {
+      this._runIsolatedWrite(() => {
+        if (kind) {
+          this.db.prepare('DELETE FROM jarvis_pending_actions WHERE task_id = ? AND kind = ?').run(String(taskId), String(kind))
+        } else {
+          this.db.prepare('DELETE FROM jarvis_pending_actions WHERE task_id = ?').run(String(taskId))
+        }
+      })
+    } catch {}
+  }
+
+  pruneExpiredPendingActions({maxAgeMs = 7 * 86_400_000, nowMs = Date.now()} = {}) {
+    if (this._closed) return 0
+    try {
+      const cutoff = Math.trunc(nowMs - Math.max(60_000, Number(maxAgeMs) || 7 * 86_400_000))
+      const res = this._runIsolatedWrite(() =>
+        this.db.prepare('DELETE FROM jarvis_pending_actions WHERE updated_at_ms < ?').run(cutoff)
+      )
+      return Number(res?.changes || 0)
+    } catch {
+      return 0
+    }
+  }
+
+  createPersistentNonceSet(scope = 'core', {ttlMs = 24 * 3600_000} = {}) {
+    const scopeKey = String(scope || 'core')
+    const mem = new Set()
+    const ledger = this
+    let writeCount = 0
+    return {
+      has(nonce) {
+        const key = String(nonce || '')
+        if (!key) return false
+        if (mem.has(key)) return true
+        if (ledger._closed) return false
+        try {
+          const row = ledger.db.prepare(
+            'SELECT 1 FROM jarvis_consumed_nonces WHERE scope = ? AND nonce = ?'
+          ).get(scopeKey, key)
+          if (row) {
+            mem.add(key)
+            return true
+          }
+        } catch {}
+        return false
+      },
+      add(nonce, nowMs = Date.now()) {
+        const key = String(nonce || '')
+        if (!key) return this
+        mem.add(key)
+        if (mem.size > 4096) {
+          const oldest = mem.values().next().value
+          if (oldest !== undefined) mem.delete(oldest)
+        }
+        if (!ledger._closed) {
+          try {
+            const expMs = Math.trunc(nowMs + ttlMs)
+            ledger._runIsolatedWrite(() => {
+              ledger.db.prepare(`
+                INSERT OR IGNORE INTO jarvis_consumed_nonces (scope, nonce, expires_at_ms, consumed_at_ms)
+                VALUES (?, ?, ?, ?)
+              `).run(scopeKey, key, expMs, Math.trunc(nowMs))
+              writeCount += 1
+              if (writeCount % 64 === 0) {
+                ledger.db.prepare('DELETE FROM jarvis_consumed_nonces WHERE expires_at_ms < ?').run(Math.trunc(nowMs))
+              }
+            })
+          } catch {}
+        }
+        return this
+      },
+      delete(nonce) {
+        const key = String(nonce || '')
+        const existed = mem.delete(key)
+        if (!ledger._closed && key) {
+          try {
+            ledger._runIsolatedWrite(() => {
+              ledger.db.prepare('DELETE FROM jarvis_consumed_nonces WHERE scope = ? AND nonce = ?').run(scopeKey, key)
+            })
+          } catch {}
+        }
+        return existed
+      },
+      get size() {
+        return mem.size
+      },
+      values() {
+        return mem.values()
+      }
+    }
   }
 
   saveRollbackSnapshot({taskId, capabilityId, moves, nowMs = Date.now()}) {
@@ -1083,7 +1748,7 @@ export class JarvisLedger {
   getRollbackSnapshot(snapshotId) {
     const row = this.db.prepare('SELECT * FROM jarvis_snapshots WHERE snapshot_id = ?').get(snapshotId)
     if (!row) return null
-    return {...row, moves: JSON.parse(row.moves_json)}
+    return {...row, moves: safeJsonParse(row.moves_json, []) || []}
   }
 
   markSnapshotRolledBack(snapshotId, nowMs = Date.now()) {
@@ -1138,7 +1803,7 @@ export class JarvisLedger {
         reason_text: redactJarvis(outcome?.reason_text || 'ok', this.cfg)
       }
     }
-    return appendAuditEvent(this.db, event)
+    return this._runIsolatedWrite(() => appendAuditEvent(this.db, event))
   }
 
   listAuditEvents({taskId = null, riskLevel = null, limit = 100} = {}) {
@@ -1157,6 +1822,6 @@ export class JarvisLedger {
     if (clauses.length > 0) sql += ` WHERE ${clauses.join(' AND ')}`
     sql += ' ORDER BY timestamp DESC, rowid DESC LIMIT ?'
     params.push(safeLimit)
-    return this.db.prepare(sql).all(...params).map(r => JSON.parse(r.raw_json))
+    return this.db.prepare(sql).all(...params).map(r => safeJsonParse(r.raw_json, null)).filter(Boolean)
   }
 }

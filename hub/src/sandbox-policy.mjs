@@ -2,6 +2,9 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import {execFileSync} from 'node:child_process'
+import {fileURLToPath} from 'node:url'
+
+const DEFAULT_HUB_ROOT=path.resolve(fileURLToPath(new URL('../',import.meta.url)))
 
 function discoverNvmNodePrefixes() {
   const nvmDir=path.join(os.homedir(),'.nvm','versions','node')
@@ -129,7 +132,7 @@ export function resolveRepoNodeModulesPaths(repoPath) {
 function isGitIgnored(cwd,relPath) {
   for(const candidate of [relPath.endsWith('/') ? relPath : relPath+'/',relPath]) {
     try {
-      execFileSync('/usr/bin/git',['-C',cwd,'check-ignore','-q',candidate],{stdio:'ignore',timeout:3000})
+      execFileSync('/usr/bin/git',['-c','core.hooksPath=/dev/null','-c','core.fsmonitor=false','-c','protocol.ext.allow=never','-C',cwd,'check-ignore','-q','--',candidate],{stdio:'ignore',timeout:3000})
       return true
     } catch {}
   }
@@ -138,7 +141,7 @@ function isGitIgnored(cwd,relPath) {
 
 function ensureGitInfoExclude(cwd,relPath) {
   try {
-    const excludeFile=execFileSync('/usr/bin/git',['-C',cwd,'rev-parse','--git-path','info/exclude'],{encoding:'utf8',timeout:3000}).trim()
+    const excludeFile=execFileSync('/usr/bin/git',['-c','core.hooksPath=/dev/null','-c','core.fsmonitor=false','-c','protocol.ext.allow=never','-C',cwd,'rev-parse','--git-path','info/exclude'],{encoding:'utf8',timeout:3000}).trim()
     const resolved=path.isAbsolute(excludeFile) ? excludeFile : path.resolve(cwd,excludeFile)
     const pattern='/'+relPath.replace(/\\/g,'/').replace(/^\/+|\/+$/g,'')
     fs.mkdirSync(path.dirname(resolved),{recursive:true})
@@ -187,31 +190,135 @@ export function linkWorktreeNodeModulesReadOnly(cwd,repoPath) {
   return linked
 }
 
-export function isSensitiveReadOnlyPath(rawPath) {
+export function isSensitiveReadOnlyPath(rawPath,{hubRoot=DEFAULT_HUB_ROOT}={}) {
   if(!rawPath || typeof rawPath!=='string') return true
   const norm=path.resolve(rawPath)
+  const realNorm=realIfExists(norm) || norm
   const home=os.homedir()
-  if(norm==='/' || norm===home || norm==='/Users' || norm==='/private' || norm==='/etc' || norm==='/private/etc') {
-    return true
+  const realHome=realIfExists(home) || home
+  const hubAbs=path.resolve(hubRoot || DEFAULT_HUB_ROOT)
+  const hubReal=realIfExists(hubAbs) || hubAbs
+
+  for(const candidate of [norm,realNorm]) {
+    if(
+      candidate==='/' ||
+      candidate===home ||
+      candidate===realHome ||
+      candidate==='/Users' ||
+      candidate==='/home' ||
+      candidate==='/private' ||
+      candidate==='/etc' ||
+      candidate==='/private/etc'
+    ) {
+      return true
+    }
   }
-  const deniedPrefixes=[
+
+  const rawDenied=[
     path.join(home,'.ssh'),
     path.join(home,'.gnupg'),
     path.join(home,'.aws'),
     path.join(home,'.kube'),
     path.join(home,'.docker'),
     path.join(home,'.codex'),
+    path.join(home,'.config'),
+    path.join(home,'.gemini'),
+    path.join(home,'.claude'),
+    path.join(home,'.dsh-bridge-client'),
+    path.join(home,'cloudbase-dsh'),
+    path.join(home,'.jarvis'),
+    path.join(home,'.netrc'),
+    path.join(home,'.git-credentials'),
+    path.join(home,'.npmrc'),
+    path.join(home,'.zsh_history'),
+    path.join(home,'.bash_history'),
     path.join(home,'Library','Keychains'),
+    path.join(home,'Library','Cookies'),
+    path.join(home,'Library','Application Support'),
+    path.join(home,'Library','LaunchAgents'),
+    path.join(home,'Library','LaunchDaemons'),
+    path.join(hubAbs,'config.json'),
+    path.join(hubAbs,'data'),
+    path.join(hubReal,'config.json'),
+    path.join(hubReal,'data'),
     '/private/etc/master.passwd',
     '/etc/shadow'
   ]
-  for(const prefix of deniedPrefixes) {
-    if(norm===prefix || norm.startsWith(prefix+path.sep)) return true
+  const deniedPrefixes=[...new Set(rawDenied.flatMap(p=>[path.resolve(p),realIfExists(p)].filter(Boolean)))]
+
+  for(const candidate of [norm,realNorm]) {
+    for(const prefix of deniedPrefixes) {
+      // Block both descendants of sensitive paths AND ancestors that enclose a sensitive path (e.g. ~/Library, <repoRoot>, <hubRoot>)
+      if(candidate===prefix || candidate.startsWith(prefix+path.sep) || prefix.startsWith(candidate+path.sep)) {
+        return true
+      }
+    }
+    const base=path.basename(candidate)
+    if(SENSITIVE_BASENAME_RE.test(base)) return true
+    if(/(?:^|\/)hub\/(?:config\.json|data(?:\/|$))$/i.test(candidate)) return true
   }
-  const base=path.basename(norm)
-  if(SENSITIVE_BASENAME_RE.test(base)) return true
-  if(/(?:^|\/)hub\/config\.json$/i.test(norm)) return true
   return false
+}
+
+export function buildSeatbeltSensitiveDenyRules({hubRoot=DEFAULT_HUB_ROOT,preservePaths=[],allowedRoots=null}={}) {
+  const home=os.homedir()
+  const hubAbs=path.resolve(hubRoot || DEFAULT_HUB_ROOT)
+  const hubReal=realIfExists(hubAbs) || hubAbs
+  const preserved=new Set(preservePaths.flatMap(p=>[p ? path.resolve(p) : null,realIfExists(p)].filter(Boolean)))
+  const isPreserved=target=>{
+    for(const keep of preserved) {
+      if(keep===target || keep.startsWith(target+path.sep)) return true
+    }
+    return false
+  }
+  const enclosingRoots=Array.isArray(allowedRoots)
+    ? [...new Set(allowedRoots.flatMap(p=>[p ? path.resolve(p) : null,realIfExists(p)]).filter(Boolean))]
+    : null
+  const needsCarveOut=target=>!enclosingRoots || enclosingRoots.some(root=>target===root || target.startsWith(root+path.sep))
+
+  const denySubpaths=[...new Set([
+    path.join(home,'.ssh'),
+    path.join(home,'.gnupg'),
+    path.join(home,'.aws'),
+    path.join(home,'.kube'),
+    path.join(home,'.docker'),
+    path.join(home,'.codex'),
+    path.join(home,'.dsh-bridge-client'),
+    path.join(home,'cloudbase-dsh'),
+    path.join(home,'.config'),
+    path.join(home,'.gemini'),
+    path.join(home,'.claude'),
+    path.join(home,'.jarvis'),
+    path.join(home,'Library','Keychains'),
+    path.join(home,'Library','Cookies'),
+    path.join(home,'Library','Application Support'),
+    path.join(hubAbs,'data','run'),
+    path.join(hubReal,'data','run'),
+    path.join(hubAbs,'data','jarvis-workspaces'),
+    path.join(hubReal,'data','jarvis-workspaces'),
+    path.join(hubAbs,'data','media-archive'),
+    path.join(hubReal,'data','media-archive'),
+    process.env.PTY_DAEMON_SOCKET ? path.dirname(path.resolve(process.env.PTY_DAEMON_SOCKET)) : null
+  ].flatMap(p=>p ? [path.resolve(p),realIfExists(p)] : []).filter(Boolean))].filter(p=>!isPreserved(p) && needsCarveOut(p))
+
+  const denyLiterals=[...new Set([
+    path.join(home,'.netrc'),
+    path.join(home,'.git-credentials'),
+    path.join(hubAbs,'config.json'),
+    path.join(hubReal,'config.json'),
+    ...['dot-auth.json','dashboard-auth.json','jarvis-signing-secret','quota-policy.json',
+      'ledger.sqlite','ledger.sqlite-wal','ledger.sqlite-shm','console.db','console.db-wal','console.db-shm']
+      .flatMap(name=>[path.join(hubAbs,'data',name),path.join(hubReal,'data',name)])
+  ].flatMap(p=>[path.resolve(p),realIfExists(p)].filter(Boolean)))].filter(p=>!isPreserved(p) && needsCarveOut(p))
+
+  const rules=[]
+  if(denySubpaths.length) {
+    rules.push(`(deny file-read* file-write* ${denySubpaths.map(p=>`(subpath ${JSON.stringify(p)})`).join(' ')})`)
+  }
+  if(denyLiterals.length) {
+    rules.push(`(deny file-read* file-write* ${denyLiterals.map(p=>`(literal ${JSON.stringify(p)})`).join(' ')})`)
+  }
+  return rules
 }
 
 function parseDeclaredReadOnlyPathsFromText(text) {
@@ -307,24 +414,37 @@ export function resolveSandboxPolicy(task,{cwd=null,workspace=null,repoPath=null
   }
 }
 
-export function buildSeatbeltSandboxExtensions(policy) {
+export function buildSeatbeltSandboxExtensions(policy,{hubRoot=DEFAULT_HUB_ROOT,hubPort=42861,preservePaths=[]}={}) {
   const extraReadPaths=[
     ...(policy.nodeToolchainPaths || []),
     ...(policy.repoNodeModulesPaths || []),
     ...(policy.browserAppPaths || []),
     ...(policy.readOnlyPaths || [])
   ]
+  const hubAbs=path.resolve(hubRoot || DEFAULT_HUB_ROOT)
+  const hubReal=realIfExists(hubAbs) || hubAbs
+  const runDirs=[...new Set([
+    path.join(hubAbs,'data','run'),
+    path.join(hubReal,'data','run'),
+    process.env.PTY_DAEMON_SOCKET ? path.dirname(path.resolve(process.env.PTY_DAEMON_SOCKET)) : null,
+    process.env.PTY_DAEMON_SOCKET ? realIfExists(path.dirname(path.resolve(process.env.PTY_DAEMON_SOCKET))) : null
+  ].filter(Boolean))]
+
   const extraRules=[]
   if(policy.allowLocalServer && !policy.allowNetwork) {
+    const protectedPorts=[...new Set([Number(hubPort) || 42861,42861,3425,51585,8788].filter(n=>Number.isInteger(n) && n>0))]
     extraRules.push(
       '(allow network-bind (local ip "localhost:*"))',
       '(allow network-inbound (local ip "localhost:*"))',
-      '(allow network-outbound (remote ip "localhost:*"))'
+      '(allow network-outbound (remote ip "localhost:*"))',
+      `(deny network-outbound ${protectedPorts.map(pt=>`(remote ip "localhost:${pt}")`).join(' ')})`
     )
   } else if(policy.allowLocalServer && policy.allowNetwork) {
+    const protectedPorts=[...new Set([Number(hubPort) || 42861,42861,3425,51585,8788].filter(n=>Number.isInteger(n) && n>0))]
     extraRules.push(
       '(allow network-bind (local ip "localhost:*"))',
-      '(allow network-inbound (local ip "localhost:*"))'
+      '(allow network-inbound (local ip "localhost:*"))',
+      `(deny network-outbound ${protectedPorts.map(pt=>`(remote ip "localhost:${pt}")`).join(' ')})`
     )
   }
   if(policy.allowHeadlessBrowser) {
@@ -343,9 +463,12 @@ export function buildSeatbeltSandboxExtensions(policy) {
       '(allow file-write* (regex #"^/private/var/folders/[^/]+/[^/]+/T/(\\.org\\.chromium\\.Chromium\\.|com\\.google\\.Chrome\\.|scoped_dir)"))',
       '(allow file-read* (regex #"^/private/var/folders/[^/]+/[^/]+/T/(\\.org\\.chromium\\.Chromium\\.|com\\.google\\.Chrome\\.|scoped_dir)"))',
       '(allow network-bind (local unix-socket))',
-      '(allow network-outbound (remote unix-socket))'
+      '(allow network-outbound (remote unix-socket))',
+      ...runDirs.map(d=>`(deny network-outbound (remote unix-socket (subpath ${JSON.stringify(d)})))`)
     )
   }
+  const allowedRoots=[policy.cwd,policy.workspace,...extraReadPaths].filter(Boolean)
+  extraRules.push(...buildSeatbeltSensitiveDenyRules({hubRoot:hubAbs,preservePaths,allowedRoots}))
   return {
     extraReadPaths:[...new Set(extraReadPaths.filter(Boolean))],
     extraRules

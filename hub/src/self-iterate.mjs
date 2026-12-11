@@ -9,6 +9,7 @@ import {fileURLToPath} from 'node:url'
 import {fail,now,root as defaultHubRoot} from './config.mjs'
 import {redact} from './dispatch.mjs'
 import {isIgnoredArtifactPath} from './ledger.mjs'
+import {withRepoLock} from './repo-lock.mjs'
 
 const execFileAsync=promisify(execFile)
 const dashboardDir=fileURLToPath(new URL('./dashboard/',import.meta.url))
@@ -42,11 +43,19 @@ export function computeAssetHash(dir=dashboardDir) {
     if(assetCache.hash && assetCache.dir===dir && nowMs-assetCache.checkedAt<500) {
       return assetCache.hash
     }
-    const names=['dashboard.html','dashboard.css','dashboard.js','favicon.svg']
+    const names=['dashboard.html','dashboard.css','dashboard.js','favicon.svg','theme-runtime.css']
     const iconsDir=path.join(dir,'icons')
     if(fs.existsSync(iconsDir)) {
       for(const f of fs.readdirSync(iconsDir).filter(n=>n.endsWith('.png')).sort()) {
         names.push(path.join('icons',f))
+      }
+    }
+    const themesDir=path.join(dir,'themes')
+    if(fs.existsSync(themesDir)) {
+      for(const v of fs.readdirSync(themesDir).sort()) {
+        const vDir=path.join(themesDir,v)
+        if(!fs.statSync(vDir).isDirectory()) continue
+        for(const f of fs.readdirSync(vDir).sort()) names.push(path.join('themes',v,f))
       }
     }
     const stats=names.map(n=>{
@@ -99,7 +108,7 @@ export function currentRepoHead(repoDir) {
       const hit=headCache.get(repoDir)
       if(hit && hit.sig===sig) return hit.head
     }
-    const head=execFileSync('/usr/bin/git',['-C',repoDir,'rev-parse','--short','HEAD'],
+    const head=execFileSync('/usr/bin/git',['-c','core.hooksPath=/dev/null','-c','core.fsmonitor=false','-c','protocol.ext.allow=never','-C',repoDir,'rev-parse','--short','HEAD'],
       {encoding:'utf8',timeout:3000,stdio:['ignore','pipe','ignore']}).trim()
     if(sig) {
       if(headCache.size>=64 && !headCache.has(repoDir)) headCache.delete(headCache.keys().next().value)
@@ -125,7 +134,7 @@ export function classifyLandedFiles(files=[]) {
 }
 
 function git(cwd,...args) {
-  return execFileSync('/usr/bin/git',['-c','core.hooksPath=/dev/null','-c','core.fsmonitor=false','-C',cwd,...args],
+  return execFileSync('/usr/bin/git',['-c','core.hooksPath=/dev/null','-c','core.fsmonitor=false','-c','protocol.ext.allow=never','-C',cwd,...args],
     {encoding:'utf8',timeout:30000,maxBuffer:8*1024*1024,stdio:['ignore','pipe','pipe']})
 }
 
@@ -928,6 +937,13 @@ async function runWorktreeUiSmokeAsync(dashboardDir) {
 }
 
 export async function landTaskWorktreeAsync(ledger,dispatcher,taskId,{actor='hub',runTests=true,uiSmokeRunner=runWorktreeUiSmokeAsync}={}) {
+  const preTask=ledger.task(taskId)
+  if(preTask.status!=='已通过') fail('仅允许将「已通过」任务的隔离分支合入主仓库',409,'land_not_approved')
+  if(!preTask.worktree_path || !preTask.repository || !fs.existsSync(preTask.worktree_path)) {
+    fail('当前任务不存在可合入的 Git Worktree',409,'land_no_worktree')
+  }
+  const repoForLock=fs.realpathSync(preTask.repository)
+  return withRepoLock(repoForLock,async()=>{
   const task=ledger.task(taskId)
   if(task.status!=='已通过') fail('仅允许将「已通过」任务的隔离分支合入主仓库',409,'land_not_approved')
   if(!task.worktree_path || !task.repository || !fs.existsSync(task.worktree_path)) {
@@ -1061,6 +1077,7 @@ export async function landTaskWorktreeAsync(ledger,dispatcher,taskId,{actor='hub
     mode,
     ...(uiSmoke ? {ui_smoke:uiSmoke} : {})
   }
+  })
 }
 
 function findApkFiles(rootDir,maxDepth=6) {
@@ -1389,10 +1406,12 @@ export async function pushRepoOrigin(repoDir,{branch=null,execRunner=defaultExec
   if(!repoDir || !fs.existsSync(path.join(repoDir,'.git'))) {
     return {status:'no_git',detail:'非独立主 Git 仓库，跳过远端推送'}
   }
+  return withRepoLock(repoDir,async()=>{
+  const gitSafeFlags=['-c','core.hooksPath=/dev/null','-c','core.fsmonitor=false','-c','protocol.ext.allow=never','-C',repoDir]
   const env=buildReleaseEnv()
   let remoteUrl=''
   try {
-    const {stdout}=await execRunner('/usr/bin/git',['-C',repoDir,'remote','get-url','origin'],{cwd:repoDir,env,timeout:5000})
+    const {stdout}=await execRunner('/usr/bin/git',[...gitSafeFlags,'remote','get-url','origin'],{cwd:repoDir,env,timeout:5000})
     remoteUrl=String(stdout || '').trim()
   } catch {
     return {status:'no_remote',detail:'本地仓库未绑定 origin 远端，已完成本地合入与打包'}
@@ -1402,7 +1421,7 @@ export async function pushRepoOrigin(repoDir,{branch=null,execRunner=defaultExec
   let curBranch=branch
   if(!curBranch) {
     try {
-      const {stdout}=await execRunner('/usr/bin/git',['-C',repoDir,'rev-parse','--abbrev-ref','HEAD'],{cwd:repoDir,env,timeout:5000})
+      const {stdout}=await execRunner('/usr/bin/git',[...gitSafeFlags,'rev-parse','--abbrev-ref','HEAD'],{cwd:repoDir,env,timeout:5000})
       curBranch=String(stdout || '').trim()
     } catch {}
   }
@@ -1411,12 +1430,13 @@ export async function pushRepoOrigin(repoDir,{branch=null,execRunner=defaultExec
   }
 
   try {
-    await execRunner('/usr/bin/git',['-C',repoDir,'push','origin',curBranch],{cwd:repoDir,env,timeout:45000})
+    await execRunner('/usr/bin/git',[...gitSafeFlags,'push','origin',curBranch],{cwd:repoDir,env,timeout:45000})
     return {status:'pushed',branch:curBranch,remote:remoteUrl,detail:`已同步推送至 origin/${curBranch}`}
   } catch(e) {
     const msg=String(e.stderr || e.message || 'push 失败').replace(/\s+/g,' ').trim().slice(0,220)
     return {status:'failed',branch:curBranch,remote:remoteUrl,detail:`远端推送未成功（本地已合入打包）：${msg}`}
   }
+  })
 }
 
 const inflightReleases=new Map()

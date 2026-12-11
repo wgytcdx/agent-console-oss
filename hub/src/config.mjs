@@ -1,9 +1,12 @@
 import fs from 'node:fs'
 import os from 'node:os'
-import {execFileSync} from 'node:child_process'
+import {execFile, execFileSync} from 'node:child_process'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { randomBytes } from 'node:crypto'
+import { promisify } from 'node:util'
+
+const execFileAsync = promisify(execFile)
 
 export const root = path.resolve(process.env.HUB_HOME || fileURLToPath(new URL('../', import.meta.url)))
 export function findExecutableInPath(names = []) {
@@ -29,6 +32,20 @@ export function discoverTail() {
   for (const bin of candidates) {
     try {
       const ip = execFileSync(bin, ['ip', '-4'], {encoding: 'utf8', timeout: 2500, stdio: ['ignore', 'pipe', 'ignore']}).trim().split(/\s+/)[0]
+      if (ip) return ip
+    } catch {}
+  }
+  return ''
+}
+export async function discoverTailAsync() {
+  const candidates = [
+    '/Applications/Tailscale.app/Contents/MacOS/Tailscale',
+    findExecutableInPath(['tailscale'])
+  ].filter(Boolean)
+  for (const bin of candidates) {
+    try {
+      const {stdout} = await execFileAsync(bin, ['ip', '-4'], {encoding: 'utf8', timeout: 2500})
+      const ip = String(stdout || '').trim().split(/\s+/)[0]
       if (ip) return ip
     } catch {}
   }

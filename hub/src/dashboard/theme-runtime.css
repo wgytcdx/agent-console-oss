@@ -1,0 +1,25 @@
+/* 主题运行时：切换器、切换遮罩、v1 DOM 与主题挂载点的互斥显示。
+   刻意与 dashboard.css 分离，避免触碰既有视觉断言。 */
+
+.theme-seg{order:0}
+.theme-seg button{min-width:34px;justify-content:center;font-variant-numeric:tabular-nums}
+.theme-seg button[aria-pressed=true]{background:var(--sf3);color:var(--tx)}
+.theme-seg button:disabled{opacity:.42;cursor:not-allowed}
+
+/* v1 的 DOM 永久保留在 dashboard.html 中（模块顶层绑定依赖它），非 v1 时整体隐藏；反之隐藏挂载点 */
+html:not([data-theme="v1"]) #dashboard > :not(#theme-mount),
+html:not([data-theme="v1"]) #back-to-list{display:none}
+html[data-theme="v1"] #theme-mount{display:none}
+
+/* 切换遮罩：pointer-events:none —— 全屏遮罩若拦截指针事件会打断所有点击 */
+.theme-loading{position:fixed;inset:0;z-index:60;display:grid;place-items:center;pointer-events:none;background:color-mix(in srgb,var(--bg) 72%,transparent)}
+.theme-loading[hidden]{display:none}
+.theme-loading-card{display:inline-flex;align-items:center;gap:var(--sp-3);padding:var(--sp-3) var(--sp-5);border:1px solid var(--bd);border-radius:var(--r);background:var(--sf);color:var(--tx);box-shadow:var(--shadow-lg);font-size:var(--fs-sm);font-weight:600}
+.theme-loading-spinner{flex:none;width:18px;height:18px;border-radius:50%;border:2px solid var(--spin,currentColor);border-right-color:transparent;animation:theme-spin .8s linear infinite}
+.theme-loading-text{white-space:nowrap}
+@keyframes theme-spin{to{transform:rotate(360deg)}}
+
+@media (max-width:720px){
+  .theme-seg{padding:2px}
+  .theme-seg button{min-width:28px;padding:5px 6px}
+}

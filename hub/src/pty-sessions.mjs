@@ -22,6 +22,9 @@ import {
   runWorktreeTestGateAsync
 } from './self-iterate.mjs'
 import {consolidateWorktree,prepareTaskWorktree,repository,reviewWorktree} from './worktree.mjs'
+import {globalRepoLocks,withRepoLock} from './repo-lock.mjs'
+
+export {withRepoLock}
 
 const execFileAsync=promisify(execFile)
 
@@ -74,48 +77,26 @@ function clampInt(val,min,max,fallback) {
 async function gitAsync(cwd,...args) {
   const {stdout}=await execFileAsync(
     '/usr/bin/git',
-    ['-c','core.hooksPath=/dev/null','-c','core.fsmonitor=false','-C',cwd,...args],
+    ['-c','core.hooksPath=/dev/null','-c','core.fsmonitor=false','-c','protocol.ext.allow=never','-C',cwd,...args],
     {encoding:'utf8',timeout:45000,maxBuffer:8*1024*1024}
   )
   return stdout
 }
 
-function normalizeRepoLockKey(repoPath) {
-  if(!repoPath || typeof repoPath!=='string') {
-    fail('仓库路径无效，无法获取并发互斥锁',400,'invalid_repo_path')
-  }
-  const abs=path.resolve(repoPath)
-  try {
-    if(fs.existsSync(abs)) return fs.realpathSync(abs)
-  } catch {}
-  return abs
-}
+const SESSION_ID_RE=/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/
+const DANGEROUS_CALLER_ENV_RE=/^(?:DYLD_|LD_|NODE_OPTIONS$|BASH_ENV$|ENV$|SHELLOPTS$|PS4$|GIT_SSH_COMMAND$|GIT_ASKPASS$|SSH_ASKPASS$|GIT_EXTERNAL_DIFF$|PROMPT_COMMAND$)/i
 
-const globalRepoLocks=new Map()
-
-/**
- * Per-repository async FIFO mutex keyed by canonicalized `path.resolve(repoPath)`.
- * Ensures concurrent `landSession` / `pushSession` calls on the same repository execute strictly serially.
- */
-export async function withRepoLock(repoPath,fn,lockMap=globalRepoLocks) {
-  if(typeof fn!=='function') fail('withRepoLock 需要可执行回调函数',400,'invalid_lock_callback')
-  const key=normalizeRepoLockKey(repoPath)
-  const prev=lockMap.get(key) || Promise.resolve()
-  let release
-  const gate=new Promise(resolve=>{release=resolve})
-  const tail=prev.then(()=>gate,()=>gate)
-  lockMap.set(key,tail)
-  try {
-    await prev
-  } catch {}
-  try {
-    return await fn()
-  } finally {
-    release()
-    if(lockMap.get(key)===tail) {
-      lockMap.delete(key)
-    }
+function sanitizeCallerEnv(rawEnv) {
+  if(!rawEnv || typeof rawEnv!=='object' || Array.isArray(rawEnv)) return {}
+  const out={}
+  for(const [k,v] of Object.entries(rawEnv)) {
+    const key=String(k || '').trim()
+    if(!key || !/^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(key)) continue
+    if(DANGEROUS_CALLER_ENV_RE.test(key)) continue
+    if(v===undefined || v===null) continue
+    out[key]=String(v)
   }
+  return out
 }
 
 export function ensurePtySessionsSchema(db) {
@@ -396,7 +377,9 @@ function buildInteractiveSeatbeltProfile({
     repoPath:repoReal,
     allowNetwork:Boolean(allowNetwork)
   })
-  const ext=buildSeatbeltSandboxExtensions(policy)
+  const ext=buildSeatbeltSandboxExtensions(policy,{
+    preservePaths:[cwdReal,wsReal,tmpReal].filter(Boolean)
+  })
   const gitPaths=resolveWorktreeGitPaths(cwdReal,repoReal)
   const binRoots=resolveBinaryReadRoots(targetCommand)
 
@@ -587,14 +570,24 @@ export function buildInteractiveLaunchSpec({
   })
 
   const digest=createHash('sha256').update(profile).digest('hex').slice(0,12)
-  const resolvedProfilePath=profilePath || path.join(cacheDir,`pty-seatbelt-${digest}.sb`)
+  const privateProfileDir=path.join(defaultHubRoot,'data','run','seatbelt')
+  const resolvedProfilePath=profilePath || path.join(privateProfileDir,`pty-seatbelt-${digest}.sb`)
 
   if(writeProfile) {
     try {
       fs.mkdirSync(path.dirname(resolvedProfilePath),{recursive:true,mode:0o700})
-      const existing=fs.existsSync(resolvedProfilePath) ? fs.readFileSync(resolvedProfilePath,'utf8') : null
+      const lst=fs.lstatSync(resolvedProfilePath,{throwIfNoEntry:false})
+      if(lst && lst.isSymbolicLink()) {
+        fs.unlinkSync(resolvedProfilePath)
+      }
+      const existing=(!lst || !lst.isSymbolicLink()) && fs.existsSync(resolvedProfilePath)
+        ? fs.readFileSync(resolvedProfilePath,'utf8')
+        : null
       if(existing!==profile) {
-        fs.writeFileSync(resolvedProfilePath,profile,{mode:0o600})
+        fs.writeFileSync(resolvedProfilePath,profile,{
+          mode:0o600,
+          flag:fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | (fs.constants.O_NOFOLLOW || 0)
+        })
       }
       if(useWorkspaceCache) {
         writeSandboxAudit(wsReal,policy,{
@@ -702,7 +695,7 @@ export class PtySessionManager {
     this.packageRunner=typeof packageRunner==='function' ? packageRunner : null
     this.reviewRunner=typeof reviewRunner==='function' ? reviewRunner : null
     this.execRunner=typeof execRunner==='function' ? execRunner : null
-    this._repoLocks=new Map()
+    this._repoLocks=globalRepoLocks
     this._runtimeKeyEnv=new Map()
     ensurePtySessionsSchema(this.ledger.db)
   }
@@ -768,9 +761,10 @@ export class PtySessionManager {
       return path.dirname(row.worktree_path)
     }
     if(row?.task_id) {
-      return path.join(this.root,'workspaces',row.task_id)
+      return path.join(this.root,'workspaces',String(row.task_id).replace(/[^A-Za-z0-9._-]/g,'_'))
     }
-    return path.join(this.root,'workspaces','pty-'+row.id)
+    const safeId=SESSION_ID_RE.test(String(row?.id || '')) ? String(row.id) : String(row?.id || 'unknown').replace(/[^A-Za-z0-9._-]/g,'_').replace(/^\.+/,'')
+    return path.join(this.root,'workspaces','pty-'+(safeId || 'session'))
   }
 
   async _issueOptionalMagpieKey(sessionId,cliName,opts={}) {
@@ -906,6 +900,9 @@ export class PtySessionManager {
     }
 
     const sessionId=typeof id==='string' && id.trim() ? id.trim() : randomUUID()
+    if(!SESSION_ID_RE.test(sessionId) || sessionId==='.' || sessionId==='..') {
+      fail(`无效的会话 ID 格式：${sessionId}`,400,'invalid_session_id')
+    }
     const rawCli=String(cli || 'shell').trim().toLowerCase() || 'shell'
     const normalizedCli=normalizeCliKind(rawCli)
     const effRepoInput=repoPath || repo_path || null
@@ -968,7 +965,15 @@ export class PtySessionManager {
     } else {
       workspaceDir=path.join(this.root,'workspaces','pty-'+sessionId)
       fs.mkdirSync(workspaceDir,{recursive:true,mode:0o700})
-      effectiveCwd=cwd ? (realIfExists(cwd) || path.resolve(cwd)) : workspaceDir
+      if(cwd) {
+        const candCwd=realIfExists(cwd) || path.resolve(cwd)
+        if(isSensitiveReadOnlyPath(candCwd,{hubRoot:this.root})) {
+          fail('禁止在敏感系统或配置目录中创建交互式会话',400,'forbidden_session_cwd')
+        }
+        effectiveCwd=candCwd
+      } else {
+        effectiveCwd=workspaceDir
+      }
     }
 
     const effTitle=String(title || '').trim() || (resolvedRepo ? `${normalizedCli} · ${path.basename(resolvedRepo)}` : `${normalizedCli} 交互会话`)
@@ -988,9 +993,10 @@ export class PtySessionManager {
       allowHeadlessBrowser
     })
 
+    const cleanedCallerEnv=sanitizeCallerEnv(env)
     const mergedEnv={
+      ...cleanedCallerEnv,
       ...launchSpec.env,
-      ...(env && typeof env==='object' ? env : {}),
       ...keyEnv,
       ...(taskId ? {AGENT_CONSOLE_TASK_ID:taskId} : {}),
       AGENT_CONSOLE_SESSION_ID:sessionId
@@ -1014,6 +1020,10 @@ export class PtySessionManager {
     }
 
     if(keyId && Object.keys(keyEnv).length) {
+      if(this._runtimeKeyEnv.size>=256 && !this._runtimeKeyEnv.has(sessionId)) {
+        const oldestKey=this._runtimeKeyEnv.keys().next().value
+        if(oldestKey!==undefined) this._runtimeKeyEnv.delete(oldestKey)
+      }
       this._runtimeKeyEnv.set(sessionId,keyEnv)
     }
 
@@ -1021,7 +1031,7 @@ export class PtySessionManager {
       command:command || null,
       args,
       cwd:effectiveCwd,
-      env,
+      env:cleanedCallerEnv,
       readOnlyPaths:effReadOnlyPaths,
       allowLocalServer,
       allowHeadlessBrowser
@@ -1235,10 +1245,15 @@ export class PtySessionManager {
     const preserveState=row.state==='landed_local' || row.state==='pushed' || row.state==='closed'
     const nextState=preserveState ? row.state : 'exited'
     const nextCursor=Number.isFinite(Number(cursor)) ? Number(cursor) : Number(row.cursor || 0)
+    const keyToRevoke=row.key_id || null
+    this._runtimeKeyEnv.delete(id)
+    if(keyToRevoke) {
+      void this._revokeMagpieKey(keyToRevoke).catch(()=>{})
+    }
     this.ledger.tx(()=>{
       this.ledger.db.prepare(`
         UPDATE pty_sessions
-        SET state=?, semantic_state='exited', pid=NULL, cursor=?, exit_code=?, updated_at=?
+        SET state=?, semantic_state='exited', pid=NULL, key_id=NULL, cursor=?, exit_code=?, updated_at=?
         WHERE id=?
       `).run(nextState,nextCursor,exitCode==null ? row.exit_code : Number(exitCode),ts,id)
     })
@@ -1503,6 +1518,11 @@ export class PtySessionManager {
         }
       })
 
+      this._runtimeKeyEnv.delete(id)
+      if(row.key_id) {
+        try {await this._revokeMagpieKey(row.key_id)} catch {}
+      }
+
       const response={
         contract_version:HUB_CONTRACT_VERSION,
         ok:true,
@@ -1613,7 +1633,7 @@ export class PtySessionManager {
       const activeExec=typeof execRunner==='function' ? execRunner : this.execRunner
       try {
         if(activeExec) {
-          await activeExec('/usr/bin/git',['-C',repo,'push','origin',mainBranch],{cwd:repo,timeout:45000})
+          await activeExec('/usr/bin/git',['-c','core.hooksPath=/dev/null','-c','core.fsmonitor=false','-c','protocol.ext.allow=never','-C',repo,'push','origin',mainBranch],{cwd:repo,timeout:45000})
         } else {
           await gitAsync(repo,'push','origin',mainBranch)
         }
@@ -1672,6 +1692,11 @@ export class PtySessionManager {
           } catch {}
         }
       })
+
+      this._runtimeKeyEnv.delete(id)
+      if(row.key_id) {
+        try {await this._revokeMagpieKey(row.key_id)} catch {}
+      }
 
       const response={
         contract_version:HUB_CONTRACT_VERSION,
@@ -1775,8 +1800,8 @@ export class PtySessionManager {
 
     const keyEnv=this._runtimeKeyEnv.get(id) || {}
     const mergedEnv={
+      ...sanitizeCallerEnv(stored.env),
       ...launchSpec.env,
-      ...(stored.env || {}),
       ...keyEnv,
       ...(row.task_id ? {AGENT_CONSOLE_TASK_ID:row.task_id} : {}),
       AGENT_CONSOLE_SESSION_ID:id

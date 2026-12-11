@@ -56,5 +56,39 @@
     "confirmed_at": "2026-12-09T00:13:19Z",
     "signature_alg": "ed25519",
     "signature": "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+  },
+  {
+    "contract_version": "1.0",
+    "token_id": "tok-cfm-003-sep-l3",
+    "task_id": "jtask-004-awaiting-confirm",
+    "step_id": "step-trash-downloads",
+    "risk_level": "L3",
+    "action_scope": {
+      "capability_id": "mac.files.trash",
+      "targets": [
+        "~/Downloads/old-installer-1.dmg",
+        "~/Downloads/old-installer-2.pkg"
+      ],
+      "summary": "将 ~/Downloads 中 12 个超过 30 天的旧安装包（共 1.8 GB）移入废纸篓",
+      "irreversible": true,
+      "estimated_cost_usd": 0,
+      "argv": ["/usr/bin/trash", "old-installer-1.dmg", "old-installer-2.pkg"],
+      "cwd": "~/Downloads"
+    },
+    "action_scope_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "target_device_id": "mac-primary",
+    "nonce": "sep-nonce-004-l3-20261210",
+    "issued_at": "2026-12-10T04:50:00Z",
+    "expires_at": "2026-12-10T04:51:00Z",
+    "single_use": true,
+    "fail_closed": true,
+    "confirmed_by": "owner",
+    "confirmation_device": "mac-primary-sep",
+    "confirmed_at": "2026-12-10T04:50:08Z",
+    "signature_alg": "p256-ecdsa-sha256",
+    "signature": "MEUCIQD7f1e8b3c2a4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0IgK1L2M3N4O5P6Q7R8S9T0U1V2W3X4Y5Z6a7b8c9d0e1f=",
+    "hardware_signature_b64": "MEUCIQD7f1e8b3c2a4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0IgK1L2M3N4O5P6Q7R8S9T0U1V2W3X4Y5Z6a7b8c9d0e1f=",
+    "public_key_spki_b64": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3a==",
+    "challenge_nonce": "sep-nonce-004-l3-20261210"
   }
 ]

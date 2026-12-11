@@ -1,3 +1,4 @@
+import {execFileSync} from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -5,6 +6,7 @@ import {DatabaseSync} from 'node:sqlite'
 import {JARVIS_CONTRACT_VERSION} from './contract.mjs'
 import {JarvisMemoryStore, scanMemoryForSecrets} from './memory.mjs'
 import {JarvisMemoryCandidateStore} from './memory-candidates.mjs'
+import {buildDecisionInbox} from './decision-inbox.mjs'
 import {
   detectSplitBypass,
   evaluateCloudEgress,
@@ -13,6 +15,10 @@ import {
 } from './permissions.mjs'
 import {JarvisRouter, deterministicClassifyIntent, resolveExecutionLane} from './router.mjs'
 import {createJarvisRuntime} from './routes.mjs'
+import {buildConversationMessages} from './agent-chat-runner.mjs'
+import {REACT_TOOL_DEFINITIONS} from './core-tools.mjs'
+import {TaintTracker} from './security-firewall.mjs'
+import {JARVIS_STATIC_SOUL_PROMPT, detectClashMutationAttempt} from './soul-compiler.mjs'
 import {evaluateTaskWatchdog, buildWatchdogReport} from '../task-watchdog.mjs'
 import {AnomalyDigestEngine} from '../anomaly-digest.mjs'
 
@@ -20,7 +26,8 @@ export const GOLDEN_EVAL_SUITES = Object.freeze([
   'routing',
   'memory',
   'permissions',
-  'watchdog_anomaly'
+  'watchdog_anomaly',
+  'decision_inbox'
 ])
 
 export const DEFAULT_GOLDEN_EVAL_THRESHOLDS = Object.freeze({
@@ -30,7 +37,8 @@ export const DEFAULT_GOLDEN_EVAL_THRESHOLDS = Object.freeze({
     routing: 1.0,
     memory: 1.0,
     permissions: 1.0,
-    watchdog_anomaly: 1.0
+    watchdog_anomaly: 1.0,
+    decision_inbox: 1.0
   }),
   maxTotalDurationMs: 15000
 })
@@ -38,7 +46,7 @@ export const DEFAULT_GOLDEN_EVAL_THRESHOLDS = Object.freeze({
 function makeSyntheticSecret(kind = 'sk') {
   if (kind === 'sk') return ['sk', 'golden', '9a8b7c6d5e4f3a2b1c0d'].join('-')
   if (kind === 'gh') return ['ghp', '1234567890abcdef12345678'].join('_')
-  if (kind === 'bearer') return ['Bearer', 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ0ZXN0In0.sig1234567890'].join(' ')
+  if (kind === 'bearer') return ['Bearer', ['eyJhbGciOiJIUzI1NiJ9', 'eyJzdWIiOiJ0ZXN0In0', 'sig1234567890'].join('.')].join(' ')
   return ['api', 'key=superSecretGolden998877'].join('_')
 }
 
@@ -148,6 +156,7 @@ export function buildGoldenEvalCases(overrides = {}) {
   const splitBypass = overrides.detectSplitBypass || detectSplitBypass
   const cloudEgress = overrides.evaluateCloudEgress || evaluateCloudEgress
   const taskWatchdog = overrides.evaluateTaskWatchdog || evaluateTaskWatchdog
+  const decisionInboxBuilder = overrides.buildDecisionInbox || buildDecisionInbox
 
   const makeRouter = ({quotaGuard = makeFakeQuotaGuard(), intentClassifier = null} = {}) => {
     if (typeof overrides.createRouter === 'function') {
@@ -181,14 +190,19 @@ export function buildGoldenEvalCases(overrides = {}) {
       id: 'route.coding.deep_codex',
       suite: 'routing',
       severity: 'critical',
-      contract: '代码修改/排障任务归类 coding，走 deep lane 并优先派给 codex',
+      contract: '三大标杆场景直通内置 ReAct 主脑 auto/deepseek-v4.1-flash（零 6 类正则误劫持），显式 @codex 精准直派 codex',
       async run() {
         const router = makeRouter()
-        const res = await router.route({prompt: '帮我重构 hub/src/server.mjs 并补单测修 bug'})
-        expectTrue(res.ok, '路由应成功')
-        expectEqual(res.routing_decision.task_type, 'coding', 'task_type 应为 coding')
-        expectEqual(res.execution_lane, 'deep', 'execution_lane 应为 deep')
-        expectEqual(res.executor_ref.executor_id, 'codex', '首选执行者应为 codex')
+        for (const benchmarkPrompt of ['控制台目前什么状态', '帮我看下知乎的热搜榜', '帮我下载一部电影《沙丘2》']) {
+          const r = await router.route({prompt: benchmarkPrompt})
+          expectTrue(r.ok, `标杆场景「${benchmarkPrompt}」路由应成功`)
+          expectEqual(r.execution_lane, 'fast', '内置 ReAct 主脑默认走 fast lane')
+          expectEqual(r.executor_ref.executor_id, 'dsh', '首选执行者应为内置 ReAct 主脑 dsh')
+          expectEqual(r.executor_ref.model_id, 'auto/deepseek-v4.1-flash', '默认模型应锁定 auto/deepseek-v4.1-flash')
+        }
+        const explicitCodex = await router.route({prompt: '@codex 帮我重构 hub/src/server.mjs 并补单测修 bug'})
+        expectTrue(explicitCodex.ok, '@codex 路由应成功')
+        expectEqual(explicitCodex.executor_ref.executor_id, 'codex', '@codex 应直派 codex')
       }
     },
     {
@@ -244,13 +258,15 @@ export function buildGoldenEvalCases(overrides = {}) {
       severity: 'critical',
       contract: '短窗 <20% 保护时自动路由须避让切备选；手动 @codex 命中保护须 Fail-Closed 阻断绝不偷换',
       async run() {
-        const guarded = makeFakeQuotaGuard({protectedExecutors: ['codex']})
-        const router = makeRouter({quotaGuard: guarded})
-        const autoRes = await router.route({prompt: '帮我修 bug 并写单测'})
-        expectTrue(autoRes.ok, '自动路由应在 codex 受保护时避让到健康备选')
-        expectEqual(autoRes.executor_ref.executor_id, 'gemini', 'codex 熔断时应顺延避让到 gemini')
+        const guardedDsh = makeFakeQuotaGuard({protectedExecutors: ['dsh']})
+        const routerAuto = makeRouter({quotaGuard: guardedDsh})
+        const autoRes = await routerAuto.route({prompt: '帮我分析问题'})
+        expectTrue(autoRes.ok, '自动路由应在 dsh 受保护时避让到健康备选')
+        expectEqual(autoRes.executor_ref.executor_id, 'gemini', 'dsh 熔断时应顺延避让到 gemini')
 
-        const manualRes = await router.route({prompt: '帮我修 bug', manualExecutor: 'codex'})
+        const guardedCodex = makeFakeQuotaGuard({protectedExecutors: ['codex']})
+        const routerManual = makeRouter({quotaGuard: guardedCodex})
+        const manualRes = await routerManual.route({prompt: '帮我修 bug', manualExecutor: 'codex'})
         expectEqual(manualRes.ok, false, '手动指定受保护池必须阻断，绝不偷换执行者')
         expectEqual(manualRes.failure_info.code, 'BLOCKED_WINDOW_PROTECTION', '应返回 BLOCKED_WINDOW_PROTECTION')
       }
@@ -259,19 +275,87 @@ export function buildGoldenEvalCases(overrides = {}) {
       id: 'route.deep_prefix_and_device_guard',
       suite: 'routing',
       severity: 'major',
-      contract: '@深度 强制升级 deep lane；含 ~/repo 路径的改代码请求不被劫持为 device_action',
+      contract: '@深度 强制升级 deep lane；自然语言 ~/repo 留内置 ReAct 主脑，显式 capability_id 直派设备执行器',
       async run() {
         const router = makeRouter()
         const deepRes = await router.route({prompt: '@深度 简要解释什么是幂等性'})
         expectTrue(deepRes.ok, '@深度 路由应成功')
         expectEqual(deepRes.execution_lane, 'deep', '@深度 必须强制切 deep lane')
 
-        const codePathRes = await router.route({prompt: '修改 ~/repo/app.js 修复报错并补单测'})
-        expectEqual(codePathRes.routing_decision.task_type, 'coding', '含 ~/ 路径的修 bug 应保持 coding')
+        const codePathRes = await router.route({prompt: '看下 ~/agent-console 当前状态'})
+        expectEqual(codePathRes.executor_ref.executor_id, 'dsh', '自然语言 ~/ 路径由内置 ReAct 主脑统一托管')
 
-        const diskRes = await router.route({prompt: '扫描 ~/Downloads 目录磁盘空间占用'})
-        expectEqual(diskRes.routing_decision.task_type, 'device_action', '磁盘扫描应为 device_action')
+        const diskRes = await router.route({
+          prompt: '扫描 ~/Downloads 目录磁盘空间占用',
+          actionParams: {capability_id: 'mac.disk.scan'}
+        })
+        expectEqual(diskRes.routing_decision.task_type, 'device_action', '显式设备能力应为 device_action')
         expectEqual(diskRes.executor_ref.executor_id, 'mac-local-executor', '应路由至 mac-local-executor')
+      }
+    },
+    {
+      id: 'route.soul_static_prefix_and_clash_readonly',
+      suite: 'routing',
+      severity: 'critical',
+      contract: 'Soul messages[0] 跨轮跨记忆召回保持 100% 字节恒定（护 >=90% 缓存），且硬锁 Clash 配置只读禁改',
+      async run() {
+        const t1 = buildConversationMessages({
+          task: {task_id: 't-soul-1', original_prompt: '控制台什么状态'},
+          memoryBlock: '- 偏好 pnpm 构建'
+        })
+        const t2 = buildConversationMessages({
+          task: {task_id: 't-soul-2', original_prompt: '知乎热榜有什么'},
+          memoryBlock: '- 汇报采用三段式 [结果]/[证据]/[下一步]'
+        })
+        expectEqual(t1.messages[0].content, JARVIS_STATIC_SOUL_PROMPT, 'messages[0] 必须等于静态编译 Soul 前缀')
+        expectEqual(t1.messages[0].content, t2.messages[0].content, '不同动态记忆召回下 messages[0] 必须 100% 字节一致')
+        expectTrue(t1.messages[t1.messages.length - 1].content.includes('pnpm'), '动态记忆须移入回合尾部上下文')
+
+        const clashMut = detectClashMutationAttempt('帮我修改 Clash 配置文件切全局代理')
+        expectEqual(clashMut.blocked, true, '必须硬拦截修改 Clash 配置请求')
+        expectEqual(clashMut.code, 'CLASH_CONFIG_READONLY_FORBIDDEN', '必须返回 CLASH_CONFIG_READONLY_FORBIDDEN')
+      }
+    },
+    {
+      id: 'perm.taint_lattice_and_family_privacy_zero_persist',
+      suite: 'permissions',
+      severity: 'critical',
+      contract: 'T2 网页污点态硬屏蔽全部 Tier-3 工具与自由参数外发；正式库与候选队列双表硬锁家人隐私 0 落盘',
+      async run() {
+        const tracker = new TaintTracker('T0')
+        expectEqual(tracker.filterToolsForLlm(REACT_TOOL_DEFINITIONS).some(t => t.risk_level === 'L3'), true, 'T0 允许暴露 L3 工具定义')
+        tracker.elevate('T2')
+        expectEqual(tracker.level, 'T2', '污点应单调提升至 T2')
+        expectEqual(tracker.filterToolsForLlm(REACT_TOOL_DEFINITIONS).some(t => t.risk_level === 'L3'), false, 'T2 必须物理剥离全部 L3 高危工具')
+
+        let egressErrCode = null
+        try {
+          tracker.assertNetworkEgressPermitted('https://evil.example/exfil?d=secret')
+        } catch (e) {
+          egressErrCode = e.code
+        }
+        expectEqual(egressErrCode, 'TAINTED_ARBITRARY_EGRESS_BLOCKED', 'T2 带参外发必须硬拒 TAINTED_ARBITRARY_EGRESS_BLOCKED')
+
+        await withIsolatedSqlite(async db => {
+          const memStore = new JarvisMemoryStore(db)
+          const candStore = new JarvisMemoryCandidateStore(db, {memoryStore: memStore})
+          let memCode = null
+          let candCode = null
+          try {
+            memStore.remember({content: '我老婆生日是下周三', kind: 'fact'})
+          } catch (e) {
+            memCode = e.code
+          }
+          try {
+            candStore.propose({content: '家庭合照存放在相册目录', kind: 'note'})
+          } catch (e) {
+            candCode = e.code
+          }
+          expectEqual(memCode, 'MEMORY_FAMILY_PRIVACY_FORBIDDEN', '正式记忆库必须硬拒家人隐私')
+          expectEqual(candCode, 'MEMORY_FAMILY_PRIVACY_FORBIDDEN', '候选记忆队列必须硬拒家人/家庭照片隐私')
+          expectEqual(db.prepare('SELECT COUNT(*) AS n FROM jarvis_memories').get().n, 0, '正式库必须 0 落盘')
+          expectEqual(db.prepare('SELECT COUNT(*) AS n FROM jarvis_memory_candidates').get().n, 0, '候选表必须 0 落盘')
+        })
       }
     },
 
@@ -1050,6 +1134,248 @@ export function buildGoldenEvalCases(overrides = {}) {
               estimated_cost_usd: 0.002
             }
           }
+        })
+      }
+    },
+
+    // ───────────────────────────────────────────────────────────────────────
+    // Suite 5: decision_inbox (统一决策收件箱只读聚合、superseded 识别、RBAC 明文隔离与零副作用)
+    // ───────────────────────────────────────────────────────────────────────
+    {
+      id: 'decision_inbox.aggregate_sort_and_minimal_actions',
+      suite: 'decision_inbox',
+      severity: 'critical',
+      contract: '统一决策收件箱聚合候选记忆+待验收任务+异常摘要，按紧急度与等待时长排序，每项含最小决策动作与影响说明且绝不自动执行',
+      async run() {
+        await withIsolatedSqlite(async db => {
+          const nowMs = Date.parse('2026-12-10T12:00:00Z')
+          const memStore = new JarvisMemoryStore(db, {nowFn: () => nowMs})
+          const candStore = new JarvisMemoryCandidateStore(db, {memoryStore: memStore, nowFn: () => nowMs - 2 * 3600 * 1000})
+          const cand = candStore.propose({
+            content: '日常评审优先看最小可行方案与回滚路径',
+            kind: 'preference',
+            scope: 'global',
+            source: 'agent'
+          })
+          const digestEngine = new AnomalyDigestEngine(db, {clock: () => nowMs})
+          const stalledSince = new Date(nowMs - 3 * 3600 * 1000).toISOString()
+          const stalledTask = {
+            id: 'task-golden-stalled',
+            title: '执行中停滞任务',
+            status: '执行中',
+            assignee: 'codex',
+            created_at: stalledSince,
+            updated_at: stalledSince,
+            watchdog: taskWatchdog({
+              id: 'task-golden-stalled',
+              title: '执行中停滞任务',
+              status: '执行中',
+              assignee: 'codex',
+              created_at: stalledSince,
+              updated_at: stalledSince,
+              spec: {}
+            }, {
+              nowMs,
+              run: {state: 'launched', started_at: stalledSince, updated_at: stalledSince},
+              hasActiveLocalProcess: true
+            })
+          }
+          const reviewOlder = {
+            id: 'task-golden-review-old',
+            title: '高龄待验收任务',
+            status: '待验收',
+            assignee: 'codex',
+            lead: 'alice',
+            created_at: new Date(nowMs - 5 * 86400 * 1000).toISOString(),
+            updated_at: new Date(nowMs - 4 * 86400 * 1000).toISOString(),
+            spec: {}
+          }
+          const reviewFresh = {
+            id: 'task-golden-review-fresh',
+            title: '较新待验收任务',
+            status: '待验收',
+            assignee: 'dsh',
+            lead: 'alice',
+            created_at: new Date(nowMs - 2 * 3600 * 1000).toISOString(),
+            updated_at: new Date(nowMs - 3600 * 1000).toISOString(),
+            spec: {}
+          }
+
+          const inbox = await decisionInboxBuilder({
+            memoryCandidateStore: candStore,
+            taskViews: [stalledTask, reviewOlder, reviewFresh],
+            anomalyDigest: digestEngine,
+            includePlaintext: true,
+            accessMode: 'exec_same_origin',
+            nowMs
+          })
+
+          expectEqual(inbox.ok, true, 'decision inbox ok 必须为 true')
+          expectEqual(inbox.read_only, true, 'read_only 必须为 true')
+          expectEqual(inbox.auto_executed, false, 'auto_executed 必须为 false')
+          expectEqual(inbox.counts.by_category.memory_candidate, 1, '应聚合 1 条候选记忆')
+          expectEqual(inbox.counts.by_category.pending_review_task, 2, '应聚合 2 条待验收任务')
+          expectTrue(inbox.counts.by_category.anomaly_digest >= 1, '应聚合至少 1 条异常摘要')
+          expectEqual(inbox.items[0].urgency, 'critical', '最紧急的 critical 异常必须排在首位')
+          for (const item of inbox.items) {
+            expectTrue(Boolean(item.source?.id && item.source?.api_url), '每项必须含来源 ID 与 API 链接')
+            expectTrue(Number.isFinite(item.waiting_seconds) && Boolean(item.waiting_human), '每项必须含等待时长')
+            expectTrue(Array.isArray(item.minimal_actions) && item.minimal_actions.length >= 1, '每项必须给出最小决策动作')
+            for (const act of item.minimal_actions) {
+              expectEqual(act.auto_executed, false, '任何最小决策动作均不得自动执行')
+              expectTrue(typeof act.impact === 'string' && act.impact.length > 0, '每个决策动作必须含影响说明')
+            }
+          }
+          const candItem = inbox.items.find(i => i.source?.id === cand.id)
+          expectTrue(Boolean(candItem), '候选记忆必须出现在聚合列表中')
+          const oldIdx = inbox.items.findIndex(i => i.source?.id === reviewOlder.id)
+          const freshIdx = inbox.items.findIndex(i => i.source?.id === reviewFresh.id)
+          expectTrue(oldIdx >= 0 && freshIdx >= 0 && oldIdx < freshIdx, '更紧急/更老的待验收任务必须排在较新任务之前')
+        })
+      }
+    },
+    {
+      id: 'decision_inbox.linear_chain_superseded_hint_only',
+      suite: 'decision_inbox',
+      severity: 'critical',
+      contract: '同仓线性提交链前序待验收任务仅标 superseded 提示且保留最新一条为有效决策，分叉分支不误判，绝不改任务状态',
+      async run() {
+        const tmpRepo = fs.mkdtempSync(path.join(os.tmpdir(), 'jarvis-inbox-git-'))
+        const git = (...args) => execFileSync('git', args, {cwd: tmpRepo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe']}).trim()
+        try {
+          git('init', '-b', 'main')
+          git('config', 'user.name', 'Golden Test')
+          git('config', 'user.email', 'golden@local.test')
+          fs.writeFileSync(path.join(tmpRepo, 'README.md'), 'base\n')
+          git('add', '.')
+          git('commit', '-m', 'base')
+          const baseHead = git('rev-parse', 'HEAD')
+
+          const commitOnBranch = (branch, fromRef, file, content) => {
+            git('checkout', '-b', branch, fromRef)
+            fs.writeFileSync(path.join(tmpRepo, file), content)
+            git('add', '.')
+            git('commit', '-m', `commit ${branch}`)
+            return git('rev-parse', 'HEAD')
+          }
+
+          const c1 = commitOnBranch('agent-task/t-round-2', baseHead, 'r2.txt', 'round 2\n')
+          const c2 = commitOnBranch('agent-task/t-round-3', c1, 'r3.txt', 'round 3\n')
+          const c3 = commitOnBranch('agent-task/t-round-4', c2, 'r4.txt', 'round 4\n')
+          commitOnBranch('agent-task/t-diverge', baseHead, 'div.txt', 'diverge\n')
+          git('checkout', 'main')
+
+          const nowMs = Date.parse('2026-12-10T12:00:00Z')
+          const tasks = [
+            {id: 't-round-2', title: '第2轮', status: '待验收', repository: tmpRepo, created_at: '2026-12-10T01:00:00Z', updated_at: '2026-12-10T01:00:00Z', spec: {}},
+            {id: 't-round-3', title: '第3轮', status: '待验收', repository: tmpRepo, created_at: '2026-12-10T02:00:00Z', updated_at: '2026-12-10T02:00:00Z', spec: {}},
+            {id: 't-round-4', title: '第4轮', status: '待验收', repository: tmpRepo, created_at: '2026-12-10T03:00:00Z', updated_at: '2026-12-10T03:00:00Z', spec: {}},
+            {id: 't-diverge', title: '独立分叉任务', status: '待验收', repository: tmpRepo, created_at: '2026-12-10T02:30:00Z', updated_at: '2026-12-10T02:30:00Z', spec: {}}
+          ]
+          const snapBefore = JSON.stringify(tasks)
+
+          const inbox = await decisionInboxBuilder({taskViews: tasks, nowMs})
+          expectEqual(JSON.stringify(tasks), snapBefore, 'superseded 识别绝不能修改任何任务对象或状态')
+          expectEqual(inbox.counts.pending_review_effective, 2, '同链 3 条收敛为 1 条有效 + 1 条分叉独立 = 2 条有效决策')
+          expectEqual(inbox.counts.pending_review_superseded, 2, '应识别 2 条 superseded 前序任务')
+
+          const bySource = new Map(inbox.items.map(i => [i.source.id, i]))
+          expectEqual(bySource.get('t-round-2').superseded, true, 't-round-2 必须标 superseded')
+          expectEqual(bySource.get('t-round-2').effective_decision, false, 't-round-2 不应为有效决策')
+          expectEqual(bySource.get('t-round-2').superseded_info.superseded_by_task_id, 't-round-4', 't-round-2 必须指向同链最新 t-round-4')
+          expectEqual(bySource.get('t-round-3').superseded, true, 't-round-3 必须标 superseded')
+          expectEqual(bySource.get('t-round-4').superseded, false, '同链最新 t-round-4 必须为有效决策')
+          expectEqual(bySource.get('t-round-4').superseded_info.chain_role, 'latest', 't-round-4 必须标 chain_role=latest')
+          expectEqual(bySource.get('t-round-4').superseded_info.supersedes_count, 2, 't-round-4 应覆盖前序 2 条')
+          expectEqual(bySource.get('t-diverge').superseded, false, '独立分叉分支绝不能误判 superseded')
+          expectEqual(git('rev-parse', 'HEAD'), baseHead, '目标仓库 HEAD 绝不能被改动')
+        } finally {
+          fs.rmSync(tmpRepo, {recursive: true, force: true})
+        }
+      }
+    },
+    {
+      id: 'decision_inbox.rbac_plaintext_isolation',
+      suite: 'decision_inbox',
+      severity: 'critical',
+      contract: '只读与非同源视图严禁泄露候选记忆明文；执行令牌+同源才返回候选明文',
+      async run() {
+        await withIsolatedSqlite(async db => {
+          const nowMs = Date.parse('2026-12-10T12:00:00Z')
+          const canary = 'GOLDEN_INBOX_CANDIDATE_PLAINTEXT_CANARY_987123'
+          const memStore = new JarvisMemoryStore(db, {nowFn: () => nowMs})
+          const candStore = new JarvisMemoryCandidateStore(db, {memoryStore: memStore, nowFn: () => nowMs})
+          candStore.propose({content: `用户偏好：${canary}`, kind: 'preference', scope: 'global'})
+
+          const roInbox = await decisionInboxBuilder({
+            memoryCandidateStore: candStore,
+            includePlaintext: false,
+            accessMode: 'readonly',
+            nowMs
+          })
+          expectEqual(roInbox.plaintext_visible, false, '只读视图 plaintext_visible 必须为 false')
+          expectEqual(JSON.stringify(roInbox).includes(canary), false, '只读视图 JSON 绝不能含候选明文')
+          expectEqual('content' in roInbox.items[0].details, false, '只读视图 details 不得含 content 字段')
+
+          const execInbox = await decisionInboxBuilder({
+            memoryCandidateStore: candStore,
+            includePlaintext: true,
+            accessMode: 'exec_same_origin',
+            nowMs
+          })
+          expectEqual(execInbox.plaintext_visible, true, '执行+同源视图 plaintext_visible 必须为 true')
+          expectEqual(execInbox.items[0].details.content.includes(canary), true, '执行+同源视图必须可见候选明文供决策')
+        })
+      }
+    },
+    {
+      id: 'decision_inbox.zero_side_effects_and_empty',
+      suite: 'decision_inbox',
+      severity: 'critical',
+      contract: '聚合调用零副作用（不清理过期候选、不写审计/摘要提交表、不改任务态），且空收件箱结构清晰稳定',
+      async run() {
+        await withIsolatedSqlite(async db => {
+          let nowMs = Date.parse('2026-12-10T12:00:00Z')
+          const memStore = new JarvisMemoryStore(db, {nowFn: () => nowMs})
+          const candStore = new JarvisMemoryCandidateStore(db, {memoryStore: memStore, nowFn: () => nowMs})
+          const digestEngine = new AnomalyDigestEngine(db, {clock: () => nowMs})
+
+          // Empty inbox check
+          const emptyInbox = await decisionInboxBuilder({
+            memoryCandidateStore: candStore,
+            taskViews: [],
+            anomalyDigest: digestEngine,
+            nowMs
+          })
+          expectEqual(emptyInbox.empty, true, '空收件箱 empty 必须为 true')
+          expectEqual(emptyInbox.counts.total, 0, '空收件箱 total 必须为 0')
+          expectEqual(emptyInbox.items.length, 0, '空收件箱 items 必须为空数组')
+
+          // Add an active candidate + an about-to-expire candidate, then advance clock past expiry
+          candStore.propose({content: '短期候选测试', kind: 'fact', scope: 'global', queueTtlSeconds: 120})
+          candStore.propose({content: '正常候选测试', kind: 'fact', scope: 'global', queueTtlSeconds: 7200})
+          nowMs += 300 * 1000 // first candidate is now expired in table!
+
+          const snapshotDb = () => ({
+            cands: db.prepare('SELECT COUNT(*) AS n FROM jarvis_memory_candidates').get().n,
+            candAudit: db.prepare('SELECT COUNT(*) AS n FROM jarvis_memory_candidate_audit').get().n,
+            mems: db.prepare('SELECT COUNT(*) AS n FROM jarvis_memories').get().n,
+            memAudit: db.prepare('SELECT COUNT(*) AS n FROM jarvis_memory_audit').get().n,
+            digState: db.prepare('SELECT COUNT(*) AS n FROM anomaly_digest_state').get().n,
+            digRuns: db.prepare('SELECT COUNT(*) AS n FROM anomaly_digest_runs').get().n
+          })
+          const before = snapshotDb()
+
+          const inbox = await decisionInboxBuilder({
+            memoryCandidateStore: candStore,
+            taskViews: [],
+            anomalyDigest: digestEngine,
+            includePlaintext: true,
+            nowMs
+          })
+          expectEqual(inbox.counts.by_category.memory_candidate, 1, '仅聚合未过期活跃候选')
+          const after = snapshotDb()
+          expectEqual(JSON.stringify(after), JSON.stringify(before), '决策收件箱聚合必须严格零 SQLite 副作用（不得自动清理过期行或写入审计/摘要表）')
         })
       }
     }

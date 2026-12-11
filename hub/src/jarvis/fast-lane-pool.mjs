@@ -239,6 +239,20 @@ export class ScopedKeyPool {
     }
     const key = this._cacheKey(routeSpec)
     const now = this.nowFn()
+    if (this.entries.size > 64) {
+      for (const [k, v] of [...this.entries.entries()]) {
+        if (v.expiresAtMs <= now) {
+          this.entries.delete(k)
+          if (v.id && typeof this.gateway.revoke === 'function') {
+            this.gateway.revoke(v.id).catch(() => {})
+          }
+        }
+      }
+      if (this.entries.size >= 128) {
+        const oldestKey = this.entries.keys().next().value
+        if (oldestKey !== undefined) this.invalidateKey(oldestKey)
+      }
+    }
     const cached = this.entries.get(key)
     if (cached && cached.expiresAtMs - now > ROTATE_BEFORE_EXPIRY_MS) {
       return {id: cached.id, key: cached.key, cached: true}
@@ -277,14 +291,17 @@ export class ScopedKeyPool {
     return promise
   }
 
-  invalidate(routeSpec) {
-    const key = this._cacheKey(routeSpec)
+  invalidateKey(key) {
     const cached = this.entries.get(key)
     if (!cached) return
     this.entries.delete(key)
     if (cached.id && this.gateway && typeof this.gateway.revoke === 'function') {
       this.gateway.revoke(cached.id).catch(() => {})
     }
+  }
+
+  invalidate(routeSpec) {
+    this.invalidateKey(this._cacheKey(routeSpec))
   }
 
   async close() {
@@ -347,7 +364,9 @@ function readGatewayConfigCached(hubDispatcher = null) {
 export function getGatewayLoopbackInfo(hubDispatcher = null, explicitUrl = null) {
   const cfg = readGatewayConfigCached(hubDispatcher)
   if (explicitUrl && typeof explicitUrl === 'string' && explicitUrl.trim()) {
-    return {open: cfg.open, baseUrl: explicitUrl.trim().replace(/\/+$/, '')}
+    const cleanUrl = explicitUrl.trim().replace(/\/+$/, '')
+    const openByDefault = !hubDispatcher && LOOPBACK_HTTP_RE.test(cleanUrl)
+    return {open: cfg.open || openByDefault, baseUrl: cleanUrl}
   }
   return cfg
 }
@@ -360,6 +379,32 @@ export function resolveGatewayBaseUrl(hubDispatcher = null, explicitUrl = null) 
   return getGatewayLoopbackInfo(hubDispatcher, explicitUrl).baseUrl
 }
 
+export const DEFAULT_REACT_BRAIN_MODEL = 'auto/deepseek-v4.1-flash'
+
+export const PLUGGABLE_BRAIN_MODELS = Object.freeze([
+  {id: 'auto/deepseek-v4.1-flash', label: 'DeepSeek V4.1 Flash (14池HA主脑)', provider: 'auto', model: 'deepseek-v4.1-flash'},
+  {id: 'siliconflow/deepseek-ai/DeepSeek-V4.1-Flash', label: 'DeepSeek V4.1 Flash (SiliconFlow 264ms直连)', provider: 'siliconflow', model: 'deepseek-ai/DeepSeek-V4.1-Flash'},
+  {id: 'workbuddy/deepseek-v4.1-flash', label: 'DeepSeek V4.1 Flash (WorkBuddy直连)', provider: 'workbuddy', model: 'deepseek-v4.1-flash'},
+  {id: 'auto/gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash Lite (极速多模态)', provider: 'auto', model: 'gemini-3.5-flash-lite'},
+  {id: 'auto/glm-5.3-flash', label: 'GLM 5.3 Flash (高速备选)', provider: 'auto', model: 'glm-5.3-flash'},
+  {id: 'auto/deepseek-v4-pro', label: 'DeepSeek V4 Pro (深度推理)', provider: 'auto', model: 'deepseek-v4-pro'},
+  {id: 'antigravity/claude-sonnet-5-5', label: 'Claude Sonnet 5.5 (代码架构)', provider: 'antigravity', model: 'claude-sonnet-5-5'},
+  {id: 'auto/gpt-6.2-sol', label: 'GPT 6.2 Sol (Codex重兵)', provider: 'auto', model: 'gpt-6.2-sol'}
+])
+
+export function parseProviderModelId(fullId) {
+  const s = String(fullId || '').trim()
+  if (!s) return null
+  const slash = s.indexOf('/')
+  if (slash <= 0) {
+    return {provider: 'auto', model: s}
+  }
+  return {
+    provider: s.slice(0, slash),
+    model: s.slice(slash + 1)
+  }
+}
+
 const SLOW_FAST_LANE_MODEL_RE = /(?:^raccoon\/|sn-glm-5-3-flash|(?:^|[-/])(?:thinking|xhigh|max|ultra)$)/i
 
 function isSlowFastLaneCandidate(cand) {
@@ -367,10 +412,18 @@ function isSlowFastLaneCandidate(cand) {
   return SLOW_FAST_LANE_MODEL_RE.test(full)
 }
 
+function stripReasoningEffort(cand) {
+  if (!cand || typeof cand !== 'object') return cand
+  const copy = {...cand}
+  delete copy.reasoning_effort
+  return copy
+}
+
 /**
  * Selects high-throughput low-TTFT Fast-Lane model candidates on local Magpie (:3425).
- * When the local loopback Magpie gateway is open, prefers direct `magpie-loopback` flash presets
- * BEFORE spawning `ScopedKeyPool.acquire()` CLI subprocesses so cold turns pay 0 key-mint latency.
+ * Enforces H-42 / JBUG-21: ZERO `reasoning_effort: 'low'` (preserves >=90% KV Prompt Cache),
+ * prioritizes healthy `siliconflow` (264ms) & `workbuddy` & `auto/deepseek-v4.1-flash` (14-pool HA)
+ * ahead of `raccoon`, and honors per-task `preferredModel`.
  */
 export function selectFastLaneCandidates({
   hubDispatcher = null,
@@ -378,6 +431,7 @@ export function selectFastLaneCandidates({
   subIntent = null,
   hasImages = false,
   manualOverride = false,
+  preferredModel = null,
   openLoopback: explicitOpenLoopback = null,
   includeRecommended = true
 }) {
@@ -386,58 +440,83 @@ export function selectFastLaneCandidates({
   const out = []
   const seen = new Set()
 
-  const push = cand => {
+  const push = rawCand => {
+    const cand = stripReasoningEffort(rawCand)
     const k = `${cand.kind || ''}|${cand.provider || ''}|${cand.model || ''}|${cand.account || ''}`
     if (seen.has(k)) return
     seen.add(k)
     out.push(cand)
   }
 
+  // Honor explicit user/task model override first (unless it's legacy placeholder 'local/dsh')
+  if (preferredModel && preferredModel !== 'local/dsh') {
+    const parsedPref = parseProviderModelId(preferredModel)
+    if (parsedPref) {
+      push({
+        kind: openLoopback ? 'magpie-loopback' : 'magpie-http',
+        provider: parsedPref.provider,
+        model: parsedPref.model,
+        token_limit: 65536
+      })
+    }
+  }
+
   const isVisualOrComplex = subIntent === 'visual_artifact' || hasImages
 
-  // 1. Direct loopback Magpie fast models ordered by live TTFT (0 CLI key-mint spawns on open loopback)
+  // 1. Direct loopback Magpie fast models ordered by live TTFT & Prompt Cache stability (ZERO reasoning_effort!)
   const addFastPresets = r => {
     if (r === 'dsh') {
-      push({kind: 'magpie-loopback', provider: 'workbuddy', model: 'deepseek-v4.1-flash', reasoning_effort: 'low', token_limit: 65536})
-      push({kind: 'magpie-loopback', provider: 'auto', model: 'gemini-2.5-flash-lite', token_limit: 65536})
+      if (hasImages) {
+        push({kind: 'magpie-loopback', provider: 'antigravity', model: 'gemini-3.5-flash-lite', token_limit: 65536})
+        push({kind: 'magpie-loopback', provider: 'auto', model: 'gemini-3.5-flash-lite', token_limit: 65536})
+        push({kind: 'magpie-loopback', provider: 'auto', model: 'gemini-2.5-flash-lite', token_limit: 65536})
+      }
+      push({kind: 'magpie-loopback', provider: 'siliconflow', model: 'deepseek-ai/DeepSeek-V4.1-Flash', token_limit: 65536})
+      push({kind: 'magpie-loopback', provider: 'workbuddy', model: 'deepseek-v4.1-flash', token_limit: 65536})
+      push({kind: 'magpie-loopback', provider: 'auto', model: 'deepseek-v4.1-flash', token_limit: 65536})
       push({kind: 'magpie-loopback', provider: 'antigravity', model: 'gemini-3.5-flash-lite', token_limit: 65536})
-      push({kind: 'magpie-loopback', provider: 'auto', model: 'deepseek-v4.1-flash', reasoning_effort: 'low', token_limit: 65536})
       push({kind: 'magpie-loopback', provider: 'auto', model: 'glm-5.3-flash', token_limit: 65536})
     } else if (r === 'gemini') {
       if (isVisualOrComplex) {
-        push({kind: 'magpie-loopback', provider: 'antigravity', model: 'gemini-4-neon', reasoning_effort: 'low', token_limit: 65536})
+        push({kind: 'magpie-loopback', provider: 'antigravity', model: 'gemini-4-neon', token_limit: 65536})
         push({kind: 'magpie-loopback', provider: 'antigravity', model: 'gemini-3.5-flash-lite', token_limit: 65536})
         push({kind: 'magpie-loopback', provider: 'auto', model: 'gemini-2.5-flash-lite', token_limit: 65536})
-        push({kind: 'magpie-loopback', provider: 'antigravity', model: 'gemini-3-flash', reasoning_effort: 'low', token_limit: 65536})
+        push({kind: 'magpie-loopback', provider: 'antigravity', model: 'gemini-3-flash', token_limit: 65536})
       } else {
         push({kind: 'magpie-loopback', provider: 'antigravity', model: 'gemini-3.5-flash-lite', token_limit: 65536})
         push({kind: 'magpie-loopback', provider: 'auto', model: 'gemini-2.5-flash-lite', token_limit: 65536})
-        push({kind: 'magpie-loopback', provider: 'antigravity', model: 'gemini-4-neon', reasoning_effort: 'low', token_limit: 65536})
-        push({kind: 'magpie-loopback', provider: 'antigravity', model: 'gemini-3-flash', reasoning_effort: 'low', token_limit: 65536})
+        push({kind: 'magpie-loopback', provider: 'antigravity', model: 'gemini-4-neon', token_limit: 65536})
+        push({kind: 'magpie-loopback', provider: 'antigravity', model: 'gemini-3-flash', token_limit: 65536})
       }
-      push({kind: 'magpie-loopback', provider: 'antigravity', model: 'gemini-4-carbon', reasoning_effort: 'low', token_limit: 65536})
+      push({kind: 'magpie-loopback', provider: 'antigravity', model: 'gemini-4-carbon', token_limit: 65536})
     } else if (r === 'claude') {
-      push({kind: 'magpie-loopback', provider: 'antigravity', model: 'claude-sonnet-5-5', reasoning_effort: 'low', token_limit: 65536})
-      push({kind: 'magpie-loopback', provider: 'antigravity', model: 'claude-opus-5-5', reasoning_effort: 'low', token_limit: 65536})
+      push({kind: 'magpie-loopback', provider: 'antigravity', model: 'claude-sonnet-5-5', token_limit: 65536})
+      push({kind: 'magpie-loopback', provider: 'antigravity', model: 'claude-opus-5-5', token_limit: 65536})
     } else if (r === 'codex') {
-      push({kind: 'magpie-loopback', provider: 'auto', model: 'gpt-6.2-sol', reasoning_effort: 'low', token_limit: 65536})
-      push({kind: 'magpie-loopback', provider: 'codex', model: 'gpt-6.2-sol', reasoning_effort: 'low', token_limit: 65536})
+      push({kind: 'magpie-loopback', provider: 'auto', model: 'gpt-6.2-sol', token_limit: 65536})
+      push({kind: 'magpie-loopback', provider: 'codex', model: 'gpt-6.2-sol', token_limit: 65536})
     }
   }
 
   const collectRecommended = r => {
+    const preferredDirect = []
     const fast = []
     const slow = []
     try {
       const res = hubDispatcher?.recommend?.(r)
       for (const cand of (res?.candidates || [])) {
         if (cand.kind === 'agy') continue
-        const normalized = {...cand, reasoning_effort: 'low'}
-        if (isSlowFastLaneCandidate(normalized)) slow.push(normalized)
-        else fast.push(normalized)
+        const normalized = stripReasoningEffort(cand)
+        if (isSlowFastLaneCandidate(normalized)) {
+          slow.push(normalized)
+        } else if (/^(?:siliconflow|workbuddy)\//i.test(`${normalized.provider || ''}/${normalized.model || ''}`)) {
+          preferredDirect.push(normalized)
+        } else {
+          fast.push(normalized)
+        }
       }
     } catch {}
-    return {fast, slow}
+    return {fast: [...preferredDirect, ...fast], slow}
   }
 
   const addRecommendedTiered = r => {
@@ -517,11 +596,12 @@ export async function runMagpieImageGeneration({
     onStatus?.(`正在通过 ${model} 生成图片…`)
 
     // Try OpenAI-compatible /v1/chat/completions (verified live in Magpie usage.jsonl for gpt-image-2)
+    const reqSignal = signal ? AbortSignal.any([signal, AbortSignal.timeout(90_000)]) : AbortSignal.timeout(90_000)
     try {
       const res = await effectiveFetch(`${base}/v1/chat/completions`, {
         method: 'POST',
         redirect: 'error',
-        signal,
+        signal: reqSignal,
         headers,
         body: JSON.stringify({
           model,
@@ -546,10 +626,13 @@ export async function runMagpieImageGeneration({
                 content: inlineImg.buf
               })
             : null
+          const imgSrc = artifact && task?.task_id
+            ? `/jarvis/v1/tasks/${encodeURIComponent(task.task_id)}/artifacts/${artifact.storage_ref}`
+            : `data:${inlineImg.mime};base64,${inlineImg.buf.toString('base64')}`
           const summary = [
             `已通过 \`${model}\` 生成图片：`,
             '',
-            `![生成图片](data:${inlineImg.mime};base64,${inlineImg.buf.toString('base64')})`,
+            `![生成图片](${imgSrc})`,
             '',
             artifact ? `产物文件：\`${artifact.storage_ref}\`` : ''
           ].filter(Boolean).join('\n')
@@ -579,6 +662,7 @@ export async function runMagpieImageGeneration({
           }
         }
       } else {
+        await res.text().catch(() => '')
         errors.push(`${model} chat HTTP ${res.status}`)
       }
     } catch (err) {
@@ -587,11 +671,12 @@ export async function runMagpieImageGeneration({
     }
 
     // Fallback: /v1/images/generations
+    const fallbackSignal = signal ? AbortSignal.any([signal, AbortSignal.timeout(90_000)]) : AbortSignal.timeout(90_000)
     try {
       const res = await effectiveFetch(`${base}/v1/images/generations`, {
         method: 'POST',
         redirect: 'error',
-        signal,
+        signal: fallbackSignal,
         headers,
         body: JSON.stringify({model, prompt, n: 1, response_format: 'b64_json'})
       })
@@ -610,8 +695,11 @@ export async function runMagpieImageGeneration({
                   content: buf
                 })
               : null
+            const imgSrc = artifact && task?.task_id
+              ? `/jarvis/v1/tasks/${encodeURIComponent(task.task_id)}/artifacts/${artifact.storage_ref}`
+              : `data:image/png;base64,${buf.toString('base64')}`
             return {
-              summary_markdown: `已通过 \`${model}\` 生成图片：\n\n![生成图片](data:image/png;base64,${buf.toString('base64')})${artifact ? `\n\n产物文件：\`${artifact.storage_ref}\`` : ''}`,
+              summary_markdown: `已通过 \`${model}\` 生成图片：\n\n![生成图片](${imgSrc})${artifact ? `\n\n产物文件：\`${artifact.storage_ref}\`` : ''}`,
               output_markdown: artifact ? `已通过 \`${model}\` 生成图片，保存在 \`${artifact.storage_ref}\`。` : '图片生成完成。',
               artifacts: artifact ? [artifact] : [],
               pool_name: `magpie-image/${model}`
@@ -625,6 +713,8 @@ export async function runMagpieImageGeneration({
             pool_name: `magpie-image/${model}`
           }
         }
+      } else {
+        await res.text().catch(() => '')
       }
     } catch (err) {
       if (signal?.aborted) throw Object.assign(new Error('已停止生成图片'), {code: 'USER_CANCELLED'})

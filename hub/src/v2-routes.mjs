@@ -456,11 +456,13 @@ async function readTextFileBoundedAsync(filePath,{tail=false,maxBytes=OUTPUT_TAI
   try {
     const st=await fs.promises.lstat(filePath)
     if(!st.isFile() || st.isSymbolicLink() || st.nlink!==1) return optional ? null : ''
-    const len=Math.min(st.size,maxBytes)
+    fh=await fs.promises.open(filePath,fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0))
+    const fst=await fh.stat()
+    if(!fst.isFile() || fst.nlink!==1) return optional ? null : ''
+    const len=Math.min(fst.size,maxBytes)
     if(len<=0) return ''
-    fh=await fs.promises.open(filePath,'r')
     const buf=Buffer.allocUnsafe(len)
-    const offset=tail ? Math.max(0,st.size-len) : 0
+    const offset=tail ? Math.max(0,fst.size-len) : 0
     let readTotal=0
     while(readTotal<len) {
       const {bytesRead}=await fh.read(buf,readTotal,len-readTotal,offset+readTotal)

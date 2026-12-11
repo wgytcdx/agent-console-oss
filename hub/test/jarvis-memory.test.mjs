@@ -441,7 +441,7 @@ test('7) Security self-check rejects secrets on write, blocks/redacts tampered s
 
   // Construct synthetic secret strings dynamically (never embed literal secret prefixes in source)
   const fakeSkKey = ['sk', 'proj', 'AbCdEf1234567890GhIjKl'].join('-')
-  const fakeBearer = ['Bearer', 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ0ZXN0In0.sig1234567890'].join(' ')
+  const fakeBearer = ['Bearer', ['eyJhbGciOiJIUzI1NiJ9', 'eyJzdWIiOiJ0ZXN0In0', 'sig1234567890'].join('.')].join(' ')
   const fakePem = ['-----BEGIN', 'RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEAtest\n-----END', 'RSA PRIVATE KEY-----'].join(' ')
   const fakeGh = ['ghp', '1234567890abcdefABCDEF123456'].join('_')
   const fakeKv = ['api_key', 'superSecretValue998877'].join('=')
@@ -573,9 +573,11 @@ test('8) Real consumption in Jarvis chat context assembly (Fast-Lane SSE, Native
 
   assert.equal(capturedBodies.length, 1)
   const sysContentOn = String(capturedBodies[0].messages?.[0]?.content || '')
-  assert.ok(sysContentOn.includes('已显式保存的长期记忆'), 'System prompt must include memory section when enabled')
-  assert.ok(sysContentOn.includes('默认使用 pnpm'), 'System prompt must include recalled preference content')
-  assert.ok(sysContentOn.includes('src:mac'), 'Injected memory must include provenance source')
+  const tailContentOn = String(capturedBodies[0].messages?.[capturedBodies[0].messages.length - 1]?.content || '')
+  assert.equal(sysContentOn.includes('默认使用 pnpm'), false, 'v2.0 JBUG-21: messages[0] system prompt must remain byte-stable static Soul')
+  assert.ok(tailContentOn.includes('已显式保存的长期记忆'), 'Turn-tail context must include memory section when enabled')
+  assert.ok(tailContentOn.includes('默认使用 pnpm'), 'Turn-tail context must include recalled preference content')
+  assert.ok(tailContentOn.includes('src:mac'), 'Injected memory must include provenance source')
   assert.equal(runtime.memoryStore.getTaskInjectionMeta('jtask-mem-on-1').injected_count, 1)
   assert.deepEqual(runtime.memoryStore.getTaskInjectionMeta('jtask-mem-on-1').memory_ids, [prefMem.id])
 
@@ -604,9 +606,9 @@ test('8) Real consumption in Jarvis chat context assembly (Fast-Lane SSE, Native
     gatewayUrl: gwUrl
   })
   assert.equal(capturedBodies.length, 2)
-  const sysContentOff = String(capturedBodies[1].messages?.[0]?.content || '')
-  assert.equal(sysContentOff.includes('已显式保存的长期记忆'), false, 'Kill switch OFF must produce ZERO injection')
-  assert.equal(sysContentOff.includes('默认使用 pnpm'), false, 'Kill switch OFF must leak ZERO memory content')
+  const allOffText = JSON.stringify(capturedBodies[1].messages || [])
+  assert.equal(allOffText.includes('已显式保存的长期记忆'), false, 'Kill switch OFF must produce ZERO injection')
+  assert.equal(allOffText.includes('默认使用 pnpm'), false, 'Kill switch OFF must leak ZERO memory content')
   const offMeta = runtime.memoryStore.getTaskInjectionMeta('jtask-mem-off-2')
   assert.equal(offMeta.enabled, false)
   assert.equal(offMeta.injected_count, 0)
@@ -630,7 +632,7 @@ test('8) Real consumption in Jarvis chat context assembly (Fast-Lane SSE, Native
     gatewayUrl: gwUrl
   })
   assert.equal(capturedBodies.length, 3)
-  assert.equal(String(capturedBodies[2].messages?.[0]?.content || '').includes('默认使用 pnpm'), false)
+  assert.equal(JSON.stringify(capturedBodies[2].messages || []).includes('默认使用 pnpm'), false)
 
   // D) Env var kill switch JARVIS_MEMORY_INJECTION_ENABLED=0 -> ZERO injection
   const prevEnv = process.env.JARVIS_MEMORY_INJECTION_ENABLED
@@ -819,11 +821,16 @@ test('9) E2E real temporary Hub (isolated from host Magpie/Tailscale, 0600 confi
   assert.equal(e2eLlmRequests.length, 1)
   assert.equal(
     String(e2eLlmRequests[0].messages?.[0]?.content || '').includes(uniqueCanaryContent),
-    true,
-    'Real Hub must inject matching global memory into Jarvis chat system prompt'
+    false,
+    'v2.0 JBUG-21: messages[0] stays static for >=90% KV cache hit'
   )
   assert.equal(
-    String(e2eLlmRequests[0].messages?.[0]?.content || '').includes(scopedProjectContent),
+    String(e2eLlmRequests[0].messages?.[e2eLlmRequests[0].messages.length - 1]?.content || '').includes(uniqueCanaryContent),
+    true,
+    'Real Hub must inject matching global memory into Jarvis turn-tail context'
+  )
+  assert.equal(
+    JSON.stringify(e2eLlmRequests[0].messages || []).includes(scopedProjectContent),
     false,
     'Real Hub must NOT leak unrelated project:e2e scope into default global conversation'
   )
@@ -861,7 +868,7 @@ test('9) E2E real temporary Hub (isolated from host Magpie/Tailscale, 0600 confi
   assert.equal(taskOffBody.memory_context?.bytes_used, 0)
   assert.equal(e2eLlmRequests.length, 2)
   assert.equal(
-    String(e2eLlmRequests[1].messages?.[0]?.content || '').includes(uniqueCanaryContent),
+    JSON.stringify(e2eLlmRequests[1].messages || []).includes(uniqueCanaryContent),
     false,
     'Real Hub must inject ZERO memory content once policy switch is OFF'
   )

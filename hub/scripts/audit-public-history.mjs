@@ -178,9 +178,10 @@ export function auditPublicRepository({repoDir = process.cwd(), worktreeOnly = f
     stdio: ['ignore', 'pipe', 'pipe']
   })
   const hashFn = digestCache()
-  const forbiddenPath = /^(?:outputs(?:\/|$)|hub\/(?:data|logs|workspaces)(?:\/|$)|(?:^|\/)(?:config|local|credentials|secrets?)\.json$|(?:^|\/).*\.(?:sqlite|sqlite-wal|sqlite-shm|log))$/i
-  const secretText = /(?:\b(?:sk-(?!synthetic-|mock-|fake-|test-|badge-|magpie-|demo-|example-|fixture-)|ghp_|github_pat_|xox[baprs]-)[-_A-Za-z0-9]{12,}\b|\bBearer\s+(?!forbidden\b|<)[A-Za-z0-9._~+/=-]{20,}\b|\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token)\s*[:=]\s*["'`](?!sk-(?:synthetic|mock|fake|test|badge|magpie|demo|example|fixture))[A-Za-z0-9._~+/=-]{16,}["'`]|-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----)/i
-  const privacyText = /(?:\b(?:oc|ou)_[0-9a-f]{20,}\b|\b100\.(?:6[5-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.\d{1,3}\.\d{1,3}\b|\/Users\/(?!example\b|demo\b|foo\b|user\b|mac-only\b|other\b)[A-Za-z0-9_-]{3,}\/|(?:^|[/"'\s])\.[a-z]{3,8}\/feishu\/|(?<![a-z0-9._%+-])(?!fixture|someone\.else|example|demo|user)[a-z0-9._%+-]{3,}@(?:gmail|outlook|hotmail|qq|163|126)\.com\b)/i
+  const forbiddenPath = /^(?:outputs(?:\/|$)|hub\/(?:data|logs|workspaces)(?:\/|$)|(?:^|\/)(?:config|local|credentials|secrets?)\.json$|(?:^|\/)\.env(?:\..+)?$|(?:^|\/).*\.(?:sqlite|sqlite-wal|sqlite-shm|db|db-wal|db-shm|log|pem|key|p12|jks|keystore))$/i
+  const secretText = /(?:\b(?:sk-(?!synthetic-|mock-|fake-|test-|badge-|magpie-|demo-|example-|fixture-)|ghp_|github_pat_|xox[baprs]-)[-_A-Za-z0-9]{12,}\b|\b(?:AKIA|ASIA)[0-9A-Z]{16}\b|\bAIza[0-9A-Za-z_-]{35}\b|\bya29\.(?!a0AfH6SM_FAKE_SECRET_TOKEN_|secret_oauth_token_)[0-9A-Za-z_-]{20,}\b|\bLTAI[0-9A-Za-z]{16,24}\b|\bAKID[0-9A-Za-z]{20,36}\b|\beyJ(?!hbGciOiJIUzI1NiJ9\.(?:eyJzdWIiOiJ0ZXN0In0\.sig1234567890|eyJzdWIiOiIxMjM0NTY3ODkwIn0\.sig9988776655)\b)[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{8,}\b|https:\/\/open\.feishu\.cn\/open-apis\/bot\/v2\/hook\/[0-9a-f-]{20,}|\bBearer\s+(?!forbidden\b|<|eyJhbGciOiJIUzI1NiJ9\.(?:eyJzdWIiOiJ0ZXN0In0\.sig1234567890|eyJzdWIiOiIxMjM0NTY3ODkwIn0\.sig9988776655)\b)[A-Za-z0-9._~+/=-]{20,}\b|\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token)\s*[:=]\s*["'`](?!sk-(?:synthetic|mock|fake|test|badge|magpie|demo|example|fixture))[A-Za-z0-9._~+/=-]{16,}["'`]|-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----)/i
+  const markdownHighConfidenceSecretText = /(?:\b(?:sk-(?!synthetic-|mock-|fake-|test-|badge-|magpie-|demo-|example-|fixture-|xxx|\.\.\.)[-_A-Za-z0-9]{20,}|ghp_[0-9A-Za-z]{20,}|github_pat_[0-9A-Za-z_]{24,}|xox[baprs]-[-0-9A-Za-z]{20,})\b|\b(?:AKIA|ASIA)[0-9A-Z]{16}\b|\bAIza[0-9A-Za-z_-]{35}\b|\bya29\.(?!a0AfH6SM_FAKE_SECRET_TOKEN_|secret_oauth_token_)[0-9A-Za-z_-]{24,}\b|\bLTAI[0-9A-Za-z]{16,24}\b|\bAKID[0-9A-Za-z]{20,36}\b|\beyJ(?!hbGciOiJIUzI1NiJ9\.(?:eyJzdWIiOiJ0ZXN0In0\.sig1234567890|eyJzdWIiOiIxMjM0NTY3ODkwIn0\.sig9988776655)\b)[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b|https:\/\/open\.feishu\.cn\/open-apis\/bot\/v2\/hook\/[0-9a-f-]{20,}|-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----)/
+  const privacyText = /(?:\b(?:oc|ou|cli)_(?!1234567890abcdef\b)[0-9a-f]{16,}\b|\b100\.(?!100\.100\.200\b)(?:64\.(?!0\.)\d{1,3}|6[5-9]\.\d{1,3}|[7-9][0-9]\.\d{1,3}|1[01][0-9]\.\d{1,3}|12[0-7]\.\d{1,3})\.\d{1,3}\b|\/Users\/(?!example\b|demo\b|foo\b|user\b|mac-only\b|other\b|worker\b|runner\b)[A-Za-z0-9_-]{3,}\/|\/home\/(?!example\b|demo\b|foo\b|user\b|worker\b|runner\b|ubuntu\b|debian\b|vscode\b|node\b|git\b)[A-Za-z0-9_-]{3,}\/|[A-Za-z]:\\+Users\\+(?!example\b|demo\b|foo\b|user\b|worker\b|runner\b|Public\b|Default\b|Administrator\b)[A-Za-z0-9_-]{3,}\\+|(?:^|[/"'\s])\.[a-z]{3,8}\/feishu\/|(?<![a-z0-9._%+-])(?!fixture|someone\.else|example|demo|user|noreply)[a-z0-9._%+-]{3,}@(?:gmail|outlook|hotmail|qq|163|126|icloud|foxmail|yeah)\.com\b)/i
 
   const requiredFiles = [
     'LICENSE',
@@ -229,7 +230,8 @@ export function auditPublicRepository({repoDir = process.cwd(), worktreeOnly = f
       } catch {
         continue
       }
-      if (!file.endsWith('.md') && secretHits.length < 8 && secretText.test(text)) {
+      const hasFileSecret = file.endsWith('.md') ? markdownHighConfidenceSecretText.test(text) : secretText.test(text)
+      if (secretHits.length < 8 && hasFileSecret) {
         secretHits.push(file)
       }
       if (privacyHits.length < 8 && privacyText.test(text)) {
@@ -248,12 +250,15 @@ export function auditPublicRepository({repoDir = process.cwd(), worktreeOnly = f
 
   const revisions = run(['rev-list', '--all']).trim().split(/\s+/).filter(Boolean)
   if (revisions.length > 0) {
-    const metaLines = run(['log', '--all', '--format=%H\t%an <%ae>\t%cn <%ce>']).trim().split('\n').filter(Boolean)
+    const metaLines = run(['log', '--all', '--format=%x1e%H%x1f%an <%ae>%x1f%cn <%ce>%x1f%B']).split('\x1e').filter(Boolean)
     for (const row of metaLines) {
-      const [rev, authorMeta = '', committerMeta = ''] = row.split('\t')
+      const [rev = '', authorMeta = '', committerMeta = '', commitBody = ''] = row.trim().split('\x1f')
       const combined = `${authorMeta} ${committerMeta}`
       if (privacyText.test(combined)) {
         findings.push({revision: rev, type: 'commit-author-privacy', detail: combined})
+      }
+      if (privacyText.test(commitBody) || markdownHighConfidenceSecretText.test(commitBody)) {
+        findings.push({revision: rev, type: 'commit-message-privacy-or-secret', detail: commitBody.slice(0, 160)})
       }
     }
   }
@@ -287,6 +292,7 @@ export function auditPublicRepository({repoDir = process.cwd(), worktreeOnly = f
           : {
               binary: false,
               hasSecret: secretText.test(text),
+              hasMdSecret: markdownHighConfidenceSecretText.test(text),
               hasPrivacy: privacyText.test(text),
               customLines: scanTextCustomNames('blob', text, hashFn)
             })
@@ -303,7 +309,8 @@ export function auditPublicRepository({repoDir = process.cwd(), worktreeOnly = f
       if (BINARY_EXT_RE.test(file)) continue
       const cached = auditedBlobs.get(blobSha)
       if (!cached || cached.binary) continue
-      if (!file.endsWith('.md') && cached.hasSecret && revSecretHits.length < 8) revSecretHits.push(file)
+      const blobHasSecret = file.endsWith('.md') ? cached.hasMdSecret : cached.hasSecret
+      if (blobHasSecret && revSecretHits.length < 8) revSecretHits.push(file)
       if (cached.hasPrivacy && revPrivacyHits.length < 8) revPrivacyHits.push(file)
       if (cached.customLines.length && revCustomHits.length < 8) {
         revCustomHits.push(...cached.customLines.map(loc => loc.replace(/^[^:]+:/, `${file}:`)))

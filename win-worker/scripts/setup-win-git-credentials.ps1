@@ -17,6 +17,10 @@ param(
 
 $ErrorActionPreference = "Stop"
 
+if ($GitHost -notmatch "^[A-Za-z0-9.-]+(?::\d{1,5})?$") {
+  throw "Invalid GitHost '$GitHost'."
+}
+
 $who = "$env:USERDOMAIN\$env:USERNAME"
 if ($env:USERNAME -eq "SYSTEM" -or $env:USERDOMAIN -eq "NT AUTHORITY") {
   throw "Do NOT run as LocalSystem ($who). Run under the dedicated Windows user account that runs AgentConsoleWinWorker."
@@ -65,10 +69,9 @@ if ($out -match "(?m)^username=.+" -and $out -match "(?m)^password=.+") {
   Write-Host "OK: Non-GUI Windows Credential Manager entry found for https://$GitHost" -ForegroundColor Green
 } else {
   Write-Warning "No cached credential found for https://$GitHost under $who."
-  Write-Host "Store once interactively (PAT or GCM OAuth) with:"
+  Write-Host "Store once interactively (PAT or GCM OAuth) without exposing tokens in shell history:"
   Write-Host "  git credential-manager github login"
-  Write-Host "or store a fine-grained PAT directly into Windows Credential Manager:"
-  Write-Host "  cmdkey /generic:git:https://$GitHost /user:<github-user> /pass:<fine-grained-pat>"
+  Write-Host "or open Windows Credential Manager (control.exe /name Microsoft.CredentialManager) and add Generic Credential 'git:https://$GitHost'."
   exit 1
 }
 

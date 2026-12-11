@@ -79,7 +79,12 @@ export function taskScope(task, managedJob) {
 
 function hydrateTask(t) {
   const {spec_json, ...rest} = t
-  const rawArts = JSON.parse(t.artifacts)
+  let rawArts = []
+  if (typeof t.artifacts === 'string' && t.artifacts) {
+    try { rawArts = JSON.parse(t.artifacts) } catch { rawArts = [] }
+  } else if (Array.isArray(t.artifacts)) {
+    rawArts = t.artifacts
+  }
   const cleanArts = Array.isArray(rawArts) ? rawArts.filter(a => typeof a === 'string' && !isIgnoredArtifactPath(a)) : []
   return {...rest, artifacts: cleanArts, spec: parseSpec(spec_json)}
 }
@@ -284,17 +289,40 @@ export class Ledger {
   tx(fn) {
     // 可重入：已在外层事务内时直接执行，提交/回滚与事件广播由最外层负责
     if(this._txDepth) return fn()
-    this._txDepth = 1
     this.db.exec('BEGIN IMMEDIATE')
+    this._txDepth = 1
     this.pending = []
     let result
-    try { result = fn(); this.db.exec('COMMIT') }
-    catch (e) { this.db.exec('ROLLBACK'); throw e }
-    finally { this._txDepth = 0 }
+    try {
+      result = fn()
+      this.db.exec('COMMIT')
+    } catch (e) {
+      this.pending = []
+      try { this.db.exec('ROLLBACK') } catch {}
+      throw e
+    } finally {
+      this._txDepth = 0
+    }
     const evs = this.pending
     this.pending = []
     for (const ev of evs) this.onEvent(ev)
     return result
+  }
+  pruneOldTerminalEvents({retentionDays = 90, nowMs = Date.now()} = {}) {
+    const cleanDays = Number.isFinite(Number(retentionDays)) && Number(retentionDays) >= 7
+      ? Math.floor(Number(retentionDays))
+      : 90
+    const cutoffIso = new Date(nowMs - cleanDays * 86400_000).toISOString()
+    let deleted = 0
+    this.recordHeartbeatOnlyWrite(() => {
+      const info = this.db.prepare(`
+        DELETE FROM task_events
+        WHERE ts < ?
+          AND task_id IN (SELECT id FROM tasks WHERE status IN ('已通过', '已打回'))
+      `).run(cutoffIso)
+      deleted = Number(info?.changes || 0)
+    })
+    return deleted
   }
   event(id, actor, event, detail = '') {
     const ts = now()

@@ -1,0 +1,117 @@
+/* v2「聚焦」：三栏布局 + 任务栏降噪。颜色只留给「需要你」的东西（--act / --wait）。
+   全部规则作用域限定在 html[data-theme="v2"]，不影响 v1。 */
+
+html[data-theme="v2"][data-mode="dark"]{
+  --bg:#0b0b0c;--sf:#121214;--sf2:#18181b;--sf3:#222227;--bd:#26262b;--bd-soft:#1e1e22;
+  --tx:#ececed;--mu:#8e8e96;--ac:#e6e6e9;--ac2:#e6e6e9;--pbg:#e6e6e9;--pfg:#0b0b0c;
+  --ok:#5bb48b;--warn:#d6a24a;--err:#ef6464;--info:#7f9cc7;--neu:#7d7d86;--run:#6fb3c4;
+  --act:#f0a050;--wait:#6b7f96;color-scheme:dark
+}
+html[data-theme="v2"][data-mode="light"]{
+  --bg:#f7f7f5;--sf:#ffffff;--sf2:#f1f1ee;--sf3:#e6e6e2;--bd:#dedeD9;--bd-soft:#e9e9e5;
+  --tx:#1b1b1d;--mu:#6b6b73;--ac:#1b1b1d;--ac2:#1b1b1d;--pbg:#1b1b1d;--pfg:#ffffff;
+  --ok:#2f7d5b;--warn:#9a6b12;--err:#b93a3a;--info:#3f5f8a;--neu:#7d7d86;--run:#2c6f80;
+  --act:#c2410c;--wait:#5b6b7f;color-scheme:light
+}
+
+html[data-theme="v2"] #theme-mount{display:block}
+html[data-theme="v2"] .v2-root{display:grid;gap:var(--sp-3);padding:0 0 var(--sp-6);min-width:0}
+html[data-theme="v2"] .v2-nav .main-tabs{margin-bottom:0}
+html[data-theme="v2"] .v2-nextbar .action-inbox{margin:0}
+html[data-theme="v2"] .v2-grid{display:grid;grid-template-columns:320px minmax(0,1fr) 300px;gap:var(--sp-3);align-items:start;min-width:0}
+
+/* 任务栏 */
+html[data-theme="v2"] .v2-rail{position:sticky;top:12px;display:grid;gap:var(--sp-2);max-height:calc(100vh - 24px);overflow:auto;min-width:0;scrollbar-width:thin}
+html[data-theme="v2"] .v2-rail-filter .wb-filter-box{position:static;box-shadow:none}
+/* 320px 窄栏里队列分段控件与状态筛选会挤压重叠，这里统一放开换行 */
+html[data-theme="v2"] .v2-rail-filter .wb-filter-row2{flex-wrap:wrap}
+html[data-theme="v2"] .v2-rail-filter .wb-queue-seg{flex:0 0 auto}
+html[data-theme="v2"] .v2-rail-filter #t-filters{display:flex;flex-wrap:wrap;gap:5px}
+html[data-theme="v2"] .v2-rail-filter #t-filters .chip{padding:2px 8px}
+html[data-theme="v2"] .v2-rail-list{display:grid;gap:6px;min-width:0}
+html[data-theme="v2"] .v2-rail-list .task-tree{display:grid;gap:6px}
+
+/* 状态标签独占一行、标题在下方：把信息密度压到「状态 + 一句话」 */
+html[data-theme="v2"] .v2-rail-list .task-node{padding:10px 12px;gap:6px;min-height:0;border-radius:var(--r);background:var(--sf);border-color:var(--bd-soft)}
+html[data-theme="v2"] .v2-rail-list .task-node .card-row1{display:grid;grid-template-columns:minmax(0,1fr);gap:4px;align-items:start;min-height:0}
+html[data-theme="v2"] .v2-rail-list .task-node .card-row1 .card-status{order:1;justify-self:start;height:auto;padding:0;font-size:var(--fs-2xs);letter-spacing:.02em}
+html[data-theme="v2"] .v2-rail-list .task-node .card-row1 .title{order:2;white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;font-size:var(--fs-sm);line-height:1.45}
+html[data-theme="v2"] .v2-rail-list .task-node .card-row1 .child-toggle-btn{order:3;position:absolute;top:8px;right:8px}
+html[data-theme="v2"] .v2-rail-list .task-node .card-row2{font-size:var(--fs-2xs);color:var(--mu)}
+html[data-theme="v2"] .v2-rail-list .task-node.active{border-color:var(--act);box-shadow:inset 3px 0 0 var(--act)}
+html[data-theme="v2"] .v2-rail-list .card-blocker{border-left-color:var(--act)}
+
+/* 主栏 */
+html[data-theme="v2"] .v2-main{min-width:0;display:grid;gap:var(--sp-3)}
+html[data-theme="v2"] .v2-main-alt{min-width:0}
+html[data-theme="v2"] .v2-root:not([data-tab="tasks"]) .v2-grid{grid-template-columns:minmax(0,1fr)}
+html[data-theme="v2"] .v2-root:not([data-tab="tasks"]) .v2-rail,
+html[data-theme="v2"] .v2-root:not([data-tab="tasks"]) .v2-ctx,
+html[data-theme="v2"] .v2-root:not([data-tab="tasks"]) .v2-main-detail{display:none}
+
+/* 上下文栏 */
+html[data-theme="v2"] .v2-ctx{position:sticky;top:12px;display:grid;gap:var(--sp-2);padding:var(--sp-3);border:1px solid var(--bd);border-radius:var(--r);background:var(--sf);min-width:0}
+html[data-theme="v2"] .v2-ctx-title{margin:0;font-size:var(--fs-xs);font-weight:600;color:var(--mu);letter-spacing:.04em}
+html[data-theme="v2"] .v2-ctx-body{display:grid;gap:var(--sp-2)}
+html[data-theme="v2"] .v2-ctx-h{margin:var(--sp-2) 0 0;font-size:var(--fs-2xs);font-weight:600;color:var(--mu);letter-spacing:.04em}
+html[data-theme="v2"] .v2-ctx-list{display:grid;gap:4px}
+html[data-theme="v2"] .v2-ctx-item{display:flex;align-items:center;justify-content:space-between;gap:var(--sp-2);min-height:34px;padding:0 10px;border:1px solid var(--bd-soft);border-radius:var(--r-sm);background:var(--sf2);color:var(--tx);font:inherit;font-size:var(--fs-xs);text-align:left;cursor:pointer}
+html[data-theme="v2"] .v2-ctx-item:hover{background:var(--sf3)}
+html[data-theme="v2"] .v2-ctx-item .v2-ctx-n{font-variant-numeric:tabular-nums;font-weight:600;color:var(--mu)}
+html[data-theme="v2"] .v2-ctx-item.tone-act{border-color:color-mix(in srgb,var(--act) 45%,var(--bd))}
+html[data-theme="v2"] .v2-ctx-item.tone-act .v2-ctx-n{color:var(--act)}
+html[data-theme="v2"] .v2-ctx-item.tone-err{border-color:color-mix(in srgb,var(--err) 45%,var(--bd))}
+html[data-theme="v2"] .v2-ctx-item.tone-err .v2-ctx-n{color:var(--err)}
+html[data-theme="v2"] .v2-ctx-line,
+html[data-theme="v2"] .v2-ctx-empty{margin:0;font-size:var(--fs-xs);line-height:1.6;color:var(--mu)}
+
+/* 字号下限：v1 里有 10–11.5px 的徽标与辅助文字，聚焦主题统一抬到 12.5px */
+html[data-theme="v2"] #theme-mount .n,
+html[data-theme="v2"] #theme-mount .badge-count,
+html[data-theme="v2"] #theme-mount .meta,
+html[data-theme="v2"] #theme-mount .mono,
+html[data-theme="v2"] #theme-mount .tag,
+html[data-theme="v2"] #theme-mount .card-status,
+html[data-theme="v2"] #theme-mount .card-row2,
+html[data-theme="v2"] #theme-mount .card-row2-tags .tag,
+html[data-theme="v2"] #theme-mount .node-agent-pill-name,
+html[data-theme="v2"] #theme-mount .detail-kpi-k,
+html[data-theme="v2"] #theme-mount .pipe-step-num,
+html[data-theme="v2"] #theme-mount .pipe-step-sub,
+html[data-theme="v2"] #theme-mount .inbox-label,
+html[data-theme="v2"] #theme-mount .inbox-n,
+html[data-theme="v2"] #theme-mount .tl-row .meta,
+html[data-theme="v2"] .v2-ctx-h,
+html[data-theme="v2"] .v2-ctx-title,
+html[data-theme="v2"] .v2-ctx-item{font-size:12.5px}
+html[data-theme="v2"] #theme-mount .anti-badge,
+html[data-theme="v2"] #theme-mount .check-mark,
+html[data-theme="v2"] #theme-mount .child-toggle-btn,
+html[data-theme="v2"] #theme-mount .card-dur,
+html[data-theme="v2"] #theme-mount .card-short-id,
+html[data-theme="v2"] #theme-mount .detail-checks-summary,
+html[data-theme="v2"] #theme-mount .card-row2-left > span,
+html[data-theme="v2"] #theme-mount .detail-card button,
+html[data-theme="v2"] #theme-mount .chip,
+html[data-theme="v2"] #theme-mount .chip span,
+html[data-theme="v2"] #theme-mount .seg button,
+html[data-theme="v2"] #theme-mount .rsi-kpi .k{font-size:12.5px}
+
+/* 点击热区下限：桌面端把 v1 里 20–30px 的控件统一抬到 32px（开关用伪元素扩热区，不改视觉） */
+html[data-theme="v2"] #theme-mount .chip,
+html[data-theme="v2"] #theme-mount .seg button,
+html[data-theme="v2"] #theme-mount .inbox-item,
+html[data-theme="v2"] #theme-mount .icon-tool-btn,
+html[data-theme="v2"] #theme-mount .field,
+html[data-theme="v2"] #theme-mount .detail-latest-event{min-height:32px}
+html[data-theme="v2"] #theme-mount .icon-tool-btn{min-width:32px!important;min-height:32px!important}
+html[data-theme="v2"] #theme-mount .sw::before{content:"";position:absolute;inset:-6px 0}
+
+@media (max-width:1180px){
+  html[data-theme="v2"] .v2-grid{grid-template-columns:300px minmax(0,1fr)}
+  html[data-theme="v2"] .v2-ctx{grid-column:1 / -1;position:static}
+}
+@media (max-width:960px){
+  html[data-theme="v2"] .v2-grid{grid-template-columns:minmax(0,1fr)}
+  html[data-theme="v2"] .v2-rail{position:static;max-height:46vh}
+}

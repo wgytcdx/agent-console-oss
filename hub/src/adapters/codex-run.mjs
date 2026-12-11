@@ -231,7 +231,7 @@ function resolveWorktreeGitPaths(cwd,repoPath=null) {
 export function seatbelt(home,cwd,port,{binary=executable,writeWorkspace=true,workspace=null,repoPath=null,allowNetwork=false,task=null,sandboxPolicy=null}={}) {
   const gitPaths=resolveWorktreeGitPaths(cwd,repoPath)
   const policy=sandboxPolicy || resolveSandboxPolicy(task,{cwd,workspace,repoPath,allowNetwork})
-  const ext=buildSeatbeltSandboxExtensions(policy)
+  const ext=buildSeatbeltSandboxExtensions(policy,{preservePaths:[home,cwd,workspace].filter(Boolean)})
   const paths=[...new Set([home,cwd,workspace,...gitPaths.readPaths,path.dirname(binary),...ext.extraReadPaths,'/System','/usr/lib','/usr/share','/Library/Apple',
     '/private/etc','/private/var/db/timezone','/dev','/bin','/usr/bin'].filter(Boolean))]
   const writeDirs=[...new Set([cwd,...(workspace && workspace!==cwd ? [workspace] : []),...gitPaths.writePaths].filter(Boolean))]

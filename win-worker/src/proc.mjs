@@ -1,4 +1,5 @@
-import {execFile,spawn} from 'node:child_process'
+import {ChildProcess,execFile,spawn} from 'node:child_process'
+import path from 'node:path'
 
 const WINDOWS_BATCH_RE=/\.(?:cmd|bat)$/i
 const SAFE_UNQUOTED_ARG_RE=/^[A-Za-z0-9_./:\\@+-]+$/
@@ -115,13 +116,24 @@ export function killProcessTree(child,{platform=process.platform,execFileFn=exec
   if(platform==='win32') {
     const pid=child.pid
     if(Number.isInteger(pid) && pid>0) {
+      const taskkillBin=process.platform==='win32' && execFileFn===execFile && process.env.SystemRoot
+        ? path.win32.join(process.env.SystemRoot,'System32','taskkill.exe')
+        : 'taskkill.exe'
       try {
-        execFileFn('taskkill.exe',['/PID',String(pid),'/T','/F'],{windowsHide:true},()=>{})
+        execFileFn(taskkillBin,['/PID',String(pid),'/T','/F'],{windowsHide:true},()=>{})
       } catch {}
     }
     try {child.kill()} catch {}
     return
   }
+  if(child instanceof ChildProcess && Number.isInteger(child.pid) && child.pid>0) {
+    try {process.kill(-child.pid,'SIGTERM')} catch {}
+  }
   try {child.kill('SIGTERM')} catch {}
-  setTimeout(()=>{try {child.kill('SIGKILL')} catch {}},2500).unref?.()
+  setTimeout(()=>{
+    if(child instanceof ChildProcess && Number.isInteger(child.pid) && child.pid>0) {
+      try {process.kill(-child.pid,'SIGKILL')} catch {}
+    }
+    try {child.kill('SIGKILL')} catch {}
+  },2500).unref?.()
 }

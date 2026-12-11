@@ -386,13 +386,47 @@
         ],
         "summary": "将 ~/Downloads 中 12 个超过 30 天的旧安装包（共 1.8 GB）移入废纸篓",
         "irreversible": true,
-        "estimated_cost_usd": 0
+        "estimated_cost_usd": 0,
+        "argv": ["/usr/bin/trash", "old-installer-1.dmg", "old-installer-2.pkg"],
+        "cwd": "~/Downloads"
       },
       "action_scope_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
       "expires_at": "2026-12-09T00:18:03Z",
-      "fail_closed": true
+      "fail_closed": true,
+      "challenge_nonce": "sep-nonce-004-l3-20261210",
+      "requires_hardware_signature": true,
+      "taint_level": "T0",
+      "argv": ["/usr/bin/trash", "old-installer-1.dmg", "old-installer-2.pkg"],
+      "cwd": "~/Downloads"
     },
     "orchestration_view": null,
+    "taint_level": "T0",
+    "structured_cards": [
+      {
+        "card_type": "tiered_approval_card",
+        "card_id": "card-cfm-004-l3",
+        "confirmation_id": "cfm-004-l3",
+        "task_id": "jtask-004-awaiting-confirm",
+        "step_id": "step-trash-downloads",
+        "risk_level": "L3",
+        "tier": 3,
+        "title": "Tier-3 硬件指纹核身确认：清理旧安装包",
+        "summary": "将 ~/Downloads 中 12 个超过 30 天的旧安装包（共 1.8 GB）移入废纸篓",
+        "capability_id": "mac.files.trash",
+        "targets": [
+          "~/Downloads/old-installer-1.dmg",
+          "~/Downloads/old-installer-2.pkg"
+        ],
+        "argv": ["/usr/bin/trash", "old-installer-1.dmg", "old-installer-2.pkg"],
+        "cwd": "~/Downloads",
+        "taint_level": "T0",
+        "requires_hardware_signature": true,
+        "challenge_nonce": "sep-nonce-004-l3-20261210",
+        "action_scope_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "expires_at": "2026-12-09T00:18:03Z",
+        "status": "pending"
+      }
+    ],
     "created_at": "2026-12-09T00:13:00Z",
     "updated_at": "2026-12-09T00:13:03Z",
     "routed_at": "2026-12-09T00:13:01Z",
@@ -481,7 +515,45 @@
         }
       ],
       "comparison_matrix": null,
-      "reversible_snapshot_id": null
+      "reversible_snapshot_id": null,
+      "taint_level": "T0",
+      "structured_cards": [
+        {
+          "card_type": "workspace_health_card",
+          "card_id": "card-ws-005",
+          "title": "控制台运行态势",
+          "workspace_alias": "控制台",
+          "workspace_path": "~/agent-console",
+          "git_branch": "main",
+          "git_head": "69b4edd",
+          "dirty_count": 0,
+          "stash_count": 1,
+          "overall_status": "healthy",
+          "daemons": [
+            {"name": "hub", "status": "healthy", "pid": 24141, "port": 42861, "detail": "HTTP 200"},
+            {"name": "magpie", "status": "healthy", "pid": 54318, "port": 3425, "detail": "14 池在线"}
+          ],
+          "task_counts": {
+            "total": 42,
+            "completed": 38,
+            "running": 0,
+            "pending_review": 4,
+            "stalled": 0,
+            "failed": 0
+          },
+          "alerts": [],
+          "quota_summary": "Codex 5h 余量 78% · Gemini 余量 84%",
+          "latency_ms": 15.6,
+          "suggested_actions": [
+            {
+              "action_id": "open_decision_inbox",
+              "label": "查看决策收件箱",
+              "kind": "follow_up_prompt",
+              "prompt": "打开决策收件箱查看待验收项"
+            }
+          ]
+        }
+      ]
     },
     "quota_usage": {
       "pool_name": "dsh-local",
@@ -495,6 +567,7 @@
     "failure_info": null,
     "pending_confirmation": null,
     "orchestration_view": null,
+    "taint_level": "T0",
     "created_at": "2026-12-09T00:14:00Z",
     "updated_at": "2026-12-09T00:14:04Z",
     "routed_at": "2026-12-09T00:14:00Z",

@@ -63,8 +63,16 @@ export async function callConsoleApi({
   timeoutMs=30000
 }={}) {
   const creds=resolveConsoleCredentials({hubRoot,baseUrl,token,tokenFile})
-  const cleanPath=reqPath.startsWith('/') ? reqPath : `/${reqPath}`
+  const rawReqPath=String(reqPath || '/health').trim()
+  if(!rawReqPath || rawReqPath.startsWith('//') || rawReqPath.includes('\\') || /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(rawReqPath)) {
+    throw new Error(`禁止跨域或协议相对请求路径: ${rawReqPath}`)
+  }
+  const cleanPath=rawReqPath.startsWith('/') ? rawReqPath : `/${rawReqPath}`
+  const baseOrigin=new URL(creds.baseUrl).origin
   const url=new URL(cleanPath,creds.baseUrl)
+  if(url.origin!==baseOrigin) {
+    throw new Error(`请求路径越出受控 Hub 源地址: ${rawReqPath}`)
+  }
   if(query && typeof query==='object') {
     for(const [k,v] of Object.entries(query)) {
       if(v!==undefined && v!==null && v!=='') url.searchParams.set(k,String(v))

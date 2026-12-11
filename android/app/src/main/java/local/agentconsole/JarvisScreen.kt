@@ -2,6 +2,7 @@ package local.agentconsole
 
 import android.app.Activity
 import android.content.Intent
+import android.net.Uri
 import android.speech.RecognizerIntent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -64,8 +65,17 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.net.URI
 import java.util.Locale
 import java.util.UUID
+
+internal fun isSafeExternalHttpUrl(rawUrl: String): Boolean {
+    val trimmed = rawUrl.trim()
+    if (trimmed.isEmpty()) return false
+    val parsed = runCatching { URI(trimmed) }.getOrNull() ?: return false
+    val scheme = parsed.scheme?.lowercase(Locale.US) ?: return false
+    return (scheme == "http" || scheme == "https") && !parsed.host.isNullOrBlank()
+}
 
 private val BAYER_4X4 = intArrayOf(
     0, 8, 2, 10,
@@ -82,12 +92,12 @@ private data class QuickChipSpec(
 )
 
 private val QUICK_CHIPS = listOf(
+    QuickChipSpec("控制台目前什么状态", "工作区状态", "毫秒级 Git / 守护进程体检") { it.streamingCyan },
+    QuickChipSpec("帮我看下知乎的热搜榜", "知乎热榜", "实时热榜卡片与追问解读") { it.statusCaution },
+    QuickChipSpec("帮我下载一部电影《沙丘2》", "媒体下载", "落盘 ~/Movies 实时进度") { it.accentPrimary },
     QuickChipSpec("@双盲 ", "双盲", "双模型独立盲评") { it.brandOrchid },
-    QuickChipSpec("@评审 ", "评审", "交叉对抗校审") { it.brandIris },
-    QuickChipSpec("@深度 ", "深度", "复杂任务深度代理") { it.accentPrimary },
-    QuickChipSpec("@本地 ", "本地隐私", "零数据上云") { it.statusNominal },
-    QuickChipSpec("查 Magpie 额度", "查额度", "实时池余量体检") { it.streamingCyan },
-    QuickChipSpec("扫描 ~/Downloads 磁盘空间", "扫磁盘", "定位大文件占用") { it.statusCaution }
+    QuickChipSpec("@深度 ", "深度", "复杂任务深度代理") { it.brandIris },
+    QuickChipSpec("@本地 ", JARVIS_LOCAL_HONEST_LABEL, "零数据上云 · 断网可用") { it.statusNominal }
 )
 
 @Immutable
@@ -304,6 +314,7 @@ internal fun JarvisScreen(
     state: JarvisStateSnapshot?,
     focusedTaskId: String?,
     pendingIntake: JarvisShareIntake?,
+    memoryCandidatesTick: Int = 0,
     onConsumeIntake: () -> Unit,
     onStateRefresh: () -> Unit,
     onConversationLoaded: (conversationId: String, fetchedSeq: Int, turns: List<JarvisTask>) -> Unit = { _, _, _ -> },
@@ -321,6 +332,7 @@ internal fun JarvisScreen(
     val latestOnConversationLoaded by rememberUpdatedState(onConversationLoaded)
 
     var prompt by rememberSaveable { mutableStateOf("") }
+    var selectedModel by rememberSaveable { mutableStateOf(JARVIS_DEFAULT_MODEL) }
     var manualExecutor by rememberSaveable { mutableStateOf("") }
     var activeConversationId by rememberSaveable { mutableStateOf<String?>(null) }
     var isDraftNewConversation by rememberSaveable { mutableStateOf(false) }
@@ -328,11 +340,16 @@ internal fun JarvisScreen(
     var pendingAttachments by remember { mutableStateOf<List<JarvisLocalAttachment>>(emptyList()) }
     var submitting by remember { mutableStateOf(false) }
     var showWakeGuide by rememberSaveable { mutableStateOf(false) }
+    var showMemoryCandidates by rememberSaveable { mutableStateOf(false) }
+    var memoryCandidates by remember { mutableStateOf<List<JarvisMemoryCandidateItem>>(emptyList()) }
+    var localCandidateRefreshSeq by remember { mutableIntStateOf(0) }
+    var busyCandidateId by remember { mutableStateOf<String?>(null) }
     var overlayActive by remember { mutableStateOf(false) }
     var cameraTempFile by remember { mutableStateOf<File?>(null) }
     var loadingConversationId by remember { mutableStateOf<String?>(null) }
     val expandedOutputs = remember { mutableStateMapOf<String, List<JarvisRawOutputItem>>() }
     val expandedSvgTasks = remember { mutableStateMapOf<String, Boolean>() }
+    val resolvedCandidateStatuses = remember { mutableStateMapOf<String, String>() }
 
     // ZERO root-level streamingState.collectAsState()!
     // Active streaming content is isolated inside StreamingTurnBody(client, taskId) below.
@@ -394,6 +411,12 @@ internal fun JarvisScreen(
         }
     }
 
+    LaunchedEffect(client, memoryCandidatesTick, localCandidateRefreshSeq) {
+        val c = client ?: return@LaunchedEffect
+        runCatching { c.fetchMemoryCandidates(limit = 50) }
+            .onSuccess { items -> memoryCandidates = items }
+    }
+
     LaunchedEffect(pendingIntake) {
         val intake = pendingIntake ?: return@LaunchedEffect
         if (intake.sharedText.isNotBlank()) {
@@ -422,7 +445,10 @@ internal fun JarvisScreen(
     val cameraLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
         val file = cameraTempFile
         cameraTempFile = null
-        if (!ok || file == null || !file.exists()) return@rememberLauncherForActivityResult
+        if (!ok || file == null || !file.exists()) {
+            runCatching { file?.delete() }
+            return@rememberLauncherForActivityResult
+        }
         scope.launch {
             runCatching {
                 withContext(Dispatchers.IO) { JarvisMediaPipeline.prepareCapturedPhotoFile(context, file) }
@@ -464,7 +490,23 @@ internal fun JarvisScreen(
             .onFailure { latestOnNotify("当前设备未启用系统语音识别服务") }
     }
 
+    fun selectModelOption(modelId: String) {
+        selectedModel = modelId
+        if (modelId == JARVIS_LOCAL_MODEL_ID) {
+            if (!prompt.trimStart().startsWith("@本地")) {
+                prompt = if (prompt.isBlank()) "@本地 " else "@本地 ${prompt.trimStart()}"
+            }
+        } else if (prompt.trimStart().startsWith("@本地 ")) {
+            prompt = prompt.trimStart().removePrefix("@本地 ")
+        } else if (prompt.trim() == "@本地") {
+            prompt = ""
+        }
+    }
+
     fun applyQuickChip(insertText: String) {
+        if (insertText.trim() == "@本地") {
+            selectedModel = JARVIS_LOCAL_MODEL_ID
+        }
         prompt = if (insertText.endsWith(" ")) {
             insertText + prompt
                 .removePrefix("@双盲 ")
@@ -474,10 +516,10 @@ internal fun JarvisScreen(
         } else insertText
     }
 
-    fun submitCurrent() {
+    fun submitPromptText(rawText: String, clearDraft: Boolean) {
         val c = client ?: run { latestOnNotify("请先在设置中配对 Hub 或中继"); return }
-        val text = prompt.trim().ifBlank {
-            if (pendingAttachments.isNotEmpty()) "请分析这张图片并给出关键结论" else ""
+        val text = rawText.trim().ifBlank {
+            if (clearDraft && pendingAttachments.isNotEmpty()) "请分析这张图片并给出关键结论" else ""
         }
         if (text.isBlank()) {
             latestOnNotify("请输入任务内容或先拍照/选图")
@@ -486,19 +528,97 @@ internal fun JarvisScreen(
         val convId = activeConversationId ?: "conv-android-${UUID.randomUUID().toString().take(12)}"
         activeConversationId = convId
         isDraftNewConversation = false
-        val atts = pendingAttachments
+        val atts = if (clearDraft) pendingAttachments else emptyList()
         val exec = manualExecutor.ifBlank { null }
+        val chosenModel = selectedModel
         submitting = true
         scope.launch {
-            runCatching { c.submitPrompt(text, exec, atts, conversationId = convId) }
+            runCatching {
+                c.submitPrompt(
+                    prompt = text,
+                    manualExecutor = exec,
+                    attachments = atts,
+                    conversationId = convId,
+                    preferredModel = chosenModel
+                )
+            }
                 .onSuccess { task ->
-                    prompt = ""
-                    pendingAttachments = emptyList()
+                    if (clearDraft) {
+                        prompt = ""
+                        pendingAttachments = emptyList()
+                    }
                     latestOnTaskMutated(task)
-                    latestOnNotify("已派单至 ${task.routingDecision?.targetExecutor ?: "Jarvis"}")
+                    latestOnNotify("已派单至 ${task.selectedModel ?: task.routingDecision?.targetExecutor ?: "Jarvis"}")
                 }
                 .onFailure { err -> latestOnNotify(err.message ?: "提交任务失败") }
             submitting = false
+        }
+    }
+
+    fun submitCurrent() {
+        submitPromptText(prompt, clearDraft = true)
+    }
+
+    fun triggerCardFollowUp(followUpPrompt: String) {
+        val clean = followUpPrompt.trim()
+        if (clean.isEmpty()) return
+        if (client != null && !submitting && !followUpPrompt.endsWith(" ")) {
+            submitPromptText(clean, clearDraft = false)
+        } else {
+            prompt = followUpPrompt
+        }
+    }
+
+    fun openExternalUrl(url: String) {
+        val trimmed = url.trim()
+        if (trimmed.isEmpty()) return
+        if (!isSafeExternalHttpUrl(trimmed)) {
+            latestOnNotify("已拦截非 HTTP/HTTPS 外部链接")
+            return
+        }
+        runCatching {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(trimmed)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+        }.onFailure {
+            latestOnNotify("无法打开外部链接")
+        }
+    }
+
+    fun handleConfirmMemoryCandidate(candidateId: String) {
+        val c = client ?: run { latestOnNotify("尚未连接 Hub"); return }
+        if (candidateId.isBlank() || busyCandidateId == candidateId) return
+        busyCandidateId = candidateId
+        scope.launch {
+            runCatching { c.confirmMemoryCandidate(candidateId) }
+                .onSuccess {
+                    resolvedCandidateStatuses[candidateId] = "confirmed"
+                    memoryCandidates = memoryCandidates.filterNot { it.id == candidateId }
+                    latestOnNotify("候选记忆已确认入库")
+                }
+                .onFailure { err ->
+                    latestOnNotify(err.message ?: "确认记忆失败")
+                }
+            if (busyCandidateId == candidateId) busyCandidateId = null
+        }
+    }
+
+    fun handleRejectMemoryCandidate(candidateId: String) {
+        val c = client ?: run { latestOnNotify("尚未连接 Hub"); return }
+        if (candidateId.isBlank() || busyCandidateId == candidateId) return
+        busyCandidateId = candidateId
+        scope.launch {
+            runCatching { c.rejectMemoryCandidate(candidateId) }
+                .onSuccess {
+                    resolvedCandidateStatuses[candidateId] = "rejected"
+                    memoryCandidates = memoryCandidates.filterNot { it.id == candidateId }
+                    latestOnNotify("已拒绝该候选记忆")
+                }
+                .onFailure { err ->
+                    latestOnNotify(err.message ?: "拒绝候选记忆失败")
+                }
+            if (busyCandidateId == candidateId) busyCandidateId = null
         }
     }
 
@@ -585,6 +705,17 @@ internal fun JarvisScreen(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
+                val candCount = memoryCandidates.size
+                PulseActionPill(
+                    text = if (candCount > 0) "记忆审批 ($candCount)" else "记忆审批",
+                    palette = pulse,
+                    accent = if (showMemoryCandidates || candCount > 0) pulse.brandIris else null,
+                    tinted = showMemoryCandidates || candCount > 0,
+                    onClick = {
+                        showMemoryCandidates = !showMemoryCandidates
+                        if (showMemoryCandidates) localCandidateRefreshSeq += 1
+                    }
+                )
                 PulseActionPill(
                     text = if (showWakeGuide) "收起" else "悬浮",
                     palette = pulse,
@@ -595,7 +726,10 @@ internal fun JarvisScreen(
                     palette = pulse,
                     accent = pulse.accentPrimary,
                     tinted = false,
-                    onClick = onStateRefresh
+                    onClick = {
+                        localCandidateRefreshSeq += 1
+                        onStateRefresh()
+                    }
                 )
             }
 
@@ -630,6 +764,17 @@ internal fun JarvisScreen(
                         style = NumStyle
                     )
                 }
+            }
+
+            if (showMemoryCandidates) {
+                PulseMemoryCandidatesPanel(
+                    candidates = memoryCandidates,
+                    busyCandidateId = busyCandidateId,
+                    palette = pulse,
+                    onConfirm = ::handleConfirmMemoryCandidate,
+                    onReject = ::handleRejectMemoryCandidate,
+                    onRefresh = { localCandidateRefreshSeq += 1 }
+                )
             }
 
             if (showWakeGuide) {
@@ -877,6 +1022,7 @@ internal fun JarvisScreen(
                         palette = pulse,
                         rawOutputs = rawOutputs,
                         isSvgSourceExpanded = isSvgSourceExpanded,
+                        resolvedCandidateStatuses = resolvedCandidateStatuses,
                         onCopyText = onCopyTextStable,
                         onToggleSvgSource = onToggleSvg,
                         onToggleRawOutputs = onToggleRaw,
@@ -885,7 +1031,11 @@ internal fun JarvisScreen(
                         onRetry = onRetry,
                         onOrchAction = onOrchAction,
                         onRollback = onRollback,
-                        onReroute = onReroute
+                        onReroute = onReroute,
+                        onFollowUpPrompt = ::triggerCardFollowUp,
+                        onOpenExternalUrl = ::openExternalUrl,
+                        onConfirmMemoryCandidate = ::handleConfirmMemoryCandidate,
+                        onRejectMemoryCandidate = ::handleRejectMemoryCandidate
                     )
                 }
             }
@@ -895,10 +1045,19 @@ internal fun JarvisScreen(
         PulseComposerDock(
             prompt = prompt,
             onPromptChange = { prompt = it },
+            selectedModel = selectedModel,
+            onSelectModel = ::selectModelOption,
             pendingAttachments = pendingAttachments,
-            onRemoveAttachment = { id -> pendingAttachments = pendingAttachments.filterNot { it.id == id } },
+            onRemoveAttachment = { id ->
+                pendingAttachments.find { it.id == id }?.let { att ->
+                    if (att.cachedFile.parentFile?.name == "jarvis_shared") {
+                        runCatching { att.cachedFile.delete() }
+                    }
+                }
+                pendingAttachments = pendingAttachments.filterNot { it.id == id }
+            },
             onSelectQuickChip = ::applyQuickChip,
-            onSwitchLocalPrivacy = { prompt = "@本地 ${prompt.trim()}" },
+            onSwitchLocalPrivacy = { selectModelOption(JARVIS_LOCAL_MODEL_ID) },
             onCamera = ::launchCamera,
             onGallery = { galleryLauncher.launch("image/*") },
             onVoice = ::launchVoice,
@@ -919,15 +1078,38 @@ internal fun JarvisScreen(
 private fun StreamingTurnBody(
     client: JarvisClient?,
     taskId: String,
-    palette: PulsePalette
+    fallbackCards: List<JarvisStructuredCard>,
+    resolvedCandidateStatuses: Map<String, String>,
+    palette: PulsePalette,
+    onFollowUpPrompt: (String) -> Unit,
+    onOpenExternalUrl: (String) -> Unit,
+    onConfirmTask: (String) -> Unit,
+    onConfirmMemoryCandidate: (String) -> Unit,
+    onRejectMemoryCandidate: (String) -> Unit
 ) {
     val streamFlow = remember(client, taskId) { client?.streamFlowFor(taskId) }
     val initialStream = remember(client, taskId) { client?.streamingState?.value?.get(taskId) }
     val liveStream by (streamFlow?.collectAsState(initial = initialStream)
         ?: remember(taskId) { mutableStateOf(null) })
 
+    val activeCards = remember(fallbackCards, liveStream?.cards) {
+        JarvisParser.mergeStructuredCards(fallbackCards, liveStream?.cards.orEmpty())
+    }
     val participants = liveStream?.participants?.values.orEmpty()
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (activeCards.isNotEmpty()) {
+            PulseStructuredCardList(
+                cards = activeCards,
+                taskStatus = JarvisTaskStatus.RUNNING,
+                resolvedCandidateStatuses = resolvedCandidateStatuses,
+                palette = palette,
+                onFollowUpPrompt = onFollowUpPrompt,
+                onOpenExternalUrl = onOpenExternalUrl,
+                onConfirmTask = onConfirmTask,
+                onConfirmMemoryCandidate = onConfirmMemoryCandidate,
+                onRejectMemoryCandidate = onRejectMemoryCandidate
+            )
+        }
         if (participants.isNotEmpty()) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 for (part in participants) {
@@ -990,6 +1172,46 @@ private fun StreamingTurnBody(
     }
 }
 
+private fun buildEffectiveTurnCards(task: JarvisTask): List<JarvisStructuredCard> {
+    val base = task.structuredCards
+    val pc = task.pendingConfirmation
+    if (pc != null && base.none { it is JarvisStructuredCard.TieredApproval }) {
+        val risk = pc.riskLevel.uppercase(Locale.US)
+        val tier = if (risk == "L3" || pc.requiresHardwareSignature) 3 else 2
+        val synthesizedStatus = when (task.status) {
+            JarvisTaskStatus.AWAITING_CONFIRMATION -> "pending"
+            JarvisTaskStatus.COMPLETED, JarvisTaskStatus.RUNNING, JarvisTaskStatus.ROUTED -> "approved"
+            JarvisTaskStatus.CANCELLED, JarvisTaskStatus.FAILED -> "rejected"
+            else -> "pending"
+        }
+        val synthesized = JarvisStructuredCard.TieredApproval(
+            cardId = "pc-${pc.confirmationId.ifBlank { task.taskId }}",
+            confirmationId = pc.confirmationId,
+            taskId = task.taskId,
+            stepId = pc.stepId,
+            riskLevel = risk,
+            tier = tier,
+            title = if (tier >= 3) "L3 硬件指纹核身" else "L2 动作确认",
+            summary = pc.actionScope.summary,
+            capabilityId = pc.actionScope.capabilityId.takeIf { it.isNotBlank() },
+            targets = pc.actionScope.targets,
+            argv = pc.actionScope.argv,
+            cwd = pc.actionScope.cwd,
+            envHash = pc.actionScope.envHash,
+            estimatedCostUsd = pc.actionScope.estimatedCostUsd,
+            taintLevel = pc.taintLevel ?: task.taintLevel ?: "T0",
+            requiresHardwareSignature = pc.requiresHardwareSignature || tier >= 3,
+            challengeNonce = pc.challengeNonce,
+            actionScopeSha256 = pc.actionScopeSha256.takeIf { it.isNotBlank() },
+            expiresAt = pc.expiresAt.takeIf { it.isNotBlank() },
+            expiresAtMs = pc.expiresAtMs,
+            status = synthesizedStatus
+        )
+        return base + synthesized
+    }
+    return base
+}
+
 @Composable
 private fun JarvisConversationTurnItem(
     task: JarvisTask,
@@ -997,6 +1219,7 @@ private fun JarvisConversationTurnItem(
     palette: PulsePalette,
     rawOutputs: List<JarvisRawOutputItem>?,
     isSvgSourceExpanded: Boolean,
+    resolvedCandidateStatuses: Map<String, String>,
     onCopyText: (label: String, text: String) -> Unit,
     onToggleSvgSource: () -> Unit,
     onToggleRawOutputs: () -> Unit,
@@ -1005,8 +1228,13 @@ private fun JarvisConversationTurnItem(
     onRetry: (String, String?) -> Unit,
     onOrchAction: (String, String?) -> Unit,
     onRollback: () -> Unit,
-    onReroute: (String) -> Unit
+    onReroute: (String) -> Unit,
+    onFollowUpPrompt: (String) -> Unit,
+    onOpenExternalUrl: (String) -> Unit,
+    onConfirmMemoryCandidate: (String) -> Unit,
+    onRejectMemoryCandidate: (String) -> Unit
 ) {
+    val effectiveCards = remember(task) { buildEffectiveTurnCards(task) }
     val statusColor = when (task.status) {
         JarvisTaskStatus.COMPLETED -> palette.statusNominal
         JarvisTaskStatus.AWAITING_CONFIRMATION -> palette.statusApproval
@@ -1066,7 +1294,9 @@ private fun JarvisConversationTurnItem(
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 PulseStatusDot(color = statusColor, active = task.status.isActive, size = 6.5.dp)
-                val execTitle = task.routingDecision?.targetExecutor ?: "Jarvis"
+                val execTitle = task.selectedModel?.substringAfterLast('/')
+                    ?: task.routingDecision?.targetExecutor
+                    ?: "Jarvis"
                 Text(
                     "Jarvis · $execTitle",
                     color = palette.textBright,
@@ -1076,10 +1306,14 @@ private fun JarvisConversationTurnItem(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
+                val taint = task.taintLevel?.uppercase(Locale.US)
+                if (!taint.isNullOrBlank() && taint != "T0") {
+                    PulseTaintBadge(taintLevel = taint, palette = palette)
+                }
                 val orchMode = task.routingDecision?.orchestrationMode
                 if (!orchMode.isNullOrBlank() && orchMode != "none") {
                     val (modeLabel, modeColor) = when (orchMode) {
-                        "local" -> "@本地" to palette.statusNominal
+                        "local" -> "@本地 · 零上云" to palette.statusNominal
                         "blind_compare" -> "@双盲" to palette.brandOrchid
                         "review" -> "@评审" to palette.brandIris
                         else -> orchMode to palette.accentPrimary
@@ -1122,9 +1356,29 @@ private fun JarvisConversationTurnItem(
                 StreamingTurnBody(
                     client = streamClient,
                     taskId = task.taskId,
-                    palette = palette
+                    fallbackCards = effectiveCards,
+                    resolvedCandidateStatuses = resolvedCandidateStatuses,
+                    palette = palette,
+                    onFollowUpPrompt = onFollowUpPrompt,
+                    onOpenExternalUrl = onOpenExternalUrl,
+                    onConfirmTask = onConfirm,
+                    onConfirmMemoryCandidate = onConfirmMemoryCandidate,
+                    onRejectMemoryCandidate = onRejectMemoryCandidate
                 )
             } else {
+                if (effectiveCards.isNotEmpty()) {
+                    PulseStructuredCardList(
+                        cards = effectiveCards,
+                        taskStatus = task.status,
+                        resolvedCandidateStatuses = resolvedCandidateStatuses,
+                        palette = palette,
+                        onFollowUpPrompt = onFollowUpPrompt,
+                        onOpenExternalUrl = onOpenExternalUrl,
+                        onConfirmTask = onConfirm,
+                        onConfirmMemoryCandidate = onConfirmMemoryCandidate,
+                        onRejectMemoryCandidate = onRejectMemoryCandidate
+                    )
+                }
                 task.summaryMarkdown?.takeIf { it.isNotBlank() }?.let { md ->
                     val blocks = remember(task.taskId, md) { parseAssistantContentBlocks(md) }
                     for (block in blocks) {
@@ -1253,63 +1507,6 @@ private fun JarvisConversationTurnItem(
                 }
             }
 
-            // L2 / L3 Approval Confirmation Card (#F57A57 tinted glass card)
-            if (task.status == JarvisTaskStatus.AWAITING_CONFIRMATION && task.pendingConfirmation != null) {
-                val pc = task.pendingConfirmation
-                val cardShape = RoundedCornerShape(12.dp)
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(cardShape)
-                        .background(palette.statusApproval.copy(alpha = if (palette.isDark) 0.14f else 0.10f))
-                        .border(1.dp, palette.statusApproval.copy(alpha = 0.48f), cardShape)
-                        .padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(7.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        PulseStatusDot(color = palette.statusApproval, active = true, size = 7.dp)
-                        Text(
-                            "[${pc.riskLevel}] 高风险动作挂起待确认 · 超时默认拒绝",
-                            color = palette.statusApproval,
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                    Text(
-                        pc.actionScope.summary,
-                        color = palette.textBright,
-                        fontSize = 12.5.sp,
-                        lineHeight = 18.sp
-                    )
-                    if (pc.actionScope.targets.isNotEmpty()) {
-                        Text(
-                            "涉及对象：${pc.actionScope.targets.joinToString("、")}",
-                            color = palette.textSecondary,
-                            fontSize = 11.5.sp
-                        )
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        PulseActionPill(
-                            text = "允许执行",
-                            palette = palette,
-                            accent = palette.statusNominal,
-                            tinted = true,
-                            onClick = { onConfirm("approve") }
-                        )
-                        PulseActionPill(
-                            text = "拒绝并取消",
-                            palette = palette,
-                            accent = palette.statusDanger,
-                            tinted = true,
-                            onClick = { onConfirm("reject") }
-                        )
-                    }
-                }
-            }
-
             // Failure Card + Retry Capsules
             if (task.status == JarvisTaskStatus.FAILED && task.failureInfo != null) {
                 val fi = task.failureInfo
@@ -1372,7 +1569,7 @@ private fun JarvisConversationTurnItem(
                 }
                 if (task.status != JarvisTaskStatus.COMPLETED && task.status != JarvisTaskStatus.CANCELLED) {
                     val target = if (task.routingDecision?.targetExecutor == "dsh") "codex" else "dsh"
-                    PulseActionPill(if (target == "dsh") "改派本地" else "改派 Codex", palette) {
+                    PulseActionPill(if (target == "dsh") "改派 DSH" else "改派 Codex", palette) {
                         onReroute(target)
                     }
                 }
@@ -1611,6 +1808,8 @@ private fun PulseWelcomeHeroCard(
 private fun PulseComposerDock(
     prompt: String,
     onPromptChange: (String) -> Unit,
+    selectedModel: String,
+    onSelectModel: (String) -> Unit,
     pendingAttachments: List<JarvisLocalAttachment>,
     onRemoveAttachment: (String) -> Unit,
     onSelectQuickChip: (String) -> Unit,
@@ -1640,6 +1839,28 @@ private fun PulseComposerDock(
             .padding(horizontal = 10.dp, vertical = 9.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
+        // Model Selector Capsules (DEC-09 / JBUG-26)
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            val isPromptLocal = prompt.trimStart().startsWith("@本地") || prompt.trimStart().startsWith("/local")
+            val effectiveModel = if (isPromptLocal) JARVIS_LOCAL_MODEL_ID else selectedModel
+            for (opt in JARVIS_MODEL_CATALOG) {
+                val active = effectiveModel == opt.id
+                val optAccent = if (opt.id == JARVIS_LOCAL_MODEL_ID) palette.statusNominal else palette.accentPrimary
+                PulseActionPill(
+                    text = opt.shortLabel,
+                    palette = palette,
+                    accent = if (active) optAccent else null,
+                    tinted = active,
+                    dotColor = if (active) optAccent else null,
+                    onClick = { onSelectModel(opt.id) }
+                )
+            }
+        }
+
         // Quick Mode Capsules
         Row(
             Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -1662,7 +1883,9 @@ private fun PulseComposerDock(
 
         // Pending Attachments + Zero-Cloud Privacy Banner
         if (pendingAttachments.isNotEmpty()) {
-            val isLocal = prompt.trimStart().startsWith("@本地") || prompt.trimStart().startsWith("/local")
+            val isLocal = selectedModel == JARVIS_LOCAL_MODEL_ID ||
+                prompt.trimStart().startsWith("@本地") ||
+                prompt.trimStart().startsWith("/local")
             Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 Row(
                     Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -1691,7 +1914,7 @@ private fun PulseComposerDock(
                             modifier = Modifier.weight(1f)
                         )
                         PulseActionPill(
-                            text = "改用 @本地",
+                            text = JARVIS_LOCAL_HONEST_LABEL,
                             palette = palette,
                             accent = palette.statusNominal,
                             tinted = true,
@@ -1700,7 +1923,7 @@ private fun PulseComposerDock(
                     }
                 } else {
                     Text(
-                        "本地隐私模式 · 0 数据上云",
+                        JARVIS_LOCAL_HONEST_LABEL,
                         color = palette.statusNominal,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold
@@ -2309,6 +2532,1080 @@ private fun PulseSendCapsuleButton(
                         end = Offset(cx, size.height * 0.16f),
                         strokeWidth = sw,
                         cap = StrokeCap.Round
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun formatJarvisBytes(bytes: Long?): String? {
+    val b = bytes ?: return null
+    if (b < 0L) return null
+    return when {
+        b >= 1024L * 1024L * 1024L -> String.format(Locale.US, "%.2f GB", b / (1024.0 * 1024.0 * 1024.0))
+        b >= 1024L * 1024L -> String.format(Locale.US, "%.1f MB", b / (1024.0 * 1024.0))
+        b >= 1024L -> String.format(Locale.US, "%.0f KB", b / 1024.0)
+        else -> "$b B"
+    }
+}
+
+private fun formatJarvisSpeed(speedBps: Long?): String? {
+    val bps = speedBps ?: return null
+    if (bps <= 0L) return null
+    return when {
+        bps >= 1024L * 1024L -> String.format(Locale.US, "%.1f MB/s", bps / (1024.0 * 1024.0))
+        bps >= 1024L -> String.format(Locale.US, "%.0f KB/s", bps / 1024.0)
+        else -> "$bps B/s"
+    }
+}
+
+private fun formatJarvisEta(etaSeconds: Int?): String? {
+    val sec = etaSeconds ?: return null
+    if (sec < 0) return null
+    return when {
+        sec >= 3600 -> "${sec / 3600}h ${(sec % 3600) / 60}m"
+        sec >= 60 -> "${sec / 60}m ${sec % 60}s"
+        else -> "${sec}s"
+    }
+}
+
+@Composable
+private fun PulseTaintBadge(
+    taintLevel: String,
+    palette: PulsePalette,
+    customLabel: String? = null
+) {
+    val norm = taintLevel.uppercase(Locale.US)
+    val color = when (norm) {
+        "T3" -> palette.statusDanger
+        "T2" -> palette.statusCaution
+        "T1" -> palette.brandIris
+        else -> palette.statusNominal
+    }
+    val label = customLabel ?: when (norm) {
+        "T3" -> "T3 高污点"
+        "T2" -> "外部网页源 (T2 隔离)"
+        "T1" -> "T1 协作源"
+        else -> "T0 主权源"
+    }
+    PulseSemanticBadge(label = label, color = color, showDot = false)
+}
+
+@Composable
+private fun PulseMemoryCandidatesPanel(
+    candidates: List<JarvisMemoryCandidateItem>,
+    busyCandidateId: String?,
+    palette: PulsePalette,
+    onConfirm: (String) -> Unit,
+    onReject: (String) -> Unit,
+    onRefresh: () -> Unit
+) {
+    val panelShape = RoundedCornerShape(12.dp)
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(panelShape)
+            .background(palette.deepWell)
+            .border(1.dp, palette.brandIris.copy(alpha = 0.34f), panelShape)
+            .padding(11.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            PulseStatusDot(color = palette.brandIris, active = candidates.isNotEmpty(), size = 6.dp)
+            Text(
+                "候选记忆审批 (${candidates.size})",
+                color = palette.textBright,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f)
+            )
+            PulseActionPill(
+                text = "同步",
+                palette = palette,
+                accent = palette.brandIris,
+                tinted = false,
+                onClick = onRefresh
+            )
+        }
+        if (candidates.isEmpty()) {
+            Text(
+                "当前无待确认候选记忆 · 未确认项绝不注入 Prompt",
+                color = palette.textSecondary,
+                fontSize = 11.5.sp
+            )
+        } else {
+            for (item in candidates.take(8)) {
+                val itemShape = RoundedCornerShape(10.dp)
+                val isBusy = busyCandidateId == item.id
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(itemShape)
+                        .background(palette.surfaceSubtle)
+                        .border(1.dp, palette.border, itemShape)
+                        .padding(9.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        PulseSemanticBadge(
+                            label = "${item.kind} · ${item.scope}",
+                            color = palette.brandIris,
+                            showDot = false
+                        )
+                        if (item.taintLevel.uppercase(Locale.US) != "T0") {
+                            PulseTaintBadge(taintLevel = item.taintLevel, palette = palette)
+                        }
+                    }
+                    Text(
+                        item.content,
+                        color = palette.textPrimary,
+                        fontSize = 12.5.sp,
+                        lineHeight = 18.sp
+                    )
+                    if (!item.similarityHint.isNullOrBlank()) {
+                        Text(
+                            item.similarityHint,
+                            color = if (item.hasConflict) palette.statusApproval else palette.statusCaution,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        PulseActionPill(
+                            text = if (isBusy) "处理中…" else "确认入库",
+                            palette = palette,
+                            accent = palette.statusNominal,
+                            tinted = true,
+                            onClick = { if (!isBusy) onConfirm(item.id) }
+                        )
+                        PulseActionPill(
+                            text = "拒绝",
+                            palette = palette,
+                            accent = palette.statusDanger,
+                            tinted = true,
+                            onClick = { if (!isBusy) onReject(item.id) }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PulseStructuredCardList(
+    cards: List<JarvisStructuredCard>,
+    taskStatus: JarvisTaskStatus,
+    resolvedCandidateStatuses: Map<String, String>,
+    palette: PulsePalette,
+    onFollowUpPrompt: (String) -> Unit,
+    onOpenExternalUrl: (String) -> Unit,
+    onConfirmTask: (String) -> Unit,
+    onConfirmMemoryCandidate: (String) -> Unit,
+    onRejectMemoryCandidate: (String) -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        for (card in cards) {
+            when (card) {
+                is JarvisStructuredCard.Hotlist -> PulseHotlistCard(
+                    card = card,
+                    palette = palette,
+                    onFollowUpPrompt = onFollowUpPrompt,
+                    onOpenExternalUrl = onOpenExternalUrl
+                )
+                is JarvisStructuredCard.WorkspaceHealth -> PulseWorkspaceHealthCard(
+                    card = card,
+                    palette = palette,
+                    onFollowUpPrompt = onFollowUpPrompt
+                )
+                is JarvisStructuredCard.DownloadJob -> PulseDownloadJobCard(
+                    card = card,
+                    palette = palette,
+                    onFollowUpPrompt = onFollowUpPrompt,
+                    onOpenExternalUrl = onOpenExternalUrl
+                )
+                is JarvisStructuredCard.TieredApproval -> PulseTieredApprovalCard(
+                    card = card,
+                    taskStatus = taskStatus,
+                    palette = palette,
+                    onConfirmTask = onConfirmTask
+                )
+                is JarvisStructuredCard.MemoryCandidate -> PulseMemoryCandidateCard(
+                    card = card,
+                    overrideStatus = resolvedCandidateStatuses[card.candidateId],
+                    palette = palette,
+                    onConfirm = { onConfirmMemoryCandidate(card.candidateId) },
+                    onReject = { onRejectMemoryCandidate(card.candidateId) }
+                )
+                is JarvisStructuredCard.Comparison -> PulseComparisonCard(
+                    card = card,
+                    palette = palette,
+                    onFollowUpPrompt = onFollowUpPrompt
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PulseHotlistCard(
+    card: JarvisStructuredCard.Hotlist,
+    palette: PulsePalette,
+    onFollowUpPrompt: (String) -> Unit,
+    onOpenExternalUrl: (String) -> Unit
+) {
+    val expandedRanks = remember(card.dedupeKey) { mutableStateMapOf<Int, Boolean>() }
+    val shape = RoundedCornerShape(13.dp)
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(palette.surfaceSubtle)
+            .border(1.dp, palette.borderStrong, shape)
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    card.title,
+                    color = palette.textBright,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                val metaParts = buildList {
+                    card.subtitle?.takeIf { it.isNotBlank() }?.let(::add)
+                    card.latencyMs?.let { add("${it}ms") }
+                }
+                if (metaParts.isNotEmpty()) {
+                    Text(
+                        metaParts.joinToString(" · "),
+                        color = palette.textTertiary,
+                        fontSize = 11.sp,
+                        style = NumStyle
+                    )
+                }
+            }
+            PulseTaintBadge(
+                taintLevel = card.taintLevel,
+                palette = palette,
+                customLabel = card.provenanceBadge
+            )
+            if (!card.sourceUrl.isNullOrBlank()) {
+                PulseActionPill(
+                    text = "源站",
+                    palette = palette,
+                    onClick = { onOpenExternalUrl(card.sourceUrl) }
+                )
+            }
+        }
+
+        for (item in card.items.take(12)) {
+            val itemExpanded = expandedRanks[item.rank] == true
+            val rankColor = when (item.rank) {
+                1 -> palette.statusApproval
+                2 -> palette.statusCaution
+                3 -> palette.brandIris
+                else -> palette.textTertiary
+            }
+            val rowShape = RoundedCornerShape(10.dp)
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(rowShape)
+                    .background(palette.deepWell)
+                    .border(
+                        width = 1.dp,
+                        color = if (item.rank <= 3) rankColor.copy(alpha = 0.30f) else palette.border,
+                        shape = rowShape
+                    )
+                    .clickable(enabled = !item.excerpt.isNullOrBlank()) {
+                        expandedRanks[item.rank] = !itemExpanded
+                    }
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    val badgeShape = RoundedCornerShape(6.dp)
+                    Box(
+                        Modifier
+                            .clip(badgeShape)
+                            .background(
+                                if (item.rank <= 3) rankColor.copy(alpha = 0.20f) else palette.controlRest
+                            )
+                            .border(
+                                width = 1.dp,
+                                color = if (item.rank <= 3) rankColor.copy(alpha = 0.45f) else palette.border,
+                                shape = badgeShape
+                            )
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            "#${item.rank}",
+                            color = if (item.rank <= 3) rankColor else palette.textSecondary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            style = NumStyle
+                        )
+                    }
+                    Text(
+                        item.title,
+                        color = palette.textBright,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        lineHeight = 18.sp,
+                        modifier = Modifier.weight(1f)
+                    )
+                    val heatLabel = item.heatText
+                        ?: item.heatScore?.let { String.format(Locale.US, "%.0f 热度", it) }
+                    if (!heatLabel.isNullOrBlank()) {
+                        PulseSemanticBadge(
+                            label = heatLabel,
+                            color = if (item.rank <= 3) rankColor else palette.textSecondary,
+                            showDot = false
+                        )
+                    }
+                }
+                if (!item.excerpt.isNullOrBlank() && itemExpanded) {
+                    Text(
+                        item.excerpt,
+                        color = palette.textSecondary,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp
+                    )
+                }
+                Row(
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    val followPrompt = item.followUpPrompt
+                        ?: "请深入解读热榜话题「${item.title}」的来龙去脉与关键信息"
+                    PulseActionPill(
+                        text = "追问解读",
+                        palette = palette,
+                        accent = palette.accentPrimary,
+                        tinted = true,
+                        onClick = { onFollowUpPrompt(followPrompt) }
+                    )
+                    if (!item.excerpt.isNullOrBlank()) {
+                        PulseActionPill(
+                            text = if (itemExpanded) "收起摘要" else "展开摘要",
+                            palette = palette,
+                            onClick = { expandedRanks[item.rank] = !itemExpanded }
+                        )
+                    }
+                    if (!item.url.isNullOrBlank()) {
+                        PulseActionPill(
+                            text = "原文链接",
+                            palette = palette,
+                            onClick = { onOpenExternalUrl(item.url) }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PulseWorkspaceHealthCard(
+    card: JarvisStructuredCard.WorkspaceHealth,
+    palette: PulsePalette,
+    onFollowUpPrompt: (String) -> Unit
+) {
+    val statusColor = when (card.overallStatus.lowercase(Locale.US)) {
+        "critical", "error" -> palette.statusDanger
+        "warning", "degraded" -> palette.statusCaution
+        else -> palette.statusNominal
+    }
+    val statusLabel = when (card.overallStatus.lowercase(Locale.US)) {
+        "critical", "error" -> "异常"
+        "warning", "degraded" -> "需关注"
+        else -> "运行健康"
+    }
+    val shape = RoundedCornerShape(13.dp)
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(palette.surfaceSubtle)
+            .border(1.dp, statusColor.copy(alpha = 0.34f), shape)
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            PulseStatusDot(color = statusColor, active = false, size = 6.5.dp)
+            Text(
+                card.title,
+                color = palette.textBright,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            card.latencyMs?.let { ms ->
+                Text("${ms}ms", color = palette.textTertiary, fontSize = 11.sp, style = NumStyle)
+            }
+            PulseSemanticBadge(label = statusLabel, color = statusColor, showDot = false)
+        }
+
+        // Git Branch & Dirty Draft Badges
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            if (!card.gitBranch.isNullOrBlank()) {
+                val headSuffix = card.gitHead?.take(7)?.let { "@$it" }.orEmpty()
+                PulseSemanticBadge(
+                    label = "分支 ${card.gitBranch}$headSuffix",
+                    color = palette.accentPrimary,
+                    showDot = false
+                )
+            }
+            val dirtyColor = if (card.dirtyCount > 0) palette.statusCaution else palette.statusNominal
+            val dirtyText = if (card.dirtyCount > 0) "未提交改动 ${card.dirtyCount}" else "工作区干净"
+            PulseSemanticBadge(label = dirtyText, color = dirtyColor, showDot = false)
+            if (card.stashCount > 0) {
+                PulseSemanticBadge(label = "暂存 ${card.stashCount}", color = palette.brandIris, showDot = false)
+            }
+        }
+
+        // Hub & Daemon Status Dots
+        if (card.daemons.isNotEmpty()) {
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                for (daemon in card.daemons) {
+                    val dColor = when (daemon.status.lowercase(Locale.US)) {
+                        "healthy", "running", "online", "ok" -> palette.statusNominal
+                        "degraded", "warning" -> palette.statusCaution
+                        else -> palette.statusDanger
+                    }
+                    val portTag = daemon.port?.let { ":$it" }.orEmpty()
+                    Row(
+                        Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(palette.deepWell)
+                            .border(1.dp, palette.border, RoundedCornerShape(8.dp))
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        PulseStatusDot(color = dColor, active = false, size = 5.5.dp)
+                        Text(
+                            "${daemon.name}$portTag",
+                            color = palette.textPrimary,
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
+                }
+            }
+        }
+
+        // Task Distribution Pills (通过 / 待验收 / 执行中 / 卡死)
+        card.taskCounts?.let { tc ->
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                PulseSemanticBadge("通过 ${tc.completed}", palette.statusNominal)
+                PulseSemanticBadge("待验收 ${tc.pendingReview}", palette.statusCaution)
+                PulseSemanticBadge("执行中 ${tc.running}", palette.streamingCyan)
+                PulseSemanticBadge(
+                    "卡死 ${tc.stalled}",
+                    if (tc.stalled > 0) palette.statusDanger else palette.textTertiary
+                )
+            }
+        }
+
+        if (!card.quotaSummary.isNullOrBlank()) {
+            Text(card.quotaSummary, color = palette.textSecondary, fontSize = 11.5.sp, style = NumStyle)
+        }
+
+        // Watchdog / Anomaly Alerts
+        if (card.alerts.isNotEmpty()) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(palette.statusCaution.copy(alpha = 0.12f))
+                    .border(1.dp, palette.statusCaution.copy(alpha = 0.34f), RoundedCornerShape(10.dp))
+                    .padding(9.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                for (alert in card.alerts) {
+                    Text("• $alert", color = palette.statusCaution, fontSize = 11.5.sp, lineHeight = 16.sp)
+                }
+            }
+        }
+
+        // 1-Click Suggested Action Pills
+        val actionPrompts = buildList {
+            for (s in card.suggestedActions) add(s to s)
+            for (a in card.actions) {
+                val p = a.prompt ?: a.label
+                if (none { it.first == a.label }) add(a.label to p)
+            }
+        }
+        if (actionPrompts.isNotEmpty()) {
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                for ((label, promptText) in actionPrompts) {
+                    PulseActionPill(
+                        text = label,
+                        palette = palette,
+                        accent = palette.accentPrimary,
+                        tinted = true,
+                        onClick = { onFollowUpPrompt(promptText) }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PulseDownloadJobCard(
+    card: JarvisStructuredCard.DownloadJob,
+    palette: PulsePalette,
+    onFollowUpPrompt: (String) -> Unit,
+    onOpenExternalUrl: (String) -> Unit
+) {
+    val normStatus = card.status.lowercase(Locale.US)
+    val (statusLabel, statusColor) = when (normStatus) {
+        "completed" -> "已落盘" to palette.statusNominal
+        "downloading" -> "下载中" to palette.streamingCyan
+        "verifying" -> "校验中" to palette.brandIris
+        "awaiting_approval" -> "待批准" to palette.statusApproval
+        "failed" -> "失败" to palette.statusDanger
+        "cancelled" -> "已取消" to palette.textTertiary
+        else -> "排队中" to palette.statusCaution
+    }
+    val shape = RoundedCornerShape(13.dp)
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(palette.surfaceSubtle)
+            .border(1.dp, statusColor.copy(alpha = 0.36f), shape)
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            PulseStatusDot(
+                color = statusColor,
+                active = normStatus == "downloading" || normStatus == "verifying",
+                size = 6.5.dp
+            )
+            Text(
+                card.title,
+                color = palette.textBright,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            PulseSemanticBadge(label = statusLabel, color = statusColor, showDot = false)
+        }
+
+        // Target ~/Movies/... Path & Free Disk Indicator
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(8.dp))
+                .background(palette.deepWell)
+                .border(1.dp, palette.border, RoundedCornerShape(8.dp))
+                .padding(horizontal = 9.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                card.targetPath,
+                color = palette.textPrimary,
+                fontSize = 11.5.sp,
+                fontFamily = FontFamily.Monospace,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            formatJarvisBytes(card.freeDiskBytes)?.let { freeText ->
+                Text(
+                    "余量 $freeText",
+                    color = palette.textTertiary,
+                    fontSize = 10.5.sp,
+                    style = NumStyle
+                )
+            }
+        }
+
+        // Bayer Dither Progress Bar + Live Speed + ETA
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            PulseDitherQuotaBar(
+                remainingPct = card.progressPct.coerceIn(0.0, 100.0),
+                palette = palette,
+                modifier = Modifier.weight(1f).height(8.dp)
+            )
+            Text(
+                String.format(Locale.US, "%.0f%%", card.progressPct.coerceIn(0.0, 100.0)),
+                color = statusColor,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                style = NumStyle
+            )
+        }
+
+        val metrics = buildList {
+            val dlText = formatJarvisBytes(card.downloadedBytes)
+            val totalText = formatJarvisBytes(card.totalBytes)
+            if (dlText != null && totalText != null) add("$dlText / $totalText")
+            else if (totalText != null) add("大小 $totalText")
+            (card.speedText ?: formatJarvisSpeed(card.speedBps))?.let(::add)
+            formatJarvisEta(card.etaSeconds)?.let { add("剩余 $it") }
+            card.engine?.takeIf { it.isNotBlank() }?.let { add("引擎 $it") }
+        }
+        if (metrics.isNotEmpty() || card.ffprobeVerified == true) {
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (metrics.isNotEmpty()) {
+                    Text(
+                        metrics.joinToString(" · "),
+                        color = palette.textSecondary,
+                        fontSize = 11.sp,
+                        style = NumStyle
+                    )
+                }
+                if (card.ffprobeVerified == true) {
+                    PulseSemanticBadge("ffprobe 校验通过", palette.statusNominal)
+                }
+            }
+        }
+
+        if (!card.mediaSummary.isNullOrBlank()) {
+            Text(card.mediaSummary, color = palette.textSecondary, fontSize = 11.5.sp)
+        }
+
+        if (card.actions.isNotEmpty()) {
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                for (act in card.actions) {
+                    PulseActionPill(
+                        text = act.label,
+                        palette = palette,
+                        accent = palette.accentPrimary,
+                        tinted = false,
+                        onClick = {
+                            when {
+                                !act.url.isNullOrBlank() -> onOpenExternalUrl(act.url)
+                                !act.prompt.isNullOrBlank() -> onFollowUpPrompt(act.prompt)
+                                else -> onFollowUpPrompt(act.label)
+                            }
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PulseTieredApprovalCard(
+    card: JarvisStructuredCard.TieredApproval,
+    taskStatus: JarvisTaskStatus,
+    palette: PulsePalette,
+    onConfirmTask: (String) -> Unit
+) {
+    val isTier3 = card.riskLevel.equals("L3", ignoreCase = true) ||
+        card.tier >= 3 ||
+        card.requiresHardwareSignature
+    val effectiveStatus = when {
+        card.status != "pending" -> card.status
+        taskStatus == JarvisTaskStatus.COMPLETED ||
+            taskStatus == JarvisTaskStatus.RUNNING ||
+            taskStatus == JarvisTaskStatus.ROUTED -> "approved"
+        taskStatus == JarvisTaskStatus.CANCELLED -> "rejected"
+        else -> card.status
+    }
+    val isPending = effectiveStatus == "pending" &&
+        (taskStatus == JarvisTaskStatus.AWAITING_CONFIRMATION || taskStatus.isActive)
+    val accent = when (effectiveStatus) {
+        "approved" -> palette.statusNominal
+        "rejected", "expired" -> palette.statusDanger
+        else -> if (isTier3) palette.statusDanger else palette.statusApproval
+    }
+    val statusBadgeText = when (effectiveStatus) {
+        "approved" -> if (isTier3) "Touch ID 已核身放行" else "已批准执行"
+        "rejected" -> "已取消"
+        "expired" -> "超时自动拒绝"
+        else -> if (isTier3) "等待 Mac Touch ID" else "待确认"
+    }
+    val shape = RoundedCornerShape(13.dp)
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(accent.copy(alpha = if (palette.isDark) 0.13f else 0.09f))
+            .border(1.dp, accent.copy(alpha = 0.48f), shape)
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            PulseStatusDot(color = accent, active = isPending, size = 7.dp)
+            Text(
+                "[${card.riskLevel}] ${card.title}",
+                color = accent,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.weight(1f)
+            )
+            PulseSemanticBadge(label = statusBadgeText, color = accent, showDot = false)
+        }
+
+        if (card.summary.isNotBlank()) {
+            Text(
+                card.summary,
+                color = palette.textBright,
+                fontSize = 12.5.sp,
+                lineHeight = 18.sp
+            )
+        }
+
+        // Amber Taint Warning when taint_level != T0
+        val normTaint = card.taintLevel.uppercase(Locale.US)
+        if (normTaint != "T0" || !card.taintWarning.isNullOrBlank()) {
+            val warningText = card.taintWarning
+                ?: "污点链路警示 ($normTaint)：当前任务含外部不可信输入，请严格核对目标与参数"
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(palette.statusCaution.copy(alpha = 0.15f))
+                    .border(1.dp, palette.statusCaution.copy(alpha = 0.42f), RoundedCornerShape(9.dp))
+                    .padding(horizontal = 9.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    warningText,
+                    color = palette.statusCaution,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    lineHeight = 16.sp
+                )
+            }
+        }
+
+        // Targets, Size, Free Disk, Cost
+        val scopeFacts = buildList {
+            if (card.targets.isNotEmpty()) add("目标：${card.targets.joinToString("、")}")
+            formatJarvisBytes(card.estimatedSizeBytes)?.let { add("体积：$it") }
+            formatJarvisBytes(card.freeDiskBytes)?.let { add("磁盘余量：$it") }
+            if (card.estimatedCostUsd > 0.0) {
+                add(String.format(Locale.US, "预估费用：$%.4f", card.estimatedCostUsd))
+            }
+        }
+        if (scopeFacts.isNotEmpty()) {
+            Text(
+                scopeFacts.joinToString(" · "),
+                color = palette.textSecondary,
+                fontSize = 11.5.sp,
+                lineHeight = 16.sp,
+                style = NumStyle
+            )
+        }
+
+        // Tier-3 Exact argv[] + cwd Monospace Audit Box & Mac Touch ID Prompt
+        if (isTier3 || card.argv.isNotEmpty() || !card.cwd.isNullOrBlank()) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(palette.deepWell)
+                    .border(1.dp, palette.borderStrong, RoundedCornerShape(9.dp))
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                if (card.argv.isNotEmpty()) {
+                    val formattedArgv = card.argv.joinToString(", ") { "\"$it\"" }
+                    Text(
+                        "argv[]: [$formattedArgv]",
+                        color = palette.textBright,
+                        fontSize = 11.5.sp,
+                        lineHeight = 16.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
+                if (!card.cwd.isNullOrBlank()) {
+                    Text(
+                        "cwd: ${card.cwd}",
+                        color = palette.textSecondary,
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
+            }
+        }
+
+        if (isTier3) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(palette.deepWell)
+                    .border(1.dp, accent.copy(alpha = 0.40f), RoundedCornerShape(9.dp))
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                PulseStatusDot(color = accent, active = isPending, size = 6.dp)
+                Text(
+                    if (effectiveStatus == "approved") {
+                        "Mac 端 Touch ID 硬件指纹核身已完成，正在继续执行"
+                    } else {
+                        "请在 Mac 端 Jarvis 浮窗按 Touch ID 指纹完成硬件核身"
+                    },
+                    color = palette.textBright,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    lineHeight = 17.sp,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            if (isPending) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PulseActionPill(
+                        text = "取消执行",
+                        palette = palette,
+                        accent = palette.statusDanger,
+                        tinted = true,
+                        onClick = { onConfirmTask("reject") }
+                    )
+                }
+            }
+        } else if (isPending) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                PulseActionPill(
+                    text = "批准执行",
+                    palette = palette,
+                    accent = palette.statusNominal,
+                    tinted = true,
+                    onClick = { onConfirmTask("approve") }
+                )
+                PulseActionPill(
+                    text = "取消",
+                    palette = palette,
+                    accent = palette.statusDanger,
+                    tinted = true,
+                    onClick = { onConfirmTask("reject") }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PulseMemoryCandidateCard(
+    card: JarvisStructuredCard.MemoryCandidate,
+    overrideStatus: String?,
+    palette: PulsePalette,
+    onConfirm: () -> Unit,
+    onReject: () -> Unit
+) {
+    val effectiveStatus = overrideStatus ?: card.status
+    val (statusLabel, statusColor) = when (effectiveStatus) {
+        "confirmed" -> "已入库" to palette.statusNominal
+        "rejected" -> "已拒绝" to palette.statusDanger
+        "expired" -> "已过期" to palette.textTertiary
+        else -> "待确认" to palette.brandIris
+    }
+    val shape = RoundedCornerShape(13.dp)
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(palette.surfaceSubtle)
+            .border(1.dp, statusColor.copy(alpha = 0.36f), shape)
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(7.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            PulseStatusDot(color = statusColor, active = effectiveStatus == "pending", size = 6.dp)
+            Text(
+                card.title,
+                color = palette.textBright,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f)
+            )
+            PulseSemanticBadge("${card.kind} · ${card.scope}", palette.brandIris)
+            if (card.taintLevel.uppercase(Locale.US) != "T0") {
+                PulseTaintBadge(taintLevel = card.taintLevel, palette = palette)
+            }
+            PulseSemanticBadge(statusLabel, statusColor)
+        }
+        Text(
+            card.content,
+            color = palette.textPrimary,
+            fontSize = 12.5.sp,
+            lineHeight = 18.sp
+        )
+        if (!card.conflictHint.isNullOrBlank()) {
+            Text(
+                card.conflictHint,
+                color = palette.statusCaution,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Medium
+            )
+        }
+        if (effectiveStatus == "pending") {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                PulseActionPill(
+                    text = "确认入库",
+                    palette = palette,
+                    accent = palette.statusNominal,
+                    tinted = true,
+                    onClick = onConfirm
+                )
+                PulseActionPill(
+                    text = "拒绝",
+                    palette = palette,
+                    accent = palette.statusDanger,
+                    tinted = true,
+                    onClick = onReject
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PulseComparisonCard(
+    card: JarvisStructuredCard.Comparison,
+    palette: PulsePalette,
+    onFollowUpPrompt: (String) -> Unit
+) {
+    val shape = RoundedCornerShape(13.dp)
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(palette.surfaceSubtle)
+            .border(1.dp, palette.brandOrchid.copy(alpha = 0.38f), shape)
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(7.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            PulseStatusDot(color = palette.brandOrchid, active = false, size = 6.dp)
+            Text(
+                card.title,
+                color = palette.textBright,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f)
+            )
+            if (card.participants.isNotEmpty()) {
+                PulseSemanticBadge("${card.participants.size} 方盲评", palette.brandOrchid)
+            }
+        }
+        if (card.consensusPoints.isNotEmpty()) {
+            Text(
+                "共识：${card.consensusPoints.joinToString("；")}",
+                color = palette.textPrimary,
+                fontSize = 12.sp,
+                lineHeight = 17.sp
+            )
+        }
+        for (row in card.rows.take(5)) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(palette.deepWell)
+                    .border(1.dp, palette.border, RoundedCornerShape(9.dp))
+                    .padding(8.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Text(
+                    row.dimension,
+                    color = palette.textBright,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                for ((pName, posText) in row.positions) {
+                    Text(
+                        "$pName：$posText",
+                        color = palette.textSecondary,
+                        fontSize = 11.5.sp,
+                        lineHeight = 16.sp
+                    )
+                }
+            }
+        }
+        if (!card.recommendation.isNullOrBlank()) {
+            Text(
+                "综合建议：${card.recommendation}",
+                color = palette.statusNominal,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium
+            )
+        }
+        if (card.actions.isNotEmpty()) {
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                for (act in card.actions) {
+                    PulseActionPill(
+                        text = act.label,
+                        palette = palette,
+                        accent = palette.brandOrchid,
+                        tinted = true,
+                        onClick = { onFollowUpPrompt(act.prompt ?: act.label) }
                     )
                 }
             }

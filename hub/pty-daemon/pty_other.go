@@ -20,6 +20,13 @@ func startPTYProcess(command string, args []string, cwd string, env map[string]s
 	return nil, errUnsupportedPlatform
 }
 
+func (p *ptyProcess) CloseMaster() error {
+	if p.master != nil {
+		return p.master.Close()
+	}
+	return nil
+}
+
 func (p *ptyProcess) Resize(cols, rows int) error {
 	return errUnsupportedPlatform
 }

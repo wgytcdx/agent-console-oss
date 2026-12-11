@@ -446,14 +446,14 @@ test('P1-08 两步合入与显式推送 (DEC-07=B): Step 1 单测/0推送/并发
     mode:'push_and_package',
     packageRunner:async ctx=>{
       pkgInvocations.push(ctx)
-      return {ok:true,kind:'macos_app_script',summary:'Shero.app 打包并替换完成',installedApp:'/Applications/Shero.app',packaged:['outputs/Shero.app.zip']}
+      return {ok:true,kind:'macos_app_script',summary:'DemoApp.app 打包并替换完成',installedApp:'/Applications/DemoApp.app',packaged:['outputs/DemoApp.app.zip']}
     }
   })
   assert.equal(pushPkgRes.ok,true)
   assert.equal(pushPkgRes.mode,'push_and_package')
   assert.equal(pushPkgRes.packaged,true)
-  assert.equal(pushPkgRes.package_result.installed_app,'/Applications/Shero.app')
-  assert.deepEqual(pushPkgRes.package_result.artifacts,['outputs/Shero.app.zip'])
+  assert.equal(pushPkgRes.package_result.installed_app,'/Applications/DemoApp.app')
+  assert.deepEqual(pushPkgRes.package_result.artifacts,['outputs/DemoApp.app.zip'])
   assert.equal(pkgInvocations.length,1)
   assert.equal(pkgInvocations[0].commit,landSkipped.landed_commit)
   assert.equal(git(remoteDir,'rev-parse','refs/heads/main'),landSkipped.landed_commit)
@@ -639,6 +639,9 @@ test('P1-09 CLI 感知沙箱规格矩阵: codex/dot 零双层嵌套 sandbox_appl
   }
 
   // 4) claude / gemini / agy / shell with seatbelt: outer sandbox-exec + sandbox-policy.mjs + sensitive path blocking
+  const fakeHubConfig=path.join(tmp,'hub','config.json')
+  fs.mkdirSync(path.dirname(fakeHubConfig),{recursive:true})
+  fs.writeFileSync(fakeHubConfig,'{}')
   for(const cliName of ['claude','gemini','agy','shell']) {
     const sb=buildInteractiveLaunchSpec({
       cli:cliName,
@@ -648,7 +651,7 @@ test('P1-09 CLI 感知沙箱规格矩阵: codex/dot 零双层嵌套 sandbox_appl
       worktreePath:wt,
       sandboxMode:'seatbelt',
       allowNetwork:false,
-      readOnlyPaths:[roDir,path.join(os.homedir(),'.ssh'),'/Users/example/agent-console/hub/config.json']
+      readOnlyPaths:[roDir,path.join(os.homedir(),'.ssh'),fakeHubConfig]
     })
     assert.equal(sb.command,'/usr/bin/sandbox-exec')
     assert.equal(sb.args[0],'-f')

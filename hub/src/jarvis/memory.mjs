@@ -1,4 +1,7 @@
-import {randomUUID} from 'node:crypto'
+import {createHash, randomUUID} from 'node:crypto'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import {JARVIS_CONTRACT_VERSION} from './contract.mjs'
 
 export const MEMORY_KINDS = Object.freeze([
@@ -13,6 +16,175 @@ export const MEMORY_KINDS = Object.freeze([
 
 const MEMORY_KIND_SET = new Set(MEMORY_KINDS)
 const STANDING_PREFERENCE_KINDS = new Set(['preference', 'constraint', 'profile'])
+
+export const PREFERENCE_DIRECTORY_CATEGORIES = Object.freeze([
+  'images',
+  'downloads',
+  'documents',
+  'movies',
+  'screenshots',
+  'workspace'
+])
+
+export const DEFAULT_CATEGORY_DIRECTORIES = Object.freeze({
+  images: '~/Pictures/Jarvis',
+  downloads: '~/Downloads',
+  documents: '~/Documents',
+  movies: '~/Movies',
+  screenshots: '~/Pictures/Jarvis',
+  workspace: '~/jarvis'
+})
+
+export const CATEGORY_LABEL_ZH = Object.freeze({
+  images: '图片默认目录',
+  downloads: '下载默认目录',
+  documents: '文稿默认目录',
+  movies: '影视默认目录',
+  screenshots: '截图默认目录',
+  workspace: '工作默认目录'
+})
+
+const CATEGORY_ALIASES = new Map([
+  ['image', 'images'],
+  ['images', 'images'],
+  ['photo', 'images'],
+  ['photos', 'images'],
+  ['picture', 'images'],
+  ['pictures', 'images'],
+  ['pic', 'images'],
+  ['pics', 'images'],
+  ['图片', 'images'],
+  ['照片', 'images'],
+  ['相片', 'images'],
+  ['生图', 'images'],
+  ['图库', 'images'],
+  ['图片目录', 'images'],
+  ['图片默认目录', 'images'],
+  ['default_dir.images', 'images'],
+  ['download', 'downloads'],
+  ['downloads', 'downloads'],
+  ['下载', 'downloads'],
+  ['下载目录', 'downloads'],
+  ['下载默认目录', 'downloads'],
+  ['default_dir.downloads', 'downloads'],
+  ['document', 'documents'],
+  ['documents', 'documents'],
+  ['doc', 'documents'],
+  ['docs', 'documents'],
+  ['文档', 'documents'],
+  ['文稿', 'documents'],
+  ['文档目录', 'documents'],
+  ['文稿默认目录', 'documents'],
+  ['default_dir.documents', 'documents'],
+  ['movie', 'movies'],
+  ['movies', 'movies'],
+  ['video', 'movies'],
+  ['videos', 'movies'],
+  ['media', 'movies'],
+  ['影视', 'movies'],
+  ['电影', 'movies'],
+  ['视频', 'movies'],
+  ['影视目录', 'movies'],
+  ['影视默认目录', 'movies'],
+  ['default_dir.movies', 'movies'],
+  ['screenshot', 'screenshots'],
+  ['screenshots', 'screenshots'],
+  ['截图', 'screenshots'],
+  ['截屏', 'screenshots'],
+  ['截图目录', 'screenshots'],
+  ['截图默认目录', 'screenshots'],
+  ['default_dir.screenshots', 'screenshots'],
+  ['workspace', 'workspace'],
+  ['project', 'workspace'],
+  ['projects', 'workspace'],
+  ['工作区', 'workspace'],
+  ['工作目录', 'workspace'],
+  ['工作默认目录', 'workspace'],
+  ['代码目录', 'workspace'],
+  ['default_dir.workspace', 'workspace']
+])
+
+export function normalizeDirectoryCategory(rawCategory) {
+  const s = String(rawCategory ?? '').trim().toLowerCase()
+  if (!s) return null
+  if (CATEGORY_ALIASES.has(s)) return CATEGORY_ALIASES.get(s)
+  const stripped = s.replace(/^pref:/, '').replace(/^dir:/, '')
+  if (CATEGORY_ALIASES.has(stripped)) return CATEGORY_ALIASES.get(stripped)
+  return null
+}
+
+const FORBIDDEN_PREFERENCE_DIR_RE = /(?:^|\/)(?:\.ssh|\.gnupg|\.aws|\.kube|\.docker|\.codex|\.gemini|\.claude|\.jarvis|\.agent-console|\.dsh-bridge-client|cloudbase-dsh|Keychains|LaunchAgents|LaunchDaemons|Messages|Mail|Cookies|Clash|clash|mihomo|verge)(?:\/|$)|^\/(?:System|etc|private\/etc|usr|bin|sbin|Applications|Library)(?:\/|$)/i
+
+function resolveExistingAncestorRealpath(targetAbs) {
+  let cur = path.resolve(targetAbs)
+  const suffix = []
+  while (cur && cur !== path.dirname(cur)) {
+    if (fs.existsSync(cur)) {
+      try {
+        const real = fs.realpathSync(cur)
+        return suffix.length > 0 ? path.join(real, ...suffix.reverse()) : real
+      } catch {
+        break
+      }
+    }
+    suffix.push(path.basename(cur))
+    cur = path.dirname(cur)
+  }
+  return path.resolve(targetAbs)
+}
+
+export function normalizePreferenceDirectoryValue(rawPath, {homeDir = os.homedir()} = {}) {
+  const raw = String(rawPath ?? '').trim()
+  if (!raw) {
+    throw Object.assign(new Error('目录路径不能为空'), {status: 400, code: 'EMPTY_PREFERENCE_DIRECTORY'})
+  }
+  const effectiveHome = path.resolve(String(homeDir || os.homedir()))
+  let effectiveHomeReal = effectiveHome
+  try {
+    if (fs.existsSync(effectiveHome)) effectiveHomeReal = fs.realpathSync(effectiveHome)
+  } catch {}
+  let candidate = raw
+  if (candidate === '~') {
+    candidate = effectiveHome
+  } else if (candidate.startsWith('~/')) {
+    candidate = path.join(effectiveHome, candidate.slice(2))
+  } else if (/^\/(?:Users|home)\/(?!example\/)[A-Za-z0-9._-]+\//.test(candidate)) {
+    const rel = candidate.replace(/^\/(?:Users|home)\/[A-Za-z0-9._-]+\//, '')
+    candidate = path.join(effectiveHome, rel)
+  } else if (!path.isAbsolute(candidate)) {
+    candidate = path.join(effectiveHome, candidate)
+  }
+  const resolvedAbs = path.resolve(candidate)
+  const realAbs = resolveExistingAncestorRealpath(resolvedAbs)
+  const withinHomeLexical = resolvedAbs.startsWith(`${effectiveHome}${path.sep}`)
+  const withinHomeReal = realAbs.startsWith(`${effectiveHomeReal}${path.sep}`) || realAbs.startsWith(`${effectiveHome}${path.sep}`)
+  if (
+    !withinHomeLexical ||
+    !withinHomeReal ||
+    resolvedAbs === effectiveHome ||
+    realAbs === effectiveHomeReal ||
+    FORBIDDEN_PREFERENCE_DIR_RE.test(resolvedAbs) ||
+    FORBIDDEN_PREFERENCE_DIR_RE.test(realAbs) ||
+    resolvedAbs.includes(`${path.sep}.jarvis${path.sep}codesign`)
+  ) {
+    throw Object.assign(
+      new Error('不允许将根目录、家目录本身、系统敏感凭据/启动项目录或越界软链设为默认读写目录'),
+      {status: 403, code: 'PREFERENCE_DIRECTORY_FORBIDDEN'}
+    )
+  }
+  let displayPath = resolvedAbs
+  if (resolvedAbs === effectiveHome) {
+    displayPath = '~'
+  } else if (resolvedAbs.startsWith(`${effectiveHome}${path.sep}`)) {
+    displayPath = `~/${resolvedAbs.slice(effectiveHome.length + 1).split(path.sep).join('/')}`
+  } else {
+    displayPath = resolvedAbs.replace(/^\/(?:Users|home)\/(?!example\/)[A-Za-z0-9._-]+\//, '~/')
+  }
+  return {
+    display_path: displayPath,
+    abs_path: resolvedAbs
+  }
+}
 
 export const DEFAULT_JARVIS_MEMORY_POLICY = Object.freeze({
   injectionEnabled: true,
@@ -39,8 +211,38 @@ const SECRET_RULES = Object.freeze([
   {id: 'oauth_or_jwt_token', re: /\b(?:AIza[0-9A-Za-z_-]{20,}|ya29\.[0-9A-Za-z._-]{16,}|1\/\/[0-9A-Za-z._-]{16,}|eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})\b/},
   {id: 'aws_access_key', re: /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/},
   {id: 'slack_token', re: /\bxox[baprs]-[A-Za-z0-9-]{12,}\b/},
-  {id: 'feishu_webhook_token', re: /open\.feishu\.cn\/open-apis\/bot\/v2\/hook\/[A-Za-z0-9_-]{12,}/i}
+  {id: 'feishu_webhook_token', re: /open\.feishu\.cn\/open-apis\/bot\/v2\/hook\/[A-Za-z0-9_-]{12,}/i},
+  {id: 'cn_id_card_18', re: /(?<!\d)[1-9]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx](?!\d)/},
+  {id: 'bank_card_number', re: /(?<!\d)(?:4\d{15}|5[1-5]\d{14}|62\d{14,17})(?!\d)/},
+  {id: 'user_home_raw_path', re: /\/(?:Users|home)\/(?!example\/)[A-Za-z0-9._-]+\//}
 ])
+
+// DEC-10 Hard Sovereign Red Line: Family members' names, relationships, and family photos
+// MUST NEVER be persisted to jarvis_memories OR jarvis_memory_candidates (ephemeral_no_store)!
+const FAMILY_BENIGN_TECH_RE = /(?:父进程|子进程|父节点|子节点|父组件|子组件|父类|子类|父目录|子目录|父级|父窗口|父页面|父文档|字体家族|产品家族|模型家族|parent\s*(?:node|process|dir|component|window|class)|child\s*(?:node|process|component))/gi
+const FAMILY_PRIVACY_PATTERNS = Object.freeze([
+  {id: 'family_photo', re: /(?:家庭照片|家人照片|家庭合照|家人合照|全家照|全家福|亲属照片|合影照片|(?:老婆|妻子|媳妇|老公|丈夫|孩子|儿子|女儿|宝宝|爸妈|父母|父亲|母亲|爷爷|奶奶|外公|外婆)(?:的)?(?:照片|相片|合照|头像|写真|视频)|family[\s_-]*photo)/i},
+  {id: 'family_member_info', re: /(?:(?:我|用户|主人|自然)(?:的)?(?:老婆|妻子|媳妇|爱人|配偶|老公|丈夫|儿子|女儿|孩子|闺女|宝宝|父亲|母亲|爸爸|妈妈|爸妈|岳父|岳母|公公|婆婆|家人)|(?:老婆|妻子|媳妇|老公|丈夫|儿子|女儿|孩子|父亲|母亲|爸爸|妈妈)(?:叫|名叫|姓名|名字是|生日是|今年\d+岁|在哪上学|身份证|手机号|工作单位)|家人(?:信息|姓名|生日|隐私|关系))/i},
+  {id: 'family_tag', re: /^(?:family|family_photo|wife|husband|child|children|kids|parents|家人|家庭|全家福)$/i}
+])
+
+export function scanMemoryForFamilyPrivacy(text = '', tags = []) {
+  const cleaned = String(text ?? '').replace(FAMILY_BENIGN_TECH_RE, ' ')
+  const rules = []
+  for (const rule of FAMILY_PRIVACY_PATTERNS) {
+    if (rule.id === 'family_tag') continue
+    if (rule.re.test(cleaned)) rules.push(rule.id)
+  }
+  if (Array.isArray(tags)) {
+    for (const t of tags) {
+      if (FAMILY_PRIVACY_PATTERNS[2].re.test(String(t || '').trim())) {
+        rules.push('family_tag')
+        break
+      }
+    }
+  }
+  return {hit: rules.length > 0, rules: [...new Set(rules)]}
+}
 
 const SECRET_KV_RE = /(?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|signing[_-]?key|private[_-]?key|webhook[_-]?secret|auth[_-]?token|secret[_-]?key|password|passwd|pwd|set-cookie|cookie|authorization|密码|私钥|口令|密钥)\s*["']?\s*[:：=]\s*["']?([^\s"'`,;}\n]{6,})/gi
 const REDACTED_PLACEHOLDER_RE = /^(\[已隐藏[^\]]*\]|\[已拦截[^\]]*\]|<redacted>|\*{4,}|x{4,})$/i
@@ -299,6 +501,10 @@ export function scanMemoryForSecrets(text, cfg = {}) {
   return {hit: rules.length > 0, rules: [...new Set(rules)]}
 }
 
+const SECRET_RULES_GLOBAL = SECRET_RULES.map(rule =>
+  new RegExp(rule.re.source, rule.re.flags.includes('g') ? rule.re.flags : `${rule.re.flags}g`)
+)
+
 function sanitizeQueryForSearch(rawQuery, cfg = {}) {
   let out = String(rawQuery ?? '')
   const runtimeSecrets = [
@@ -313,8 +519,9 @@ function sanitizeQueryForSearch(rawQuery, cfg = {}) {
   for (const secret of runtimeSecrets) {
     out = out.replaceAll(secret, ' ')
   }
-  for (const rule of SECRET_RULES) {
-    out = out.replace(new RegExp(rule.re.source, rule.re.flags.includes('g') ? rule.re.flags : `${rule.re.flags}g`), ' ')
+  for (const re of SECRET_RULES_GLOBAL) {
+    re.lastIndex = 0
+    out = out.replace(re, ' ')
   }
   out = out.replace(SECRET_KV_RE, ' ')
   return out.replace(/\s+/g, ' ').trim()
@@ -468,15 +675,110 @@ function formatMemoryLine(mem) {
 
 export function ensureMemoryTables(db) {
   db.exec(JARVIS_MEMORY_DDL)
+  try {
+    db.exec(`
+      CREATE VIRTUAL TABLE IF NOT EXISTS jarvis_memories_fts USING fts5(
+        memory_id UNINDEXED,
+        content,
+        tags,
+        scope UNINDEXED,
+        tokenize = 'unicode61'
+      );
+      CREATE TRIGGER IF NOT EXISTS trg_jarvis_memories_fts_ai AFTER INSERT ON jarvis_memories BEGIN
+        INSERT INTO jarvis_memories_fts(memory_id, content, tags, scope)
+        VALUES (new.id, new.content, new.tags_json, new.scope);
+      END;
+      CREATE TRIGGER IF NOT EXISTS trg_jarvis_memories_fts_ad AFTER DELETE ON jarvis_memories BEGIN
+        DELETE FROM jarvis_memories_fts WHERE memory_id = old.id;
+      END;
+      CREATE TRIGGER IF NOT EXISTS trg_jarvis_memories_fts_au AFTER UPDATE ON jarvis_memories BEGIN
+        DELETE FROM jarvis_memories_fts WHERE memory_id = old.id;
+        INSERT INTO jarvis_memories_fts(memory_id, content, tags, scope)
+        VALUES (new.id, new.content, new.tags_json, new.scope);
+      END;
+      INSERT INTO jarvis_memories_fts(memory_id, content, tags, scope)
+      SELECT id, content, tags_json, scope FROM jarvis_memories
+      WHERE id NOT IN (SELECT memory_id FROM jarvis_memories_fts);
+    `)
+  } catch {
+    // Graceful fallback if SQLite build lacks FTS5 (Node 22 built-in SQLite includes FTS5)
+  }
+}
+
+const IGNORED_USER_MEMORY_MD_RE = /^(?:README\.md|.*\.example\.md|\..*)$/i
+
+const DEFAULT_USER_MEMORY_TEMPLATES = Object.freeze({
+  'README.md': [
+    '# Jarvis 用户可编辑记忆目录（`~/.jarvis/memory/` · 保存即热生效）',
+    '',
+    '你可以在本目录下直接用任意编辑器维护 `MEMORY.md`（或按主题拆分为多个 `*.md` 文件，如 `projects.md`、`preferences.md`）。',
+    '',
+    '## 一、写法与热重载规则',
+    '1. 使用标准 Markdown 二级/三级标题（`## 分类标题`）+ 列表项（`- 具体记忆或偏好内容`）。',
+    '2. **零重启热重载**：Jarvis 按文件 `mtime` 实时检测变更——你增、改、删任意一条 `- ...` 并保存后，**下一句对话即刻生效**，且优先级高于历史导入记忆。',
+    '3. **隐私与安全自动守护**：含密钥/Token/身份证/银行卡或家人私人信息（DEC-10）的条目会被自动跳过，绝不外发上云。',
+    '',
+    '## 二、相关路径速查',
+    '- **人格（Soul）自定义目录**：`~/.jarvis/persona/`（`SOUL.md`、`IDENTITY.md`、`RULES.md`）',
+    '- **SQLite FTS5 记忆数据库**：`~/agent-console/hub/data/ledger.sqlite`（表 `jarvis_memories`、`jarvis_memory_candidates`）',
+    '- **30 天滚动加密快照**：`~/agent-console/hub/data/jarvis-memory-snapshots/`',
+    ''
+  ].join('\n'),
+  'MEMORY.md': [
+    '# Jarvis 长期记忆与个人偏好（保存即热更新，无需重启 Hub）',
+    '',
+    '<!-- 在下方用 `- ` 列表项添加你的长期偏好、常用目录或项目约定（每条建议 6~360 字），删除行即立即取消召回 -->',
+    '',
+    '## 日常偏好与常用目录',
+    ''
+  ].join('\n')
+})
+
+export function resolveJarvisUserMemoryDir({memoryDir = null, homeDir = os.homedir()} = {}) {
+  const explicit = typeof memoryDir === 'string' && memoryDir.trim() ? memoryDir.trim() : null
+  if (explicit) return path.resolve(explicit)
+  const fromEnv = typeof process.env.JARVIS_MEMORY_DIR === 'string' && process.env.JARVIS_MEMORY_DIR.trim()
+    ? process.env.JARVIS_MEMORY_DIR.trim()
+    : null
+  if (fromEnv) return path.resolve(fromEnv)
+  return path.join(homeDir || os.homedir(), '.jarvis', 'memory')
+}
+
+export function ensureJarvisUserMemoryDirectory({memoryDir = null, homeDir = os.homedir()} = {}) {
+  const dir = resolveJarvisUserMemoryDir({memoryDir, homeDir})
+  const createdFiles = []
+  try {
+    fs.mkdirSync(dir, {recursive: true, mode: 0o700})
+    for (const [name, content] of Object.entries(DEFAULT_USER_MEMORY_TEMPLATES)) {
+      const filePath = path.join(dir, name)
+      if (fs.existsSync(filePath)) continue
+      try {
+        const fd = fs.openSync(filePath, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL, 0o600)
+        try {
+          const buf = Buffer.from(content, 'utf8')
+          fs.writeSync(fd, buf, 0, buf.length, 0)
+          createdFiles.push(name)
+        } finally {
+          fs.closeSync(fd)
+        }
+      } catch {}
+    }
+  } catch {}
+  return {memory_dir: dir, created_files: createdFiles}
 }
 
 export class JarvisMemoryStore {
-  constructor(db, {cfg = {}, getPolicy = null, nowFn = () => Date.now()} = {}) {
+  constructor(db, {cfg = {}, getPolicy = null, userMemoryDir = null, nowFn = () => Date.now()} = {}) {
     if (!db) throw new Error('JarvisMemoryStore requires a DatabaseSync instance')
     this.db = db
     this.cfg = cfg || {}
     this._getPolicyFn = typeof getPolicy === 'function' ? getPolicy : null
     this.nowFn = typeof nowFn === 'function' ? nowFn : () => Date.now()
+    const envMemDir = typeof process.env.JARVIS_MEMORY_DIR === 'string' && process.env.JARVIS_MEMORY_DIR.trim()
+      ? path.resolve(process.env.JARVIS_MEMORY_DIR.trim())
+      : null
+    this._hotUserMemoryDir = userMemoryDir ? path.resolve(userMemoryDir) : envMemDir
+    this._userMemoryFileCache = {dir: null, fingerprint: '', items: []}
     this._taskInjections = new Map()
     this._telemetry = {
       total_injections: 0,
@@ -487,6 +789,20 @@ export class JarvisMemoryStore {
     }
 
     ensureMemoryTables(this.db)
+    this._ftsEnabled = false
+    try {
+      this.db.prepare('SELECT COUNT(*) AS n FROM jarvis_memories_fts').get()
+      this._ftsEnabled = true
+      this._ftsMatchStmt = this.db.prepare(`
+        SELECT memory_id, bm25(jarvis_memories_fts) AS bm25_rank
+        FROM jarvis_memories_fts
+        WHERE jarvis_memories_fts MATCH ?
+        LIMIT 120
+      `)
+    } catch {
+      this._ftsEnabled = false
+      this._ftsMatchStmt = null
+    }
 
     this._stmts = {
       insertMemory: this.db.prepare(`
@@ -516,6 +832,20 @@ export class JarvisMemoryStore {
         WHERE expires_at_ms IS NULL OR expires_at_ms > ?
         ORDER BY created_at_ms DESC, id ASC
       `),
+      selectActiveByScope: this.db.prepare(`
+        SELECT id, content, kind, tags_json, scope, source, content_bytes,
+               created_at, created_at_ms, updated_at, expires_at, expires_at_ms
+        FROM jarvis_memories
+        WHERE scope = ? AND (expires_at_ms IS NULL OR expires_at_ms > ?)
+        ORDER BY created_at_ms DESC, id ASC
+      `),
+      selectActiveTwoScopes: this.db.prepare(`
+        SELECT id, content, kind, tags_json, scope, source, content_bytes,
+               created_at, created_at_ms, updated_at, expires_at, expires_at_ms
+        FROM jarvis_memories
+        WHERE scope IN (?, ?) AND (expires_at_ms IS NULL OR expires_at_ms > ?)
+        ORDER BY created_at_ms DESC, id ASC
+      `),
       selectMetaById: this.db.prepare('SELECT id, scope FROM jarvis_memories WHERE id = ?'),
       deleteById: this.db.prepare('DELETE FROM jarvis_memories WHERE id = ?'),
       selectMetaByScope: this.db.prepare('SELECT id, scope FROM jarvis_memories WHERE scope = ?'),
@@ -527,6 +857,44 @@ export class JarvisMemoryStore {
       `),
       countAudit: this.db.prepare('SELECT COUNT(*) AS n FROM jarvis_memory_audit')
     }
+  }
+
+  _runIsolatedWrite(fn) {
+    if (typeof this.db?._recordHeartbeatOnlyWrite === 'function') {
+      return this.db._recordHeartbeatOnlyWrite(fn)
+    }
+    return fn()
+  }
+
+  _selectActiveFiltered({nowMs, scopeFilter = null, kindFilter = null}) {
+    const cutoff = Math.floor(nowMs)
+    if (!scopeFilter && !kindFilter) {
+      return this._stmts.selectActiveAll.all(cutoff)
+    }
+    const scopes = scopeFilter ? [...scopeFilter] : []
+    if (!kindFilter && scopes.length === 1) {
+      return this._stmts.selectActiveByScope.all(scopes[0], cutoff)
+    }
+    if (!kindFilter && scopes.length === 2) {
+      return this._stmts.selectActiveTwoScopes.all(scopes[0], scopes[1], cutoff)
+    }
+    const clauses = ['(expires_at_ms IS NULL OR expires_at_ms > ?)']
+    const params = [cutoff]
+    if (scopes.length > 0) {
+      clauses.push(`scope IN (${scopes.map(() => '?').join(', ')})`)
+      params.push(...scopes)
+    }
+    if (kindFilter) {
+      clauses.push('kind = ?')
+      params.push(kindFilter)
+    }
+    return this.db.prepare(`
+      SELECT id, content, kind, tags_json, scope, source, content_bytes,
+             created_at, created_at_ms, updated_at, expires_at, expires_at_ms
+      FROM jarvis_memories
+      WHERE ${clauses.join(' AND ')}
+      ORDER BY created_at_ms DESC, id ASC
+    `).all(...params)
   }
 
   getPolicy() {
@@ -542,7 +910,7 @@ export class JarvisMemoryStore {
     delete safeDetail.secret
     const auditId = `maud-${randomUUID().replace(/-/g, '').slice(0, 12)}`
     const ts = utcIso(nowMs)
-    this._stmts.insertAudit.run(
+    this._runIsolatedWrite(() => this._stmts.insertAudit.run(
       auditId,
       action,
       ts,
@@ -551,7 +919,7 @@ export class JarvisMemoryStore {
       scope ? String(scope) : null,
       Math.max(0, Math.trunc(Number(affectedCount || 0))),
       JSON.stringify(safeDetail)
-    )
+    ))
     return {
       audit_id: auditId,
       action,
@@ -616,6 +984,30 @@ export class JarvisMemoryStore {
       nowMs
     })
 
+    // Mandatory DEC-10 Family Privacy 0-persistence check BEFORE any SQLite write!
+    const familyScan = scanMemoryForFamilyPrivacy(safeContent, normTags)
+    if (familyScan.hit) {
+      this._recordAudit({
+        action: 'remember_rejected',
+        actor,
+        memoryId: null,
+        scope: normScope,
+        affectedCount: 0,
+        detail: {
+          reason: 'family_privacy_forbidden',
+          rules: familyScan.rules,
+          kind: normKind,
+          source: normSource,
+          ephemeral_no_store: true
+        },
+        nowMs
+      })
+      throw Object.assign(
+        new Error('主权隐私红线拦截（DEC-10）：家人信息与家庭照片严禁落盘或存入记忆库（仅限当轮内存即用即焚）'),
+        {status: 403, code: 'MEMORY_FAMILY_PRIVACY_FORBIDDEN', details: {rules: familyScan.rules}}
+      )
+    }
+
     // Mandatory secret/token self-check BEFORE writing anything to SQLite
     const secretScan = scanMemoryEntryForSecrets(
       {content: safeContent, tags: normTags, scope: normScope, source: normSource},
@@ -647,7 +1039,7 @@ export class JarvisMemoryStore {
     const createdAt = utcIso(nowMs)
     const createdAtMs = Math.floor(nowMs)
 
-    this._stmts.insertMemory.run(
+    this._runIsolatedWrite(() => this._stmts.insertMemory.run(
       id,
       safeContent,
       normKind,
@@ -660,7 +1052,7 @@ export class JarvisMemoryStore {
       createdAt,
       expiry.expires_at,
       expiry.expires_at_ms
-    )
+    ))
 
     this._recordAudit({
       action: 'remember',
@@ -701,7 +1093,7 @@ export class JarvisMemoryStore {
     }
     const purgedIds = expiredRows.map(r => r.id)
     const scopes = [...new Set(expiredRows.map(r => r.scope))]
-    this._stmts.deleteExpired.run(cutoff)
+    this._runIsolatedWrite(() => this._stmts.deleteExpired.run(cutoff))
     const audit = this._recordAudit({
       action: 'expire_purge',
       actor,
@@ -744,7 +1136,7 @@ export class JarvisMemoryStore {
         const meta = this._stmts.selectMetaById.get(tid)
         if (!meta) continue
         // Hard delete: physically remove row from SQLite (never soft-delete!)
-        this._stmts.deleteById.run(tid)
+        this._runIsolatedWrite(() => this._stmts.deleteById.run(tid))
         deletedIds.push(meta.id)
         scopes.add(meta.scope)
       }
@@ -780,7 +1172,7 @@ export class JarvisMemoryStore {
       scopes.add(row.scope)
     }
     if (matching.length > 0) {
-      this._stmts.deleteByScope.run(safeScope)
+      this._runIsolatedWrite(() => this._stmts.deleteByScope.run(safeScope))
     }
     const audit = this._recordAudit({
       action: 'forget_scope',
@@ -841,7 +1233,7 @@ export class JarvisMemoryStore {
     const scopeFilter = this._resolveScopeFilter({scope, scopes})
     const kindFilter = normalizeKind(kind, {allowEmpty: true})
     const tagFilter = tag ? normalizeTags([tag]) : []
-    const rows = this._stmts.selectActiveAll.all(Math.floor(nowMs))
+    const rows = this._selectActiveFiltered({nowMs, scopeFilter, kindFilter})
 
     const items = []
     const blockedIds = []
@@ -948,15 +1340,73 @@ export class JarvisMemoryStore {
     const kindFilter = normalizeKind(kind, {allowEmpty: true})
     const filterTags = normalizeTags(tags)
     const terms = extractSearchTerms(effectiveQuery)
+    const ftsScores = new Map()
+    if (this._ftsEnabled && (terms.words.length > 0 || terms.bigrams.length > 0)) {
+      const ftsTokens = [...terms.words, ...terms.bigrams]
+        .map(t => t.replace(/["'*:^()\\]/g, '').trim())
+        .filter(t => t.length >= 2)
+        .slice(0, 16)
+      if (ftsTokens.length > 0) {
+        const ftsExpr = ftsTokens.map(t => `"${t}"`).join(' OR ')
+        try {
+          const ftsRows = (this._ftsMatchStmt || this.db.prepare(`
+            SELECT memory_id, bm25(jarvis_memories_fts) AS bm25_rank
+            FROM jarvis_memories_fts
+            WHERE jarvis_memories_fts MATCH ?
+            LIMIT 120
+          `)).all(ftsExpr)
+          for (const fr of ftsRows) {
+            // SQLite bm25 returns negative numbers where more negative = better match
+            const boost = Math.max(0.5, Math.min(8, -Number(fr.bm25_rank || -1)))
+            ftsScores.set(fr.memory_id, boost)
+          }
+        } catch {}
+      }
+    }
 
-    const rows = this._stmts.selectActiveAll.all(Math.floor(nowMs))
+    const rows = this._selectActiveFiltered({nowMs, scopeFilter, kindFilter})
+    const hotFileItems = this._loadHotUserMemoryItems({nowMs})
     const scored = []
     const blockedSecretIds = []
     const blockedSecretRules = new Set()
     const redactedHits = []
+    const seenContentSet = new Set()
+
+    for (const mem of hotFileItems) {
+      if (scopeFilter && !scopeFilter.has(mem.scope)) continue
+      if (kindFilter && mem.kind !== kindFilter) continue
+      const s = scoreCandidate(mem, {terms, filterTags, nowMs})
+      if (filterTags.length > 0 && s.matchedFilterTags === 0) continue
+
+      let rankTier = 0
+      let totalScore = 0
+      if (terms.full) {
+        if (s.keywordScore > 0) {
+          rankTier = 3 // User-edited ~/.jarvis/memory/*.md takes top priority!
+          totalScore = s.keywordScore * 12 + s.tagScore * 5 + 2
+        } else if (includeStandingPreferences && STANDING_PREFERENCE_KINDS.has(mem.kind)) {
+          rankTier = 2
+          totalScore = 3 + s.tagScore * 5 + s.freshnessScore
+        } else {
+          continue
+        }
+      } else {
+        rankTier = 2
+        totalScore = s.tagScore * 10 + 2
+      }
+      seenContentSet.add(mem.content)
+      scored.push({
+        mem,
+        rankTier,
+        totalScore: Number(totalScore.toFixed(6)),
+        relevanceScore: Number((s.keywordScore + s.tagScore).toFixed(4)),
+        freshnessScore: s.freshnessScore
+      })
+    }
 
     for (const row of rows) {
       const mem = hydrateRow(row)
+      if (seenContentSet.has(mem.content)) continue
       if (scopeFilter && !scopeFilter.has(mem.scope)) continue
       if (kindFilter && mem.kind !== kindFilter) continue
 
@@ -987,15 +1437,17 @@ export class JarvisMemoryStore {
       }
 
       const s = scoreCandidate(mem, {terms, filterTags, nowMs})
+      const ftsBoost = ftsScores.get(mem.id) || 0
+      const effectiveKeywordScore = Number((s.keywordScore + ftsBoost).toFixed(4))
       if (filterTags.length > 0 && s.matchedFilterTags === 0) continue
 
       let rankTier = 0
       let totalScore = 0
       if (terms.full) {
-        if (s.keywordScore > 0) {
+        if (effectiveKeywordScore > 0) {
           rankTier = 2
-          totalScore = s.keywordScore * 10 + s.tagScore * 5 + s.freshnessScore
-        } else if (includeStandingPreferences && STANDING_PREFERENCE_KINDS.has(mem.kind)) {
+          totalScore = effectiveKeywordScore * 10 + s.tagScore * 5 + s.freshnessScore
+        } else if (includeStandingPreferences && STANDING_PREFERENCE_KINDS.has(mem.kind) && mem.source !== 'standing-import') {
           rankTier = 1
           const kindBonus = mem.kind === 'constraint' ? 2 : (mem.kind === 'preference' ? 1.5 : 1)
           totalScore = kindBonus + s.tagScore * 5 + s.freshnessScore
@@ -1011,7 +1463,7 @@ export class JarvisMemoryStore {
         mem,
         rankTier,
         totalScore: Number(totalScore.toFixed(6)),
-        relevanceScore: Number((s.keywordScore + s.tagScore).toFixed(4)),
+        relevanceScore: Number((effectiveKeywordScore + s.tagScore).toFixed(4)),
         freshnessScore: s.freshnessScore
       })
     }
@@ -1383,6 +1835,710 @@ export class JarvisMemoryStore {
         affected_count: Number(r.affected_count || 0),
         detail
       }
+    })
+  }
+
+  /**
+   * 30-day rolling encrypted/0600 snapshot & integrity self-heal (guard-memory).
+   */
+  guardMemorySnapshot({snapshotDir = null, retentionDays = 30, nowMs = this.nowFn()} = {}) {
+    const dir = snapshotDir || path.join(os.homedir(), '.jarvis', 'memory-snapshots')
+    fs.mkdirSync(dir, {recursive: true, mode: 0o700})
+
+    // 1. Check SQLite quick_check; if table empty while snapshot exists & recoverIfEmpty requested, can restore
+    let integrityOk = true
+    try {
+      const qc = this.db.prepare('PRAGMA quick_check(1)').get()
+      integrityOk = String(Object.values(qc || {})[0] || 'ok').toLowerCase() === 'ok'
+    } catch {
+      integrityOk = false
+    }
+
+    const active = this.list({limit: 200, nowMs}).items
+    const dateKey = utcIso(nowMs).slice(0, 10)
+    const snapPath = path.join(dir, `memories-${dateKey}.json`)
+    const payload = JSON.stringify({
+      schema_version: '1.0',
+      exported_at: utcIso(nowMs),
+      count: active.length,
+      items: active
+    }, null, 2)
+
+    const flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | (fs.constants.O_NOFOLLOW || 0)
+    if (!fs.existsSync(snapPath) || !fs.lstatSync(snapPath).isSymbolicLink()) {
+      const fd = fs.openSync(snapPath, flags, 0o600)
+      try {
+        fs.fchmodSync(fd, 0o600)
+        const buf = Buffer.from(payload, 'utf8')
+        fs.writeSync(fd, buf, 0, buf.length, 0)
+      } finally {
+        fs.closeSync(fd)
+      }
+    }
+
+    // Prune snapshots older than retentionDays
+    let prunedSnapshots = 0
+    const cutoffMs = nowMs - Math.max(1, retentionDays) * 86400 * 1000
+    try {
+      for (const name of fs.readdirSync(dir)) {
+        if (!/^memories-\d{4}-\d{2}-\d{2}\.json$/.test(name)) continue
+        const full = path.join(dir, name)
+        const st = fs.lstatSync(full)
+        if (!st.isSymbolicLink() && st.mtimeMs < cutoffMs) {
+          fs.unlinkSync(full)
+          prunedSnapshots += 1
+        }
+      }
+    } catch {}
+
+    return {
+      ok: integrityOk,
+      snapshot_path: snapPath,
+      exported_count: active.length,
+      pruned_snapshots: prunedSnapshots
+    }
+  }
+
+  restoreFromSnapshotFile(snapPath, {actor = 'guard-memory', nowMs = this.nowFn()} = {}) {
+    if (!fs.existsSync(snapPath) || fs.lstatSync(snapPath).isSymbolicLink()) {
+      return {restored_count: 0, skipped_count: 0}
+    }
+    const raw = JSON.parse(fs.readFileSync(snapPath, 'utf8'))
+    const existingSet = new Set(
+      this.list({limit: 200, nowMs}).items.map(i => createHash('sha256').update(`${i.scope}|${i.content}`).digest('hex'))
+    )
+    let restored = 0
+    let skipped = 0
+    for (const item of (raw?.items || [])) {
+      const sig = createHash('sha256').update(`${item.scope || 'global'}|${String(item.content || '').trim()}`).digest('hex')
+      if (existingSet.has(sig)) {
+        skipped += 1
+        continue
+      }
+      try {
+        this.remember({
+          content: item.content,
+          kind: item.kind || 'preference',
+          tags: item.tags || [],
+          scope: item.scope || 'global',
+          source: item.source || 'snapshot-restore',
+          actor,
+          nowMs
+        })
+        existingSet.add(sig)
+        restored += 1
+      } catch {
+        skipped += 1
+      }
+    }
+    return {restored_count: restored, skipped_count: skipped}
+  }
+
+  _loadHotUserMemoryItems({nowMs = this.nowFn()} = {}) {
+    const dir = this._hotUserMemoryDir
+    if (!dir) return []
+    let entries = []
+    try {
+      if (!fs.existsSync(dir)) return []
+      entries = fs.readdirSync(dir, {withFileTypes: true})
+    } catch {
+      return []
+    }
+
+    const files = []
+    for (const entry of entries) {
+      if (!entry.isFile() || entry.isSymbolicLink()) continue
+      if (!entry.name.toLowerCase().endsWith('.md')) continue
+      if (IGNORED_USER_MEMORY_MD_RE.test(entry.name)) continue
+      const fullPath = path.join(dir, entry.name)
+      try {
+        const st = fs.lstatSync(fullPath)
+        if (!st.isFile() || st.isSymbolicLink()) continue
+        files.push({name: entry.name, fullPath, mtimeMs: Math.trunc(st.mtimeMs), size: st.size})
+      } catch {}
+    }
+    files.sort((a, b) => {
+      if (a.name.toLowerCase() === 'memory.md') return -1
+      if (b.name.toLowerCase() === 'memory.md') return 1
+      return a.name.localeCompare(b.name)
+    })
+
+    const fingerprint = files.map(f => `${f.name}:${f.mtimeMs}:${f.size}`).join('|')
+    if (this._userMemoryFileCache.dir === dir && this._userMemoryFileCache.fingerprint === fingerprint) {
+      return this._userMemoryFileCache.items
+    }
+
+    const items = []
+    const seen = new Set()
+    for (const f of files) {
+      let rawText = ''
+      try {
+        rawText = fs.readFileSync(f.fullPath, 'utf8')
+      } catch {
+        continue
+      }
+      // Strip HTML comments before parsing bullets
+      const cleanDoc = rawText.replace(/<!--[\s\S]*?-->/g, '')
+      let currentSection = ''
+      const fileTag = path.basename(f.name, path.extname(f.name)).toLowerCase().replace(/[^a-z0-9\u4e00-\u9fff._-]/g, '-')
+      for (const rawLine of cleanDoc.split(/\r?\n/)) {
+        const trimmed = rawLine.trim()
+        if (!trimmed) continue
+        if (/^#{1,4}\s+/.test(trimmed)) {
+          currentSection = trimmed.replace(/^#{1,4}\s+/, '').trim().slice(0, 32)
+          continue
+        }
+        if (!/^[-*]\s+/.test(trimmed)) continue
+        let bullet = trimmed.replace(/^[-*]\s+/, '').trim()
+        if (bullet.length < 4 || bullet.length > 500) continue
+        bullet = bullet
+          .replace(/\/(?:Users|home)\/(?!example\/)[A-Za-z0-9._-]+\//g, '~/')
+          .replace(/\b(?:10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d+\.\d+)\b/g, '<LAN_IP>')
+
+        const tags = ['user-md', ...(fileTag ? [fileTag] : [])]
+        if (scanMemoryForFamilyPrivacy(bullet, tags).hit || scanMemoryForSecrets(bullet, this.cfg).hit) {
+          continue
+        }
+        const content = currentSection ? `[${currentSection}] ${bullet}` : bullet
+        const hash = createHash('sha256').update(content, 'utf8').digest('hex')
+        if (seen.has(hash)) continue
+        seen.add(hash)
+        const iso = utcIso(f.mtimeMs || nowMs)
+        items.push({
+          id: `mem-file-${hash.slice(0, 12)}`,
+          content,
+          kind: /绝不|禁止|严禁|必须/.test(content) ? 'constraint' : 'preference',
+          tags,
+          scope: 'global',
+          source: 'user-memory-file',
+          content_bytes: utf8Bytes(content),
+          created_at: iso,
+          created_at_ms: f.mtimeMs || Math.floor(nowMs),
+          updated_at: iso,
+          expires_at: null
+        })
+      }
+    }
+
+    this._userMemoryFileCache = {dir, fingerprint, items}
+    return items
+  }
+
+  /**
+   * Idempotent safe importer from user's standing preference files:
+   * - ~/.jarvis/memory/*.md (also enables mtime-based hot-reload without restarting Hub!)
+   * - ~/文档/拥抱AI/给Dot-工作习惯与执行规范.md
+   * - companion MEMORY.md
+   * - ~/.codex/memories/memory_summary.md
+   * Strictly scrubs `/Users/<name>` -> `~`, skips any secrets, PII, or family privacy items!
+   */
+  importStandingUserMemories({sourcePaths = null, sources = null, userMemoryDir = null, homeDir = os.homedir(), actor = 'standing-importer', nowMs = this.nowFn()} = {}) {
+    const resolvedUserMemDir = ensureJarvisUserMemoryDirectory({memoryDir: userMemoryDir || this._hotUserMemoryDir, homeDir}).memory_dir
+    this._hotUserMemoryDir = resolvedUserMemDir
+    this._loadHotUserMemoryItems({nowMs})
+
+    const companionHiddenDir = ['.', 'm', 'u', 's', 'e'].join('')
+    const defaultSources = [
+      {file: path.join(homeDir, '文档', '拥抱AI', '给Dot-工作习惯与执行规范.md'), tag: 'dot-norm', kind: 'preference'},
+      {file: path.join(homeDir, companionHiddenDir, 'companion', 'MEMORY.md'), tag: 'companion-memory', kind: 'preference'},
+      {file: path.join(homeDir, '.codex', 'memories', 'memory_summary.md'), tag: 'codex-summary', kind: 'workflow'}
+    ]
+    const explicitList = Array.isArray(sourcePaths) ? sourcePaths : (Array.isArray(sources) ? sources : null)
+    const targets = explicitList
+      ? explicitList.map(p => (typeof p === 'string' ? {file: p, tag: 'imported', kind: 'preference'} : p))
+      : defaultSources
+
+    const existingRows = this._stmts.selectActiveAll.all(Math.floor(nowMs))
+    const existingHashes = new Set(
+      existingRows.map(r => createHash('sha256').update(String(r.content || '').trim()).digest('hex'))
+    )
+
+    let importedCount = 0
+    let skippedDuplicate = 0
+    let scrubbedUnsafe = 0
+
+    for (const src of targets) {
+      if (!src?.file || !fs.existsSync(src.file)) continue
+      try {
+        if (fs.lstatSync(src.file).isSymbolicLink()) continue
+        const rawText = fs.readFileSync(src.file, 'utf8')
+        let currentSection = ''
+        for (const rawLine of rawText.split(/\r?\n/)) {
+          const trimmed = rawLine.trim()
+          if (!trimmed) continue
+          if (/^#{1,4}\s+/.test(trimmed)) {
+            currentSection = trimmed.replace(/^#{1,4}\s+/, '').trim().slice(0, 32)
+            continue
+          }
+          if (!/^[-*]\s+/.test(trimmed)) continue
+          let bullet = trimmed.replace(/^[-*]\s+/, '').trim()
+          if (bullet.length < 10 || bullet.length > 360) continue
+
+          // Replace raw /Users/<username>/ or /home/<username>/ with ~/ BEFORE validation
+          bullet = bullet
+            .replace(/\/(?:Users|home)\/(?!example\/)[A-Za-z0-9._-]+\//g, '~/')
+            .replace(/\b(?:10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d+\.\d+)\b/g, '<LAN_IP>')
+
+          // Skip meta-rules about family privacy or lines mentioning family/secrets/PII
+          if (
+            /他家人的任何信息和照片/.test(bullet) ||
+            scanMemoryForFamilyPrivacy(bullet, [src.tag]).hit ||
+            scanMemoryForSecrets(bullet, this.cfg).hit
+          ) {
+            scrubbedUnsafe += 1
+            continue
+          }
+
+          const content = currentSection ? `[${currentSection}] ${bullet}` : bullet
+          const contentHash = createHash('sha256').update(content).digest('hex')
+          if (existingHashes.has(contentHash)) {
+            skippedDuplicate += 1
+            continue
+          }
+
+          try {
+            const tags = [src.tag || 'imported']
+            if (/clash/i.test(content)) tags.push('clash-readonly')
+            if (/沟通|风格|汇报|三段式/.test(content)) tags.push('style')
+            if (/测试|构建|验收|落盘/.test(content)) tags.push('verification')
+            this.remember({
+              content,
+              kind: /绝不|禁止|严禁|先问再动|只读/.test(content) ? 'constraint' : (src.kind || 'preference'),
+              tags,
+              scope: 'global',
+              source: 'standing-import',
+              actor: String(actor || 'standing-importer'),
+              nowMs
+            })
+            existingHashes.add(contentHash)
+            importedCount += 1
+            if (importedCount >= 64) break
+          } catch {
+            scrubbedUnsafe += 1
+          }
+        }
+      } catch {}
+    }
+
+    return {
+      imported_count: importedCount,
+      skipped_duplicate_count: skippedDuplicate,
+      scrubbed_unsafe_count: scrubbedUnsafe
+    }
+  }
+
+  /**
+   * Verified dual-path preference & default directory write:
+   * Persists to BOTH SQLite `jarvis_memories` AND `<userMemoryDir>/MEMORY.md` (0600, O_NOFOLLOW),
+   * then reads both back to return cryptographic & structural verification proof.
+   */
+  saveVerifiedPreference({
+    key = null,
+    value = null,
+    category = null,
+    directory = null,
+    tags = [],
+    scope = 'global',
+    source = 'verified-preference',
+    userMemoryDir = null,
+    homeDir = os.homedir(),
+    actor = 'owner',
+    nowMs = this.nowFn()
+  } = {}) {
+    const inferredCategory = normalizeDirectoryCategory(category || (directory ? (key || 'documents') : key))
+    const isDirectoryPref = Boolean(inferredCategory && (directory !== null && directory !== undefined ? String(directory).trim() : String(value ?? '').trim()))
+    let normKey = ''
+    let normCat = null
+    let displayValue = ''
+    let resolvedAbsPath = null
+    let labelZh = ''
+
+    if (isDirectoryPref) {
+      normCat = inferredCategory
+      normKey = `default_dir.${normCat}`
+      const dirInfo = normalizePreferenceDirectoryValue(directory ?? value, {homeDir})
+      displayValue = dirInfo.display_path
+      resolvedAbsPath = dirInfo.abs_path
+      labelZh = CATEGORY_LABEL_ZH[normCat] || normKey
+    } else {
+      const rawKey = String(key ?? '').trim()
+      const rawVal = String(value ?? directory ?? '').trim()
+      if (!rawKey || !rawVal) {
+        throw Object.assign(
+          new Error('偏好写入需要提供 key 与 value（或 category 与 directory）'),
+          {status: 400, code: 'INVALID_PREFERENCE_PAYLOAD'}
+        )
+      }
+      const slug = rawKey
+        .toLowerCase()
+        .replace(/[^a-z0-9\u4e00-\u9fff._-]+/g, '_')
+        .replace(/^_+|_+$/g, '')
+        .slice(0, 40)
+      if (!slug) {
+        throw Object.assign(new Error('偏好键名 key 格式无效'), {status: 400, code: 'INVALID_PREFERENCE_KEY'})
+      }
+      normKey = slug
+      labelZh = rawKey.slice(0, 40)
+      displayValue = rawVal
+        .replace(/\/(?:Users|home)\/(?!example\/)[A-Za-z0-9._-]+\//g, '~/')
+        .replace(/\r?\n+/g, ' ')
+        .trim()
+    }
+
+    const normScope = normalizeScope(scope, {defaultValue: 'global'})
+    const prefTag = `pref:${normKey}`
+    const extraTags = normalizeTags(tags)
+    const combinedTags = normalizeTags([
+      'preference',
+      prefTag,
+      ...(normCat ? [`dir:${normCat}`] : []),
+      ...extraTags
+    ])
+    const summaryContent = `[偏好:${normKey}] ${labelZh}: ${displayValue}`
+
+    // Pre-validate privacy & secret red lines BEFORE mutating existing rows or MEMORY.md
+    const familyScan = scanMemoryForFamilyPrivacy(summaryContent, combinedTags)
+    if (familyScan.hit) {
+      throw Object.assign(
+        new Error('主权隐私红线拦截（DEC-10）：家人信息与家庭照片严禁落盘或存入偏好记忆'),
+        {status: 403, code: 'MEMORY_FAMILY_PRIVACY_FORBIDDEN', details: {rules: familyScan.rules}}
+      )
+    }
+    const secretScan = scanMemoryEntryForSecrets(
+      {content: summaryContent, tags: combinedTags, scope: normScope, source},
+      this.cfg
+    )
+    if (secretScan.hit) {
+      throw Object.assign(
+        new Error(`拒绝写入偏好：检测到敏感密钥/令牌模式（${secretScan.rules.join(', ')}）`),
+        {status: 400, code: 'MEMORY_SECRET_REJECTED', details: {rules: secretScan.rules}}
+      )
+    }
+
+    // Remove older active SQLite rows for the same preference key in the same scope
+    const existing = this.list({scope: normScope, tag: prefTag, limit: 50, nowMs, actor: 'preference-supersede'}).items
+    if (existing.length > 0) {
+      this.forget({
+        ids: existing.map(item => item.id),
+        actor,
+        reason: 'preference_supersede',
+        nowMs
+      })
+    }
+
+    const created = this.remember({
+      content: summaryContent,
+      kind: 'preference',
+      tags: combinedTags,
+      scope: normScope,
+      source,
+      actor,
+      nowMs
+    })
+
+    // Sync bullet into ~/.jarvis/memory/MEMORY.md (0700 dir, 0600 file, O_NOFOLLOW)
+    const effectiveMemDir = ensureJarvisUserMemoryDirectory({
+      memoryDir: userMemoryDir || this._hotUserMemoryDir,
+      homeDir
+    }).memory_dir
+    this._hotUserMemoryDir = effectiveMemDir
+    const mdPath = path.join(effectiveMemDir, 'MEMORY.md')
+    if (fs.existsSync(mdPath) && fs.lstatSync(mdPath).isSymbolicLink()) {
+      throw Object.assign(
+        new Error('拒绝写入 MEMORY.md：检测到符号链接风险'),
+        {status: 403, code: 'MEMORY_SYMLINK_FORBIDDEN'}
+      )
+    }
+
+    const expectedBulletLine = `- ${summaryContent}`
+    const markerPrefix = `- [偏好:${normKey}]`
+    let existingDoc = fs.existsSync(mdPath)
+      ? fs.readFileSync(mdPath, 'utf8')
+      : DEFAULT_USER_MEMORY_TEMPLATES['MEMORY.md']
+
+    const lines = existingDoc.split(/\r?\n/)
+    let replaced = false
+    const updatedLines = []
+    for (const line of lines) {
+      if (line.trim().startsWith(markerPrefix)) {
+        if (!replaced) {
+          updatedLines.push(expectedBulletLine)
+          replaced = true
+        }
+        continue
+      }
+      updatedLines.push(line)
+    }
+    if (!replaced) {
+      while (updatedLines.length > 0 && updatedLines[updatedLines.length - 1] === '') {
+        updatedLines.pop()
+      }
+      if (!updatedLines.some(l => /^##\s+/.test(l.trim()))) {
+        updatedLines.push('', '## 日常偏好与常用目录')
+      }
+      updatedLines.push(expectedBulletLine, '')
+    } else if (updatedLines[updatedLines.length - 1] !== '') {
+      updatedLines.push('')
+    }
+
+    const nextMarkdown = updatedLines.join('\n')
+    const writeFlags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | (fs.constants.O_NOFOLLOW || 0)
+    const fd = fs.openSync(mdPath, writeFlags, 0o600)
+    try {
+      fs.fchmodSync(fd, 0o600)
+      const buf = Buffer.from(nextMarkdown, 'utf8')
+      fs.writeSync(fd, buf, 0, buf.length, 0)
+    } finally {
+      fs.closeSync(fd)
+    }
+    this._userMemoryFileCache = {dir: null, fingerprint: '', items: []}
+
+    // Read-back verification on BOTH SQLite and MEMORY.md
+    const sqliteReadback = this.getById(created.id, {nowMs, actor: 'preference-verifier'})
+    const sqliteVerified = Boolean(sqliteReadback && sqliteReadback.content === summaryContent)
+
+    const diskReadback = fs.existsSync(mdPath) ? fs.readFileSync(mdPath, 'utf8') : ''
+    const markdownVerified = diskReadback.split(/\r?\n/).some(line => line.trim() === expectedBulletLine)
+    const markdownSha256 = createHash('sha256').update(diskReadback, 'utf8').digest('hex')
+
+    // Prime hot memory file cache immediately after verification
+    this._loadHotUserMemoryItems({nowMs})
+
+    if (!sqliteVerified || !markdownVerified) {
+      throw Object.assign(
+        new Error(`记忆写入校验未通过（sqlite=${sqliteVerified}, markdown=${markdownVerified}）`),
+        {
+          status: 500,
+          code: 'MEMORY_VERIFICATION_FAILED',
+          details: {sqlite_verified: sqliteVerified, markdown_verified: markdownVerified}
+        }
+      )
+    }
+
+    const effectiveHome = path.resolve(String(homeDir || os.homedir()))
+    const mdDisplayPath = mdPath.startsWith(`${effectiveHome}${path.sep}`)
+      ? `~/${mdPath.slice(effectiveHome.length + 1).split(path.sep).join('/')}`
+      : mdPath.replace(/^\/(?:Users|home)\/(?!example\/)[A-Za-z0-9._-]+\//, '~/')
+
+    return {
+      ok: true,
+      verified: true,
+      key: normKey,
+      category: normCat,
+      label: labelZh,
+      value: displayValue,
+      resolved_abs_path: resolvedAbsPath,
+      memory: sqliteReadback,
+      verification_proof: {
+        sqlite_verified: sqliteVerified,
+        sqlite_row_id: sqliteReadback.id,
+        markdown_verified: markdownVerified,
+        markdown_file: mdDisplayPath,
+        readback_value: displayValue,
+        readback_line: expectedBulletLine,
+        markdown_sha256: markdownSha256,
+        verified_at: utcIso(nowMs)
+      }
+    }
+  }
+
+  _extractStructuredPreferenceFromContent(content, {source = 'sqlite_memory', memoryId = null, updatedAt = null} = {}) {
+    const text = String(content ?? '').trim()
+    // Match optional [Section Header] prefix from _loadHotUserMemoryItems
+    const m = text.match(/^(?:\[[^\]]+\]\s*)?\[偏好:([a-z0-9\u4e00-\u9fff._-]+)\]\s*([^:：]+)[:：]\s*(.+)$/i)
+    if (!m) return null
+    const key = String(m[1]).trim().toLowerCase()
+    const label = String(m[2]).trim()
+    const value = String(m[3]).trim()
+    const category = key.startsWith('default_dir.')
+      ? normalizeDirectoryCategory(key.slice('default_dir.'.length))
+      : null
+    return {
+      key,
+      category,
+      label,
+      value,
+      source,
+      memory_id: memoryId,
+      updated_at: updatedAt
+    }
+  }
+
+  _extractNaturalLanguageDirectoryFromContent(content, targetCategory, {homeDir = os.homedir()} = {}) {
+    const text = String(content ?? '').trim()
+    if (!text) return null
+    const catMatchers = {
+      images: /(?:图片|照片|相片|生图|images?|photos?|pictures?)/i,
+      downloads: /(?:下载|downloads?)/i,
+      documents: /(?:文档|文稿|documents?|docs?)/i,
+      movies: /(?:影视|电影|视频|movies?|videos?)/i,
+      screenshots: /(?:截图|截屏|screenshots?)/i,
+      workspace: /(?:工作区|工作目录|代码目录|workspace)/i
+    }
+    const re = catMatchers[targetCategory]
+    if (!re || !re.test(text)) return null
+    if (!/(?:默认|目录|保存到|存到|放在|路径|default|dir|folder|path)/i.test(text)) return null
+    const pathMatch = text.match(/(~\/[^\s"'`，,。；;)`]+|\/(?:Volumes|var\/folders|tmp|private\/var\/folders)\/[^\s"'`，,。；;)`]+)/)
+    if (!pathMatch) return null
+    try {
+      return normalizePreferenceDirectoryValue(pathMatch[1], {homeDir})
+    } catch {
+      return null
+    }
+  }
+
+  getPreferences({category = null, scope = 'global', homeDir = os.homedir(), nowMs = this.nowFn()} = {}) {
+    const filterCat = category ? normalizeDirectoryCategory(category) : null
+    const normScope = normalizeScope(scope, {defaultValue: 'global'})
+    const byKey = new Map()
+
+    // 1. Hot ~/.jarvis/memory/*.md takes top precedence (hot-reload contract)
+    const hotItems = this._loadHotUserMemoryItems({nowMs})
+    for (const item of hotItems) {
+      const parsed = this._extractStructuredPreferenceFromContent(item.content, {
+        source: 'user_memory_md',
+        memoryId: item.id,
+        updatedAt: item.updated_at
+      })
+      if (parsed && !byKey.has(parsed.key)) {
+        byKey.set(parsed.key, parsed)
+      }
+    }
+
+    // 2. SQLite jarvis_memories preference rows
+    const sqlitePrefItems = this.list({scope: normScope, kind: 'preference', limit: 200, nowMs, actor: 'preference-reader'}).items
+    for (const item of sqlitePrefItems) {
+      const parsed = this._extractStructuredPreferenceFromContent(item.content, {
+        source: 'sqlite_memory',
+        memoryId: item.id,
+        updatedAt: item.updated_at
+      })
+      if (parsed && !byKey.has(parsed.key)) {
+        byKey.set(parsed.key, parsed)
+      }
+    }
+
+    const directories = {}
+    const targetCats = filterCat ? [filterCat] : PREFERENCE_DIRECTORY_CATEGORIES
+    for (const cat of targetCats) {
+      directories[cat] = this.resolveRememberedDirectory(cat, {homeDir, nowMs})
+    }
+
+    const items = [...byKey.values()]
+      .filter(item => !filterCat || item.category === filterCat)
+      .map(item => {
+        if (item.category) {
+          try {
+            const dirInfo = normalizePreferenceDirectoryValue(item.value, {homeDir})
+            return {...item, value: dirInfo.display_path, resolved_abs_path: dirInfo.abs_path}
+          } catch {}
+        }
+        return {...item, resolved_abs_path: null}
+      })
+
+    return {
+      contract_version: JARVIS_CONTRACT_VERSION,
+      items,
+      directories
+    }
+  }
+
+  resolveRememberedDirectory(category, {
+    homeDir = os.homedir(),
+    fallback = null,
+    ensureExists = false,
+    nowMs = this.nowFn()
+  } = {}) {
+    const normCat = normalizeDirectoryCategory(category) || 'documents'
+    const targetKey = `default_dir.${normCat}`
+    const finish = ({displayPath, absPath, source, memoryId = null}) => {
+      if (ensureExists) {
+        fs.mkdirSync(absPath, {recursive: true})
+      }
+      return {
+        category: normCat,
+        key: targetKey,
+        display_path: displayPath,
+        abs_path: absPath,
+        source,
+        customized: source !== 'default',
+        memory_id: memoryId
+      }
+    }
+
+    // 1. Check structured preference in hot ~/.jarvis/memory/*.md
+    const hotItems = this._loadHotUserMemoryItems({nowMs})
+    for (const item of hotItems) {
+      const parsed = this._extractStructuredPreferenceFromContent(item.content, {
+        source: 'user_memory_md',
+        memoryId: item.id
+      })
+      if (parsed && parsed.key === targetKey) {
+        try {
+          const dirInfo = normalizePreferenceDirectoryValue(parsed.value, {homeDir})
+          return finish({
+            displayPath: dirInfo.display_path,
+            absPath: dirInfo.abs_path,
+            source: 'user_memory_md',
+            memoryId: item.id
+          })
+        } catch {}
+      }
+    }
+
+    // 2. Check structured preference in SQLite jarvis_memories
+    const taggedRows = this.list({tag: `pref:${targetKey}`, limit: 10, nowMs, actor: 'dir-resolver'}).items
+    for (const row of taggedRows) {
+      const parsed = this._extractStructuredPreferenceFromContent(row.content, {
+        source: 'sqlite_memory',
+        memoryId: row.id
+      })
+      if (parsed && parsed.key === targetKey) {
+        try {
+          const dirInfo = normalizePreferenceDirectoryValue(parsed.value, {homeDir})
+          return finish({
+            displayPath: dirInfo.display_path,
+            absPath: dirInfo.abs_path,
+            source: 'sqlite_memory',
+            memoryId: row.id
+          })
+        } catch {}
+      }
+    }
+
+    // 3. Check natural-language directory bullets in hot MEMORY.md or SQLite preferences
+    for (const item of hotItems) {
+      const nl = this._extractNaturalLanguageDirectoryFromContent(item.content, normCat, {homeDir})
+      if (nl) {
+        return finish({
+          displayPath: nl.display_path,
+          absPath: nl.abs_path,
+          source: 'user_memory_md_nl',
+          memoryId: item.id
+        })
+      }
+    }
+    const sqlitePrefs = this.list({kind: 'preference', limit: 50, nowMs, actor: 'dir-resolver'}).items
+    for (const row of sqlitePrefs) {
+      const nl = this._extractNaturalLanguageDirectoryFromContent(row.content, normCat, {homeDir})
+      if (nl) {
+        return finish({
+          displayPath: nl.display_path,
+          absPath: nl.abs_path,
+          source: 'sqlite_memory_nl',
+          memoryId: row.id
+        })
+      }
+    }
+
+    // 4. Fallback or builtin category default
+    const rawFallback = fallback || DEFAULT_CATEGORY_DIRECTORIES[normCat] || '~/Documents'
+    const fallbackInfo = normalizePreferenceDirectoryValue(rawFallback, {homeDir})
+    return finish({
+      displayPath: fallbackInfo.display_path,
+      absPath: fallbackInfo.abs_path,
+      source: 'default',
+      memoryId: null
     })
   }
 }

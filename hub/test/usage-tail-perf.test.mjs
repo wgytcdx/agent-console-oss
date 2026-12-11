@@ -663,6 +663,7 @@ exit 1
     agyBinary: fakeAgy,
     agyHomeDir: fakeHome,
     agyAccount: 'ultra-test@example.com',
+    allowProbeInCi: true,
     nowFn: () => clockMs
   })
   src.fetchLiveQuotas = async () => []

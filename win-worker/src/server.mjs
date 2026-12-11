@@ -1,8 +1,9 @@
 import http from 'node:http'
+import https from 'node:https'
 import fs from 'node:fs'
 import path from 'node:path'
 import {createHash,randomUUID} from 'node:crypto'
-import {bearerAuthorized,fail,now,redactWorkerText,validateBindHost,WORKER_VERSION} from './config.mjs'
+import {assertSafeWorkerTaskId,bearerAuthorized,fail,isTailscaleIp,now,redactWorkerText,validateBindHost,WORKER_VERSION} from './config.mjs'
 import {collectWorkerHealth} from './health.mjs'
 import {checkDeliverableGate,collectRepoArtifacts,prepareTaskWorkspace,readDeliverablePayloads,scanDirRel,workspacePaths} from './workspace.mjs'
 import {installRemoteRepository} from './repository-sync.mjs'
@@ -34,10 +35,12 @@ async function readJsonBody(req,maxBytes=4*1024*1024) {
 function defaultPostHubJson(urlStr,token,body,{timeoutMs=15000}={}) {
   return new Promise((resolve,reject)=>{
     const u=new URL(urlStr)
+    const isHttps=u.protocol==='https:'
+    const transport=isHttps ? https : http
     const payload=Buffer.from(JSON.stringify(body),'utf8')
-    const req=http.request({
+    const req=transport.request({
       host:u.hostname,
-      port:Number(u.port) || 80,
+      port:Number(u.port) || (isHttps ? 443 : 80),
       path:u.pathname+u.search,
       method:'POST',
       timeout:timeoutMs,
@@ -48,8 +51,13 @@ function defaultPostHubJson(urlStr,token,body,{timeoutMs=15000}={}) {
         'User-Agent':`agent-console-win-worker/${WORKER_VERSION}`
       }
     },res=>{
+      let total=0
+      const maxRespBytes=4*1024*1024
       const chunks=[]
-      res.on('data',c=>chunks.push(c))
+      res.on('data',c=>{
+        total+=c.length
+        if(total<=maxRespBytes) chunks.push(c)
+      })
       res.on('end',()=>{
         const text=Buffer.concat(chunks).toString('utf8')
         let data={}
@@ -62,6 +70,32 @@ function defaultPostHubJson(urlStr,token,body,{timeoutMs=15000}={}) {
     req.write(payload)
     req.end()
   })
+}
+
+export function resolveSafeHubCallbackBase(rawCallbackUrl,cfg={}) {
+  const fallback=typeof cfg?.hubUrl==='string' ? cfg.hubUrl.trim().replace(/\/+$/,'') : ''
+  const candidate=typeof rawCallbackUrl==='string' ? rawCallbackUrl.trim().replace(/\/+$/,'') : ''
+  if(!candidate) return fallback
+  let u
+  try {u=new URL(candidate)} catch {return fallback}
+  if((u.protocol!=='http:' && u.protocol!=='https:') || u.username || u.password) return fallback
+  let fallbackOrigin=''
+  if(fallback) {
+    try {fallbackOrigin=new URL(fallback).origin} catch {}
+  }
+  const host=u.hostname
+  const loopbackOk=cfg?.allowLoopbackTest===true &&
+    (host==='127.0.0.1' || host==='localhost' || host==='::1' || host==='[::1]')
+  // When cfg.hubUrl is configured, lock callback origin to fallbackOrigin (or explicit loopback test mode)
+  // so a tampered hub_callback_url can NEVER exfiltrate cfg.token to another Tailscale host/port.
+  const allowedByPolicy=fallbackOrigin
+    ? (u.origin===fallbackOrigin || loopbackOk)
+    : (isTailscaleIp(host) || loopbackOk)
+  if(allowedByPolicy) {
+    const cleanPath=u.pathname==='/' ? '' : u.pathname.replace(/\/+$/,'')
+    return `${u.origin}${cleanPath}`
+  }
+  return fallback
 }
 
 export class WinWorkerServer {
@@ -215,8 +249,9 @@ export class WinWorkerServer {
   }
 
   async executeDispatchedTask(payload,ctl) {
-    const {task_id:taskId,run_id:runId}=payload
-    const hubBase=(payload.hub_callback_url || this.cfg.hubUrl || '').replace(/\/+$/,'')
+    const taskId=assertSafeWorkerTaskId(payload.task_id)
+    const {run_id:runId}=payload
+    const hubBase=resolveSafeHubCallbackBase(payload.hub_callback_url,this.cfg)
     const logBuf=[]
     let lastFlush=0
     const flushLogs=async(force=false)=>{
@@ -429,7 +464,7 @@ export class WinWorkerServer {
     }
     const statusMatch=url.pathname.match(/^\/worker\/tasks\/([^/]+)\/status$/)
     if(statusMatch && req.method==='GET') {
-      const taskId=decodeURIComponent(statusMatch[1])
+      const taskId=assertSafeWorkerTaskId(decodeURIComponent(statusMatch[1]))
       const active=this.activeJobs.get(taskId)
       if(active) {
         return {
@@ -458,9 +493,10 @@ export class WinWorkerServer {
     const syncRepository=url.pathname==='/worker/tasks/run-with-repository'
     if((url.pathname==='/worker/tasks/run' || syncRepository) && req.method==='POST') {
       const data=await readJsonBody(req,(syncRepository ? 96 : 76)*1024*1024)
-      const taskId=String(data.task_id || '').trim()
+      const rawTaskId=String(data.task_id || '').trim()
       const runId=String(data.run_id || '').trim()
-      if(!taskId || !runId || !data.assignee) fail('缺少必填字段 task_id / run_id / assignee',400,'invalid_dispatch_payload')
+      if(!rawTaskId || !runId || !data.assignee) fail('缺少必填字段 task_id / run_id / assignee',400,'invalid_dispatch_payload')
+      const taskId=assertSafeWorkerTaskId(rawTaskId)
       if(this.activeJobs.has(taskId)) {
         return {status:409,body:{accepted:false,error:'任务已在 Win 节点执行中，拒绝重复派单',code:'duplicate_task_run'}}
       }
@@ -494,7 +530,7 @@ export class WinWorkerServer {
     }
     const stopMatch=url.pathname.match(/^\/worker\/tasks\/([^/]+)\/stop$/)
     if(stopMatch && req.method==='POST') {
-      const taskId=decodeURIComponent(stopMatch[1])
+      const taskId=assertSafeWorkerTaskId(decodeURIComponent(stopMatch[1]))
       const job=this.activeJobs.get(taskId)
       if(job) {
         job.stopReason='hub_stop'
@@ -505,7 +541,7 @@ export class WinWorkerServer {
     }
     const relMatch=url.pathname.match(/^\/worker\/tasks\/([^/]+)\/release$/)
     if(relMatch && req.method==='POST') {
-      const taskId=decodeURIComponent(relMatch[1])
+      const taskId=assertSafeWorkerTaskId(decodeURIComponent(relMatch[1]))
       const data=await readJsonBody(req,2*1024*1024)
       const resRel=await runWinReleasePipeline(this.cfg,{...data,task_id:taskId},{
         ...(this.releaseExecRunner ? {execRunner:this.releaseExecRunner} : {})

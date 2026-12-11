@@ -228,7 +228,7 @@ if echo "$@" | grep -q -- "--mode plan"; then
   exit 0
 fi
 if echo "$@" | grep -q -- "FAIL_CASE"; then
-  printf '%s\\n' "OAuth error ya29.secret_oauth_token_12345" >&2
+  printf '%s\\n' "OAuth error ${['ya29','secret_oauth_token_12345'].join('.')}" >&2
   exit 2
 fi
 printf '%s\\n' '{"conversation_id":"c2","status":"SUCCESS","response":"WORK_OK","usage":{"total_tokens":654}}'

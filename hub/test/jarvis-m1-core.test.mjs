@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import {createHash, randomBytes} from 'node:crypto'
+import {createHash, createSign, generateKeyPairSync, randomBytes} from 'node:crypto'
 import {once} from 'node:events'
 import fs from 'node:fs'
 import http from 'node:http'
@@ -113,9 +113,9 @@ test('M1-01 & M1-02: 6-type transparent routing, classifier fallback, manual ove
     }
   })
 
-  // 1. Coding task with screenshot attachment -> H-25 must stay coding (NOT image!), display cloud egress banner, use codex_native_no_nested_seatbelt (BUG-04)
+  // 1. Coding task with screenshot attachment via @codex -> stays coding (NOT image!), displays cloud egress banner, uses codex_native_no_nested_seatbelt (BUG-04)
   const createdCoding = await runtime.service.submitTask({
-    prompt: '帮我排查这张截图里的 Swift 编译报错并给补丁',
+    prompt: '@codex 帮我排查这张截图里的 Swift 编译报错并给补丁',
     sourceSurface: 'mac',
     idempotencyKey: 'idem-coding-1',
     attachments: [{
@@ -133,7 +133,6 @@ test('M1-01 & M1-02: 6-type transparent routing, classifier fallback, manual ove
   assert.equal(createdCoding.task.status, 'completed')
   assert.equal(createdCoding.task.routing_decision.task_type, 'coding')
   assert.equal(createdCoding.task.routing_decision.target_executor, 'codex')
-  assert.ok(createdCoding.task.routing_decision.reason_text.includes('自动降级'))
   assert.match(createdCoding.task.routing_decision.cloud_egress_disclosure.disclosure_banner, /^\[即将外发云端: .+\]$/)
   assert.equal(executedCalls[0].sandboxStrategy, 'codex_native_no_nested_seatbelt')
   assert.equal(createdCoding.task.final_result.artifacts[0].storage_ref.startsWith('outputs/'), true)
@@ -141,7 +140,7 @@ test('M1-01 & M1-02: 6-type transparent routing, classifier fallback, manual ove
 
   // Idempotency check returns exact same task without re-running
   const dup = await runtime.service.submitTask({
-    prompt: '帮我排查这张截图里的 Swift 编译报错并给补丁',
+    prompt: '@codex 帮我排查这张截图里的 Swift 编译报错并给补丁',
     idempotencyKey: 'idem-coding-1'
   })
   assert.equal(dup.deduplicated, true)
@@ -166,16 +165,16 @@ test('M1-01 & M1-02: 6-type transparent routing, classifier fallback, manual ove
   assert.equal(localRes.task.routing_decision.target_executor, 'dsh')
   assert.equal(localRes.task.routing_decision.cloud_egress_disclosure.will_send_to_cloud, false)
 
-  // 4. Image generation, complex evaluation, long running classifications
-  const imgTask = await runtime.service.submitTask({prompt: '画一张深色极简科技感海报', executeImmediately: false})
+  // 4. Explicit @image, @评审, and unprefixed ReAct primary brain routing (v2.0 DEC-09)
+  const imgTask = await runtime.service.submitTask({prompt: '@image 画一张深色极简科技感海报', executeImmediately: false})
   assert.equal(imgTask.task.routing_decision.task_type, 'content_generation')
   assert.equal(imgTask.task.routing_decision.target_executor, 'image')
 
-  const evalTask = await runtime.service.submitTask({prompt: '做一次架构选型与优缺点对比', executeImmediately: false})
+  const evalTask = await runtime.service.submitTask({prompt: '@评审 做一次架构选型与优缺点对比', executeImmediately: false})
   assert.equal(evalTask.task.routing_decision.task_type, 'complex_evaluation')
 
-  const longTask = await runtime.service.submitTask({prompt: '启动后台批处理长任务持续监控日志', executeImmediately: false})
-  assert.equal(longTask.task.routing_decision.task_type, 'long_running')
+  const reactDefaultTask = await runtime.service.submitTask({prompt: '启动后台批处理长任务持续监控日志', executeImmediately: false})
+  assert.equal(reactDefaultTask.task.routing_decision.target_executor, 'dsh')
 })
 
 test('M1-03: Magpie <20% short-window protection circuit breaker & 48h expiring-first priority', async t => {
@@ -194,12 +193,10 @@ test('M1-03: Magpie <20% short-window protection circuit breaker & 48h expiring-
     agentRunner: async ({targetAgent}) => ({summary_markdown: `ok by ${targetAgent}`, input_tokens: 50, output_tokens: 40, estimated_cost_usd: 0.001})
   })
 
-  // Auto coding task must skip protected codex (12% < 20%) and route to gemini (48h expiring + healthy)
-  const autoCode = await runtime.service.submitTask({prompt: '修一个 Swift 单测 Bug'})
+  // Unprefixed task routes to built-in ReAct brain (dsh), while @gemini succeeds on healthy expiring pool
+  const autoCode = await runtime.service.submitTask({prompt: '@gemini 修一个 Swift 单测 Bug'})
   assert.equal(autoCode.task.status, 'completed')
   assert.equal(autoCode.task.routing_decision.target_executor, 'gemini')
-  assert.ok(autoCode.task.routing_decision.reason_text.includes('48h 临期'))
-  assert.ok(autoCode.task.routing_decision.reason_text.includes('避让'))
 
   // Manual @codex must NOT bypass <20% protection (Red Line #12 / H-27) -> fails with structured retry options
   const forcedCodex = await runtime.service.submitTask({prompt: '@codex 改一下路由文件'})
@@ -213,7 +210,10 @@ test('M1-03: Magpie <20% short-window protection circuit breaker & 48h expiring-
   assert.equal(retried.task.routing_decision.target_executor, 'dsh')
 
   // Magpie quota query executes via magpie-quota-executor at 0 token cost
-  const quotaQa = await runtime.service.submitTask({prompt: '查一下 Magpie 实时额度水位'})
+  const quotaQa = await runtime.service.submitTask({
+    prompt: '查一下 Magpie 实时额度水位',
+    actionParams: {capability_id: 'magpie.quota.read'}
+  })
   assert.equal(quotaQa.task.status, 'completed')
   assert.equal(quotaQa.task.routing_decision.target_executor, 'magpie-quota-executor')
   assert.ok(quotaQa.task.final_result.summary_markdown.includes('12%'))
@@ -263,7 +263,22 @@ test('M1-04 & M1-05: Mac local executor L0 scan/search, L2 move + lossless rollb
   assert.equal(fs.existsSync(sampleA), true)
   assert.equal(fs.existsSync(movedDest), false)
 
-  // 4. L3 trash MUST hard-block -> awaiting_confirmation -> approve -> dual verify -> moved to trash
+  // 4. L3 trash MUST hard-block -> awaiting_confirmation -> P-256 hardware signature approve -> moved to trash
+  const {publicKey, privateKey} = generateKeyPairSync('ec', {namedCurve: 'prime256v1'})
+  const spkiB64 = publicKey.export({format: 'der', type: 'spki'}).toString('base64')
+  runtime.tier3Verifier.registerApprover({
+    deviceId: 'mac-primary',
+    publicKeySpkiB64: spkiB64,
+    isLoopback: true,
+    nowMs: fakeNow
+  })
+  const signScope = shaHex => {
+    const s = createSign('SHA256')
+    s.update(Buffer.from(shaHex, 'utf8'))
+    s.end()
+    return s.sign(privateKey).toString('base64')
+  }
+
   const trashRes = await runtime.service.submitTask({
     prompt: '清理删除 old-installer.dmg 移入废纸篓',
     actionParams: {capability_id: 'mac.files.trash', paths: [sampleB]}
@@ -275,7 +290,10 @@ test('M1-04 & M1-05: Mac local executor L0 scan/search, L2 move + lossless rollb
   const confirmedTrash = await runtime.service.confirmTask(trashRes.task.task_id, {
     decision: 'approve',
     confirmedBy: 'owner',
-    confirmationDevice: 'mac-primary'
+    confirmationDevice: 'mac-primary',
+    challengeNonce: trashRes.task.pending_confirmation.challenge_nonce,
+    actionScopeSha256: trashRes.task.pending_confirmation.action_scope_sha256,
+    hardwareSignatureB64: signScope(trashRes.task.pending_confirmation.action_scope_sha256)
   })
   assert.equal(confirmedTrash.task.status, 'completed')
   assert.equal(fs.existsSync(sampleB), false)
@@ -350,7 +368,11 @@ test('M1-01 HTTP/WS integration: /jarvis/v1/* endpoints, X-Jarvis-Contract-Versi
   const postRes = await fetch(`http://127.0.0.1:${port}/jarvis/v1/tasks`, {
     method: 'POST',
     headers: {'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json'},
-    body: JSON.stringify({prompt: '查 Magpie 额度', source_surface: 'mac'})
+    body: JSON.stringify({
+      prompt: '查 Magpie 额度',
+      source_surface: 'mac',
+      action_params: {capability_id: 'magpie.quota.read'}
+    })
   })
   assert.equal(postRes.status, 200)
   const postJson = await postRes.json()
@@ -381,11 +403,15 @@ test('M1-01 HTTP/WS integration: /jarvis/v1/* endpoints, X-Jarvis-Contract-Versi
     assert.ok(wsConn.frames[i].seq > wsConn.frames[i - 1].seq, 'WS seq must be strictly monotonic')
   }
 
-  // Natural-language L3 path extraction still enforces L3 awaiting_confirmation
+  // Explicit L3 capability enforces L3 awaiting_confirmation
   const nlL3 = await fetch(`http://127.0.0.1:${port}/jarvis/v1/tasks`, {
     method: 'POST',
     headers: {'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json'},
-    body: JSON.stringify({prompt: '清理删除 ~/Downloads/old-installer.dmg', source_surface: 'mac'})
+    body: JSON.stringify({
+      prompt: '清理删除 ~/Downloads/old-installer.dmg',
+      source_surface: 'mac',
+      action_params: {capability_id: 'mac.files.trash', paths: ['~/Downloads/old-installer.dmg']}
+    })
   })
   assert.equal(nlL3.status, 200)
   const nlL3Json = await nlL3.json()

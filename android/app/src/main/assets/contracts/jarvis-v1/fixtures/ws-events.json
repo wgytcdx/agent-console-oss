@@ -37,7 +37,23 @@
     "payload": {
       "status": "awaiting_confirmation",
       "risk_level": "L3",
-      "confirmation_id": "cfm-004-l3"
+      "confirmation_id": "cfm-004-l3",
+      "taint_level": "T0",
+      "requires_hardware_signature": true,
+      "challenge_nonce": "sep-nonce-004-l3-20261210",
+      "structured_cards": [
+        {
+          "card_type": "tiered_approval_card",
+          "card_id": "card-cfm-004-l3",
+          "confirmation_id": "cfm-004-l3",
+          "risk_level": "L3",
+          "tier": 3,
+          "title": "Tier-3 硬件指纹核身确认",
+          "requires_hardware_signature": true,
+          "challenge_nonce": "sep-nonce-004-l3-20261210",
+          "action_scope_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        }
+      ]
     }
   },
   {

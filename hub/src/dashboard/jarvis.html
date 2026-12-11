@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="zh-CN" data-jarvis-standalone="1" data-mode="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Jarvis · 常驻本地总管家</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="apple-touch-icon" href="/favicon.svg">
+<link rel="stylesheet" href="/jarvis-m1.css">
+<link rel="stylesheet" href="/jarvis-standalone.css">
+<script type="module" src="/jarvis-m1.js"></script>
+</head>
+<body class="jsa-body">
+  <header class="jsa-topbar" role="banner">
+    <div class="jsa-topbar-left">
+      <button type="button" id="jsa-sidebar-toggle" class="jsa-icon-btn" aria-label="展开或收起对话列表" aria-expanded="true" title="展开或收起对话列表">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg>
+      </button>
+      <a href="/jarvis" class="jsa-brand" id="jsa-brand" title="Jarvis 常驻本地总管家">
+        <span class="jsa-brand-emblem" id="jsa-brand-emblem" aria-hidden="true"></span>
+        <span class="jsa-brand-name">Jarvis</span>
+        <span class="jsa-brand-role">总管家</span>
+      </a>
+      <span class="jsa-conn-pill is-connecting" id="jsa-conn-pill" role="status" aria-live="polite">
+        <i class="jsa-conn-dot" aria-hidden="true"></i>
+        <span id="jsa-conn-label">连接中…</span>
+      </span>
+    </div>
+
+    <nav class="jsa-nav-scroll" aria-label="Jarvis 主功能导航">
+      <div class="jsa-nav-tabs" id="jsa-nav-tabs" role="tablist">
+        <button type="button" class="jsa-nav-tab active" role="tab" aria-selected="true" data-jsa-subview="chat">对话舞台</button>
+        <button type="button" class="jsa-nav-tab" role="tab" aria-selected="false" data-jsa-subview="butler">总管家</button>
+        <button type="button" class="jsa-nav-tab" role="tab" aria-selected="false" data-jsa-subview="memory">记忆审批</button>
+        <button type="button" class="jsa-nav-tab" role="tab" aria-selected="false" data-jsa-subview="inbox">决策收件箱</button>
+        <button type="button" class="jsa-nav-tab" role="tab" aria-selected="false" data-jsa-subview="assets">设备与能力</button>
+        <button type="button" class="jsa-nav-tab" role="tab" aria-selected="false" data-jsa-subview="audit">操作审计</button>
+        <button type="button" class="jsa-nav-tab" role="tab" aria-selected="false" data-jsa-subview="quotas">额度概览</button>
+      </div>
+    </nav>
+
+    <div class="jsa-topbar-right">
+      <button type="button" id="jsa-mode-toggle" class="jsa-action-btn" title="切换深色 / 浅色外观" aria-label="切换深色或浅色外观">
+        <span id="jsa-mode-icon" aria-hidden="true"></span>
+        <span id="jsa-mode-label">深色</span>
+      </button>
+      <a href="/" class="jsa-back-link" id="jsa-back-console" title="返回智能体指挥台">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12H5"/><path d="m12 19-7-7 7-7"/></svg>
+        <span>返回指挥台</span>
+      </a>
+    </div>
+  </header>
+
+  <section id="jsa-unlock-view" class="jsa-unlock-view" hidden aria-label="连接 Jarvis 总管家">
+    <form id="jsa-unlock-form" class="jsa-unlock-card">
+      <div class="jsa-unlock-head">
+        <span class="jsa-unlock-emblem" id="jsa-unlock-emblem" aria-hidden="true"></span>
+        <div>
+          <h1>连接 Jarvis 独立工作台</h1>
+          <p class="meta">请输入本机 Hub 配对口令（与智能体指挥台共享浏览器安全会话）</p>
+        </div>
+      </div>
+      <div class="jsa-unlock-controls">
+        <input id="jsa-unlock-token" class="field" type="password" required autocomplete="off" spellcheck="false" placeholder="输入配对令牌或看板只读令牌">
+        <button id="jsa-unlock-submit" class="btn primary" type="submit">连接 Jarvis</button>
+      </div>
+      <div class="jsa-unlock-foot">
+        <p id="jsa-unlock-status" class="jsa-unlock-status" role="status" aria-live="polite"></p>
+        <a href="/" class="jsa-unlock-back">返回智能体指挥台 →</a>
+      </div>
+    </form>
+  </section>
+
+  <div id="jsa-app-shell" class="jsa-app-shell">
+    <aside class="jsa-sidebar" id="jsa-sidebar" aria-label="Jarvis 历史对话">
+      <div class="jsa-sidebar-head">
+        <button type="button" id="jsa-new-conv-btn" class="jsa-new-conv-btn">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
+          <span>新建对话</span>
+        </button>
+        <button type="button" id="jsa-refresh-convs-btn" class="jsa-icon-btn" title="刷新会话列表" aria-label="刷新会话列表">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 0 1 15-6.7L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-15 6.7L3 16"/><path d="M8 16H3v5"/></svg>
+        </button>
+      </div>
+
+      <div class="jsa-sidebar-search-wrap">
+        <svg class="jsa-search-ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input type="search" id="jsa-conv-search" class="jsa-sidebar-search" placeholder="搜索历史对话…" autocomplete="off" spellcheck="false" aria-label="搜索历史对话">
+      </div>
+
+      <div class="jsa-sidebar-filters" id="jsa-conv-filters" role="group" aria-label="按会话状态筛选">
+        <button type="button" class="jsa-filter-pill active" data-jsa-filter="all">全部 <span class="jsa-filter-n" id="jsa-cnt-all">0</span></button>
+        <button type="button" class="jsa-filter-pill" data-jsa-filter="active">进行中 <span class="jsa-filter-n" id="jsa-cnt-active">0</span></button>
+        <button type="button" class="jsa-filter-pill" data-jsa-filter="awaiting">待确认 <span class="jsa-filter-n" id="jsa-cnt-awaiting">0</span></button>
+        <button type="button" class="jsa-filter-pill" data-jsa-filter="failed">异常 <span class="jsa-filter-n" id="jsa-cnt-failed">0</span></button>
+      </div>
+
+      <div class="jsa-conv-list" id="jsa-conv-list" role="listbox" aria-label="历史对话列表">
+        <div class="jsa-conv-empty">正在加载历史对话…</div>
+      </div>
+
+      <footer class="jsa-sidebar-footer" id="jsa-sidebar-footer">
+        <div class="jsa-sf-row">
+          <span class="jsa-sf-label">总管家状态</span>
+          <span class="jsa-sf-val" id="jsa-sf-butler">同步中…</span>
+        </div>
+        <div class="jsa-sf-row">
+          <span class="jsa-sf-label">主池额度</span>
+          <span class="jsa-sf-val mono" id="jsa-sf-quota">--</span>
+        </div>
+      </footer>
+    </aside>
+
+    <div id="jsa-sidebar-backdrop" class="jsa-sidebar-backdrop" hidden></div>
+
+    <main id="task-detail" class="jsa-main" aria-label="Jarvis 独立主舞台"></main>
+  </div>
+</body>
+</html>

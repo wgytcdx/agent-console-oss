@@ -280,8 +280,14 @@ export class PtyClient extends EventEmitter {
     super()
     const normalized = typeof opts === 'string' ? { socketPath: opts } : opts
     this.socketPath = normalized.socketPath || path.join(DEFAULT_HUB_ROOT, 'data', 'run', 'pty.sock')
+    this.secretPath = normalized.secretPath
+      || process.env.PTY_DAEMON_SECRET_FILE
+      || path.join(path.dirname(this.socketPath), 'pty.secret')
+    this.authToken = normalized.authToken ?? null
     this.connectTimeoutMs = normalized.connectTimeoutMs ?? 5000
     this.requestTimeoutMs = normalized.requestTimeoutMs ?? 15000
+    this._isAuxClient = Boolean(normalized._isAuxClient)
+    this._manualDisconnect = false
 
     this._socket = null
     this._connected = false
@@ -292,6 +298,21 @@ export class PtyClient extends EventEmitter {
     this._auxClients = new Set()  // auxiliary PtyClient instances for multi-viewer same-session attaches
   }
 
+  _readAuthToken() {
+    if (typeof this.authToken === 'string' && this.authToken.trim()) {
+      return this.authToken.trim()
+    }
+    try {
+      if (this.secretPath && fs.existsSync(this.secretPath)) {
+        const st = fs.lstatSync(this.secretPath)
+        if (st.isFile() && !st.isSymbolicLink()) {
+          return fs.readFileSync(this.secretPath, 'utf8').trim()
+        }
+      }
+    } catch {}
+    return ''
+  }
+
   isConnected() {
     return this._connected && this._socket !== null && !this._socket.destroyed
   }
@@ -300,12 +321,14 @@ export class PtyClient extends EventEmitter {
     if (this.isConnected()) return this
     if (this._connecting) return this._connecting
 
+    this._manualDisconnect = false
     this._connecting = new Promise((resolve, reject) => {
       const sock = net.createConnection({ path: this.socketPath })
       let settled = false
       const timer = setTimeout(() => {
         if (!settled) {
           settled = true
+          this._connecting = null
           sock.destroy()
           reject(new Error(`timed out connecting to pty-daemon at ${this.socketPath}`))
         }
@@ -315,20 +338,71 @@ export class PtyClient extends EventEmitter {
       const decoder = new FrameDecoder(
         frame => this._handleFrame(frame),
         err => {
-          this.emit('error', err)
+          if (this.listenerCount('error') > 0) this.emit('error', err)
           sock.destroy()
         }
       )
 
       sock.once('connect', () => {
-        clearTimeout(timer)
-        settled = true
         this._socket = sock
         this._decoder = decoder
-        this._connected = true
-        this._connecting = null
-        this.emit('connect')
-        resolve(this)
+        const token = this._readAuthToken()
+        if (!token) {
+          clearTimeout(timer)
+          settled = true
+          this._connected = true
+          this._connecting = null
+          this.emit('connect')
+          resolve(this)
+          return
+        }
+
+        const authReqId = randomUUID()
+        const authTimer = setTimeout(() => {
+          this._pending.delete(authReqId)
+          if (!settled) {
+            settled = true
+            this._connecting = null
+            sock.destroy()
+            reject(new Error('pty-daemon auth handshake timed out'))
+          }
+        }, this.connectTimeoutMs)
+        authTimer.unref?.()
+
+        this._pending.set(authReqId, {
+          timer: authTimer,
+          resolve: () => {
+            clearTimeout(timer)
+            if (settled) return
+            settled = true
+            this._connected = true
+            this._connecting = null
+            this.emit('connect')
+            resolve(this)
+          },
+          reject: err => {
+            clearTimeout(timer)
+            if (!settled) {
+              settled = true
+              this._connecting = null
+              sock.destroy()
+              reject(err)
+            }
+          }
+        })
+        try {
+          sock.write(encodeCtrlFrame({ op: 'auth', token, req_id: authReqId }))
+        } catch (err) {
+          clearTimeout(authTimer)
+          clearTimeout(timer)
+          this._pending.delete(authReqId)
+          if (!settled) {
+            settled = true
+            this._connecting = null
+            sock.destroy()
+            reject(err)
+          }
+        }
       })
 
       sock.on('data', chunk => decoder.push(chunk))
@@ -341,19 +415,30 @@ export class PtyClient extends EventEmitter {
           reject(err)
           return
         }
-        this.emit('error', err)
+        if (this.listenerCount('error') > 0) {
+          this.emit('error', err)
+        }
       })
 
       sock.on('close', () => {
         clearTimeout(timer)
         const wasConnected = this._connected
+        const manual = this._manualDisconnect
         this._connected = false
         if (this._socket === sock) {
           this._socket = null
           this._decoder = null
         }
         this._connecting = null
-        this._rejectAllPending(new Error('pty-daemon socket closed'))
+        const staleAttachments = Array.from(this._attachments.values())
+        this._attachments.clear()
+        const closeErr = new Error('pty-daemon socket closed')
+        this._rejectAllPending(closeErr)
+        if (wasConnected && !manual) {
+          for (const att of staleAttachments) {
+            try { att?.onError?.(closeErr) } catch {}
+          }
+        }
         if (wasConnected) {
           this.emit('close')
         }
@@ -368,6 +453,7 @@ export class PtyClient extends EventEmitter {
    * NEVER sends kill/signal to pty-daemon — all managed PTY sessions keep running.
    */
   disconnect() {
+    this._manualDisconnect = true
     for (const aux of Array.from(this._auxClients)) {
       try { aux.disconnect() } catch {}
     }
@@ -538,15 +624,24 @@ export class PtyClient extends EventEmitter {
       await this.connect()
     }
 
-    // If this sessionId is already attached on the primary socket, transparently
-    // open an isolated auxiliary Unix socket so multiple concurrent viewers
-    // (e.g., interactive desktop + observer mobile) get independent replay cursors
-    // and backpressure state without clobbering each other.
-    if (this._attachments.has(id)) {
+    // If this sessionId is already attached on the primary socket, OR if this is an
+    // observer attachment on the primary client (so observer read-only enforcement in
+    // pty-daemon never taints Hub's primary control socket), open an isolated auxiliary
+    // Unix socket connection.
+    if (this._attachments.has(id) || (mode === 'observer' && !this._isAuxClient)) {
       const aux = new PtyClient({
         socketPath: this.socketPath,
+        secretPath: this.secretPath,
+        authToken: this.authToken,
         connectTimeoutMs: this.connectTimeoutMs,
-        requestTimeoutMs: this.requestTimeoutMs
+        requestTimeoutMs: this.requestTimeoutMs,
+        _isAuxClient: true
+      })
+      aux.on('error', err => {
+        try { onError?.(err) } catch {}
+      })
+      aux.on('close', () => {
+        this._auxClients.delete(aux)
       })
       await aux.connect()
       this._auxClients.add(aux)

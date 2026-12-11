@@ -43,21 +43,28 @@ class JarvisQuickSettingsTileService : TileService() {
 
     override fun onClick() {
         super.onClick()
-        val launch = Intent(this, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            putExtra(EXTRA_OPEN_JARVIS_TAB, true)
+        val launchNow = Runnable {
+            val launch = Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra(EXTRA_OPEN_JARVIS_TAB, true)
+            }
+            if (Build.VERSION.SDK_INT >= 34) {
+                val pi = PendingIntent.getActivity(
+                    this,
+                    42861,
+                    launch,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+                startActivityAndCollapse(pi)
+            } else {
+                @Suppress("DEPRECATION")
+                startActivityAndCollapse(launch)
+            }
         }
-        if (Build.VERSION.SDK_INT >= 34) {
-            val pi = PendingIntent.getActivity(
-                this,
-                42861,
-                launch,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
-            startActivityAndCollapse(pi)
+        if (isLocked) {
+            unlockAndRun(launchNow)
         } else {
-            @Suppress("DEPRECATION")
-            startActivityAndCollapse(launch)
+            launchNow.run()
         }
     }
 }

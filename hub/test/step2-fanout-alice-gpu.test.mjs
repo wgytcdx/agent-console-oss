@@ -537,7 +537,7 @@ test('HTTP 端到端：/api/image-routes、POST /tasks/:id/fanout、POST /tasks 
   fixtureLedger.db.close()
 
   const hub = spawn(process.execPath, [fileURLToPath(new URL('../src/server.mjs', import.meta.url))], {
-    env: {...process.env, HUB_HOME: root, CB_PORT: String(cbPort), CB_LOCAL_KEY: cbKey},
+    env: {...process.env, HUB_HOME: root, AGENT_CONSOLE_MAGPIE_ENABLED: '0', CB_PORT: String(cbPort), CB_LOCAL_KEY: cbKey},
     stdio: 'ignore'
   })
   t.after(async () => {

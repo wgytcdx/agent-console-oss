@@ -3,6 +3,8 @@ import path from 'node:path'
 import {execFileSync} from 'node:child_process'
 import {DatabaseSync} from 'node:sqlite'
 import {root} from './config.mjs'
+import {isRepoLocked} from './repo-lock.mjs'
+import {isTaskReleaseRunning} from './self-iterate.mjs'
 
 export const TERMINAL_GC_STATUSES=new Set(['已通过','已打回'])
 export const GC_TARGET_SUBDIRS=Object.freeze(['repository','repo'])
@@ -18,7 +20,7 @@ export const PROTECTED_WORKSPACE_ENTRIES=new Set([
 function gitRun(cwd,...args) {
   return execFileSync(
     '/usr/bin/git',
-    ['-c','core.hooksPath=/dev/null','-c','core.fsmonitor=false','-C',cwd,...args],
+    ['-c','core.hooksPath=/dev/null','-c','core.fsmonitor=false','-c','protocol.ext.allow=never','-C',cwd,...args],
     {stdio:['ignore','pipe','pipe'],encoding:'utf8',timeout:30000,maxBuffer:4*1024*1024}
   )
 }
@@ -77,22 +79,36 @@ function tableExists(db,tableName) {
   }
 }
 
+function isSpecReleaseRunning(specJson) {
+  if(!specJson || typeof specJson!=='string') return false
+  try {
+    const sp=JSON.parse(specJson)
+    return sp?.release?.state==='running'
+  } catch {
+    return false
+  }
+}
+
 function loadLedgerGcState(db) {
   if(!tableExists(db,'tasks')) {
     throw new Error('账本数据库缺少 tasks 表，拒绝执行工作区清理')
   }
   const cols=new Set(db.prepare('PRAGMA table_info(tasks)').all().map(c=>c.name))
   const selectCols=['id','status','updated_at']
-  for(const opt of ['run_id','parent_id','repository','worktree_path']) {
+  for(const opt of ['run_id','parent_id','repository','worktree_path','spec_json']) {
     if(cols.has(opt)) selectCols.push(opt)
   }
   const rows=db.prepare(`SELECT ${selectCols.join(', ')} FROM tasks`).all()
   const tasksById=new Map()
   const activeParentIds=new Set()
+  const activeReleaseTaskIds=new Set()
   for(const row of rows) {
     tasksById.set(row.id,row)
     if(row.parent_id && !TERMINAL_GC_STATUSES.has(row.status)) {
       activeParentIds.add(row.parent_id)
+    }
+    if(isTaskReleaseRunning(row.id) || isSpecReleaseRunning(row.spec_json)) {
+      activeReleaseTaskIds.add(row.id)
     }
   }
 
@@ -110,7 +126,50 @@ function loadLedgerGcState(db) {
     }
   }
 
-  return {tasksById,activeRunTaskIds,queuedTaskIds,activeParentIds}
+  const activePtyTaskIds=new Set()
+  const activePtyWorktrees=new Set()
+  if(tableExists(db,'pty_sessions')) {
+    try {
+      for(const r of db.prepare("SELECT task_id, worktree_path FROM pty_sessions WHERE state NOT IN ('closed','pushed')").all()) {
+        if(r?.task_id) activePtyTaskIds.add(r.task_id)
+        if(r?.worktree_path) {
+          activePtyWorktrees.add(path.resolve(r.worktree_path))
+          try {if(fs.existsSync(r.worktree_path)) activePtyWorktrees.add(fs.realpathSync(r.worktree_path))} catch {}
+        }
+      }
+    } catch {}
+  }
+
+  return {tasksById,activeRunTaskIds,queuedTaskIds,activeParentIds,activeReleaseTaskIds,activePtyTaskIds,activePtyWorktrees,taskCols:cols}
+}
+
+function isTaskStillEligibleLive(db,taskId,cutoffMs,taskCols) {
+  try {
+    const selectCols=['id','status','updated_at']
+    for(const opt of ['run_id','spec_json']) {
+      if(taskCols.has(opt)) selectCols.push(opt)
+    }
+    const live=db.prepare(`SELECT ${selectCols.join(', ')} FROM tasks WHERE id=?`).get(taskId)
+    if(!live || !TERMINAL_GC_STATUSES.has(live.status) || live.run_id) return false
+    const updatedMs=Date.parse(live.updated_at)
+    if(!Number.isFinite(updatedMs) || updatedMs>cutoffMs) return false
+    if(isTaskReleaseRunning(taskId) || isSpecReleaseRunning(live.spec_json)) return false
+    if(tableExists(db,'task_runs')) {
+      const activeRun=db.prepare("SELECT 1 FROM task_runs WHERE task_id=? AND state <> 'settled' LIMIT 1").get(taskId)
+      if(activeRun) return false
+    }
+    if(tableExists(db,'dispatch_queue')) {
+      const queued=db.prepare('SELECT 1 FROM dispatch_queue WHERE task_id=? LIMIT 1').get(taskId)
+      if(queued) return false
+    }
+    if(tableExists(db,'pty_sessions')) {
+      const activePty=db.prepare("SELECT 1 FROM pty_sessions WHERE task_id=? AND state NOT IN ('closed','pushed') LIMIT 1").get(taskId)
+      if(activePty) return false
+    }
+    return true
+  } catch {
+    return false
+  }
 }
 
 /**
@@ -252,7 +311,7 @@ export function runWorkspaceGc({
   let freedBytes=0
 
   try {
-    const {tasksById,activeRunTaskIds,queuedTaskIds,activeParentIds}=loadLedgerGcState(handle)
+    const {tasksById,activeRunTaskIds,queuedTaskIds,activeParentIds,activeReleaseTaskIds,activePtyTaskIds,activePtyWorktrees,taskCols}=loadLedgerGcState(handle)
 
     if(!workspacesDir || !fs.existsSync(workspacesDir)) {
       return {scanned,eligible,removedDirs,freedBytes,prunedRepos,errors,dryRun:effectiveDryRun}
@@ -284,6 +343,8 @@ export function runWorkspaceGc({
       if(activeRunTaskIds.has(taskId)) continue
       if(queuedTaskIds.has(taskId)) continue
       if(activeParentIds.has(taskId)) continue
+      if(activeReleaseTaskIds.has(taskId)) continue
+      if(activePtyTaskIds.has(taskId)) continue
 
       const updatedMs=Date.parse(task.updated_at)
       if(!Number.isFinite(updatedMs) || updatedMs>cutoffMs) continue
@@ -313,10 +374,12 @@ export function runWorkspaceGc({
           continue
         }
         const {candReal}=check
+        if(activePtyWorktrees.has(candReal)) continue
         const bytes=measureDirBytesSafe(candReal)
         const wtInfo=subdir==='repository'
           ? detectRegisteredWorktree(candReal,task.repository || null)
           : {isWorktree:false,repoRoot:null}
+        if(wtInfo.repoRoot && isRepoLocked(wtInfo.repoRoot)) continue
 
         if(effectiveDryRun) {
           removedDirs.push({
@@ -330,6 +393,8 @@ export function runWorkspaceGc({
           freedBytes+=bytes
           continue
         }
+
+        if(!isTaskStillEligibleLive(handle,taskId,cutoffMs,taskCols)) continue
 
         try {
           if(subdir==='repository' && wtInfo.isWorktree && wtInfo.repoRoot) {
@@ -373,6 +438,7 @@ export function runWorkspaceGc({
 
     if(!effectiveDryRun && effectivePruneGit && reposToPrune.size>0) {
       for(const repoRoot of [...reposToPrune].sort()) {
+        if(isRepoLocked(repoRoot)) continue
         try {
           gitRun(repoRoot,'worktree','prune')
           prunedRepos.push(repoRoot)

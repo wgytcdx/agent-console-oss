@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {createHash} from 'node:crypto'
+import {createHash, createSign, generateKeyPairSync} from 'node:crypto'
 import {once} from 'node:events'
 import fs from 'node:fs'
 import http from 'node:http'
@@ -170,11 +170,20 @@ test('M3-07: Android share-image -> Mac & Web real-time WS sync -> Android signe
     body: JSON.stringify({execute_immediately: true})
   })).json()
   assert.equal(ran.task.status, 'completed')
-  assert.equal(ran.task.routing_decision.task_type, 'coding', 'H-25 screenshot+error stays coding from Android too')
+  assert.notEqual(ran.task.routing_decision.target_executor, 'image', 'screenshot+error must NOT misroute to bitmap image generator')
+  assert.equal(ran.task.routing_decision.target_executor, 'dsh', 'v2.0 routes unprefixed turns to built-in ReAct brain')
   assert.equal(ran.task.routing_decision.cloud_egress_disclosure.will_send_to_cloud, true)
   assert.ok(ran.task.routing_decision.cloud_egress_disclosure.disclosure_banner.includes('即将外发云端'))
 
-  // 2. Mac initiates an L3 trash task -> Android signs approval (`confirmation_device: 'android-primary'`)
+  // 2. Mac initiates an L3 trash task -> hardware P-256 signature approves (`confirmation_device: 'android-primary'`)
+  const {publicKey, privateKey} = generateKeyPairSync('ec', {namedCurve: 'prime256v1'})
+  const spkiB64 = publicKey.export({format: 'der', type: 'spki'}).toString('base64')
+  await fetch(`http://127.0.0.1:${port}/jarvis/v1/security/register-approver`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({device_id: 'android-primary', surface: 'android', public_key_spki_b64: spkiB64})
+  })
+
   const l3Task = await (await fetch(`http://127.0.0.1:${port}/jarvis/v1/tasks`, {
     method: 'POST',
     headers,
@@ -187,10 +196,22 @@ test('M3-07: Android share-image -> Mac & Web real-time WS sync -> Android signe
   assert.equal(l3Task.task.status, 'awaiting_confirmation')
   assert.equal(l3Task.task.pending_confirmation.risk_level, 'L3')
 
+  const signer = createSign('SHA256')
+  signer.update(Buffer.from(l3Task.task.pending_confirmation.action_scope_sha256, 'utf8'))
+  signer.end()
+  const hwSigB64 = signer.sign(privateKey).toString('base64')
+
   const approved = await (await fetch(`http://127.0.0.1:${port}/jarvis/v1/tasks/${l3Task.task.task_id}/confirm`, {
     method: 'POST',
     headers,
-    body: JSON.stringify({decision: 'approve', confirmed_by: 'owner', confirmation_device: 'android-primary'})
+    body: JSON.stringify({
+      decision: 'approve',
+      confirmed_by: 'owner',
+      confirmation_device: 'android-primary',
+      challenge_nonce: l3Task.task.pending_confirmation.challenge_nonce,
+      action_scope_sha256: l3Task.task.pending_confirmation.action_scope_sha256,
+      hardware_signature_b64: hwSigB64
+    })
   })).json()
   assert.equal(approved.task.status, 'completed')
   assert.equal(fs.existsSync(sampleTarget), false)

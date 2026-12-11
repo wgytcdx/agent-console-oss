@@ -29,6 +29,15 @@ param(
 
 $ErrorActionPreference = "Stop"
 
+if ($TaskName -notmatch "^[A-Za-z0-9_-]{1,64}$") {
+  throw "Invalid TaskName '$TaskName'. Only [A-Za-z0-9_-]{1,64} is allowed."
+}
+foreach ($pathVal in @($WorkerDir, $NodeExe)) {
+  if ($pathVal -match '["\r\n\0]') {
+    throw "Unsafe control or quote character in path parameter: $pathVal"
+  }
+}
+
 $configPath = Join-Path $WorkerDir "config.json"
 if (-not (Test-Path $configPath)) {
   throw "Missing $configPath. Copy config.example.json to config.json and fill hubUrl/token/CLI paths first."
@@ -58,7 +67,18 @@ if ($targetUser -match "^(NT AUTHORITY\\SYSTEM|SYSTEM|LOCAL SERVICE|NETWORK SERV
 
 Write-Host "[1/3] Registering Scheduled Task '$TaskName' under user '$targetUser' with LogonType=Password (LSA-managed for DPAPI/wincredman)..."
 
-$action = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$watchdogScript`" -WorkerDir `"$WorkerDir`" -NodeExe `"$NodeExe`" -TaskName `"$TaskName`""
+try {
+  $icaclsExe = Join-Path $env:SystemRoot "System32\icacls.exe"
+  if (Test-Path $icaclsExe) {
+    & $icaclsExe $configPath /inheritance:r /grant:r "${targetUser}:(R,W)" "NT AUTHORITY\SYSTEM:(F)" "BUILTIN\Administrators:(F)" | Out-Null
+  }
+} catch {
+  Write-Warning "Could not tighten ACL on $configPath: $_"
+}
+
+$psExe = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
+if (-not (Test-Path $psExe)) { $psExe = "powershell.exe" }
+$action = New-ScheduledTaskAction -Execute $psExe -Argument "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$watchdogScript`" -WorkerDir `"$WorkerDir`" -NodeExe `"$NodeExe`" -TaskName `"$TaskName`""
 $triggerStartup = New-ScheduledTaskTrigger -AtStartup
 $triggerLogon = New-ScheduledTaskTrigger -AtLogOn -User $targetUser
 $settings = New-ScheduledTaskSettingsSet `
@@ -70,7 +90,7 @@ $settings = New-ScheduledTaskSettingsSet `
   -MultipleInstances IgnoreNew
 
 $guardianTaskName = "${TaskName}Guardian"
-$guardianAction = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$watchdogScript`" -WorkerDir `"$WorkerDir`" -NodeExe `"$NodeExe`" -TaskName `"$TaskName`" -EnsureRunning"
+$guardianAction = New-ScheduledTaskAction -Execute $psExe -Argument "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$watchdogScript`" -WorkerDir `"$WorkerDir`" -NodeExe `"$NodeExe`" -TaskName `"$TaskName`" -EnsureRunning"
 $guardianTrigger = New-ScheduledTaskTrigger -Once -At ((Get-Date).AddMinutes(1)) -RepetitionInterval (New-TimeSpan -Minutes 1) -RepetitionDuration ([TimeSpan]::MaxValue)
 $guardianSettings = New-ScheduledTaskSettingsSet `
   -AllowStartIfOnBatteries `

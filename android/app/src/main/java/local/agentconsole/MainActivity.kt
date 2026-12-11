@@ -35,8 +35,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -47,6 +50,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 class MainActivity : ComponentActivity() {
+    private val activityIoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var foreground by mutableStateOf(false)
     private var sessionSeq by mutableIntStateOf(0)
     private var pushOpenTaskId by mutableStateOf<String?>(null)
@@ -56,11 +60,11 @@ class MainActivity : ComponentActivity() {
 
     private fun consumeIntent(intent: Intent?) {
         if (intent == null) return
-        intent.getStringExtra(EXTRA_OPEN_TASK_ID)?.takeIf { it.isNotBlank() }?.let {
+        normalizeJsonId(intent.getStringExtra(EXTRA_OPEN_TASK_ID))?.let {
             pushOpenTaskId = it
         }
         val openJarvis = intent.getBooleanExtra(EXTRA_OPEN_JARVIS_TAB, false)
-        val jarvisTask = intent.getStringExtra(EXTRA_OPEN_JARVIS_TASK_ID)?.takeIf { it.isNotBlank() }
+        val jarvisTask = normalizeJsonId(intent.getStringExtra(EXTRA_OPEN_JARVIS_TASK_ID))
         if (openJarvis || jarvisTask != null) {
             jarvisFocusTaskId = jarvisTask
             jarvisOpenTabSignal++
@@ -71,7 +75,7 @@ class MainActivity : ComponentActivity() {
         if (action == Intent.ACTION_SEND || action == Intent.ACTION_SEND_MULTIPLE) {
             jarvisOpenTabSignal++
             val appCtx = applicationContext
-            kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
+            activityIoScope.launch {
                 val intake = JarvisMediaPipeline.intakeFromShareIntent(appCtx, intent)
                 if (intake != null) {
                     withContext(Dispatchers.Main) {
@@ -84,6 +88,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() { super.onStart(); sessionSeq++; foreground = true }
     override fun onStop() { foreground = false; super.onStop() }
+    override fun onDestroy() {
+        activityIoScope.cancel()
+        super.onDestroy()
+    }
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -91,6 +99,7 @@ class MainActivity : ComponentActivity() {
     }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.decorView.filterTouchesWhenObscured = true
         TaskPushCenter.ensureChannel(this)
         consumeIntent(intent)
         enableEdgeToEdge()
@@ -165,6 +174,7 @@ private fun Console(
     val hub = remember(connection) { connection?.let(::Hub) }
     val jarvisClient = remember(connection) { connection?.let { JarvisClient(it) } }
     var jarvisState by remember(jarvisClient) { mutableStateOf<JarvisStateSnapshot?>(null) }
+    var jarvisMemoryTick by remember(jarvisClient) { mutableIntStateOf(0) }
     val jarvisRefresh = remember(jarvisClient) { Channel<Unit>(Channel.CONFLATED) }
     val snapshotStore = remember { HubSnapshotStore(context) }
     val detailBundleCache = remember(hub) { object : LruCache<String, CachedDetailBundle>(20) {} }
@@ -287,9 +297,16 @@ private fun Console(
                     onFrame = { frame ->
                         if (frame.eventType == "resync_required") {
                             jarvisRefresh.trySend(Unit)
+                        } else if (frame.eventType.startsWith("memory.")) {
+                            scope.launch { jarvisMemoryTick += 1 }
                         } else if (frame.task != null) {
-                            scope.launch { upsertTaskLocal(frame.task) }
-                        } else if (frame.eventType.startsWith("task.")) {
+                            scope.launch {
+                                upsertTaskLocal(frame.task)
+                                if (frame.task.structuredCards.any { it is JarvisStructuredCard.MemoryCandidate }) {
+                                    jarvisMemoryTick += 1
+                                }
+                            }
+                        } else if (frame.eventType.startsWith("task.") && !frame.isCardFrame) {
                             jarvisRefresh.trySend(Unit)
                         }
                     },
@@ -660,6 +677,7 @@ private fun Console(
                     state = jarvisState,
                     focusedTaskId = jarvisFocusTaskId,
                     pendingIntake = pendingShareIntake,
+                    memoryCandidatesTick = jarvisMemoryTick,
                     onConsumeIntake = onConsumeShareIntake,
                     onStateRefresh = { jarvisRefresh.trySend(Unit) },
                     onConversationLoaded = { convId, fetchedSeq, turns ->
@@ -1068,8 +1086,15 @@ private fun PullBox(enabled: Boolean, refreshing: Boolean, onRefresh: () -> Unit
 internal fun countActiveRootTasks(statuses: Iterable<Pair<Boolean, String>>): Int =
     statuses.count { (managed, status) -> !managed && status in setOf("执行中", "已分派", "待验收") }
 
+private val SAFE_TASK_OR_ENTITY_ID_REGEX = Regex("^[A-Za-z0-9._:-]{1,96}$")
+
 internal fun normalizeJsonId(raw: String?): String? =
-    raw?.trim()?.takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+    raw?.trim()?.takeIf {
+        it.isNotEmpty() &&
+            !it.equals("null", ignoreCase = true) &&
+            !it.contains("..") &&
+            SAFE_TASK_OR_ENTITY_ID_REGEX.matches(it)
+    }
 
 internal fun resolveCreatedTaskIdFromFields(parentId: String?, taskPayloadId: String?, rootId: String?): String? =
     normalizeJsonId(parentId)

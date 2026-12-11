@@ -7,7 +7,8 @@ import {
   normalizeSource,
   normalizeTags,
   parseOptionalExpiry,
-  scanMemoryEntryForSecrets
+  scanMemoryEntryForSecrets,
+  scanMemoryForFamilyPrivacy
 } from './memory.mjs'
 
 export const DEFAULT_JARVIS_MEMORY_CANDIDATES_POLICY = Object.freeze({
@@ -244,22 +245,42 @@ function extractComparisonUnits(text) {
   return units
 }
 
-function hasAnyCue(lowerText, cues) {
-  for (const cue of cues) {
+function compileCueMatchers(cues) {
+  return Object.freeze(cues.map(cue => {
     if (/^[a-z]/i.test(cue)) {
-      const re = new RegExp(`\\b${cue.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i')
-      if (re.test(lowerText)) return true
-    } else if (lowerText.includes(cue)) {
+      return {
+        isRegex: true,
+        re: new RegExp(`\\b${cue.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i')
+      }
+    }
+    return {isRegex: false, sub: cue}
+  }))
+}
+
+const NEGATION_CUE_MATCHERS = compileCueMatchers(NEGATION_CUES)
+const POSITIVE_CUE_MATCHERS = compileCueMatchers(POSITIVE_CUES)
+const CONTRAST_GROUP_MATCHERS = Object.freeze(
+  CONTRAST_GROUPS.map(g => ({
+    id: g.id,
+    bucketMatchers: Object.freeze(g.buckets.map(b => compileCueMatchers(b)))
+  }))
+)
+
+function hasAnyCue(lowerText, matchers) {
+  for (const m of matchers) {
+    if (m.isRegex) {
+      if (m.re.test(lowerText)) return true
+    } else if (lowerText.includes(m.sub)) {
       return true
     }
   }
   return false
 }
 
-function detectContrastBucket(lowerText, group) {
+function detectContrastBucket(lowerText, groupMatcher) {
   const hits = new Set()
-  for (let i = 0; i < group.buckets.length; i++) {
-    if (hasAnyCue(lowerText, group.buckets[i])) hits.add(i)
+  for (let i = 0; i < groupMatcher.bucketMatchers.length; i++) {
+    if (hasAnyCue(lowerText, groupMatcher.bucketMatchers[i])) hits.add(i)
   }
   return hits
 }
@@ -338,10 +359,10 @@ function analyzePairSimilarity(candidate, existing, {duplicateThreshold = 0.65, 
 
   if (hasTopicOverlap) {
     // Signal A: Polarity / negation flip on same topic
-    const candNeg = hasAnyCue(candLower, NEGATION_CUES)
-    const existNeg = hasAnyCue(existLower, NEGATION_CUES)
-    const candPos = hasAnyCue(candLower, POSITIVE_CUES)
-    const existPos = hasAnyCue(existLower, POSITIVE_CUES)
+    const candNeg = hasAnyCue(candLower, NEGATION_CUE_MATCHERS)
+    const existNeg = hasAnyCue(existLower, NEGATION_CUE_MATCHERS)
+    const candPos = hasAnyCue(candLower, POSITIVE_CUE_MATCHERS)
+    const existPos = hasAnyCue(existLower, POSITIVE_CUE_MATCHERS)
     if (candNeg !== existNeg && (candPos || existPos || baseSim >= 0.45)) {
       return {
         memory_id: existing.id,
@@ -355,7 +376,7 @@ function analyzePairSimilarity(candidate, existing, {duplicateThreshold = 0.65, 
     }
 
     // Signal B: Antonym / alternative choice mismatch (e.g. pnpm vs yarn, 中文 vs 英文, 周五 vs 周一)
-    for (const group of CONTRAST_GROUPS) {
+    for (const group of CONTRAST_GROUP_MATCHERS) {
       const cBuckets = detectContrastBucket(candLower, group)
       const eBuckets = detectContrastBucket(existLower, group)
       if (cBuckets.size === 1 && eBuckets.size === 1) {
@@ -503,6 +524,7 @@ function formatCandidateView(cand, {includeContent = false, nowMs = Date.now()} 
     suggested_expires_at: cand.suggested_expires_at,
     suggested_ttl_seconds: cand.suggested_ttl_seconds,
     similarity: cand.similarity,
+    ...(cand.similarity?.taint_level ? {taint_level: cand.similarity.taint_level} : {}),
     created_at: cand.created_at,
     age_seconds: ageSeconds,
     queue_expires_at: cand.queue_expires_at,
@@ -613,6 +635,13 @@ export class JarvisMemoryCandidateStore {
     }
   }
 
+  _runIsolatedWrite(fn) {
+    if (typeof this.db?._recordHeartbeatOnlyWrite === 'function') {
+      return this.db._recordHeartbeatOnlyWrite(fn)
+    }
+    return fn()
+  }
+
   getPolicy() {
     const raw = this._getPolicyFn ? this._getPolicyFn() : (this.cfg?.jarvisMemoryCandidates || {})
     return normalizeJarvisMemoryCandidatesPolicy(raw)
@@ -639,7 +668,7 @@ export class JarvisMemoryCandidateStore {
     const ts = utcIso(nowMs)
     const safeActor = String(actor || 'system').slice(0, 64)
     const count = Math.max(0, Math.trunc(Number(affectedCount || 0)))
-    this._stmts.insertAudit.run(
+    this._runIsolatedWrite(() => this._stmts.insertAudit.run(
       auditId,
       action,
       ts,
@@ -649,7 +678,7 @@ export class JarvisMemoryCandidateStore {
       scope ? String(scope) : null,
       count,
       JSON.stringify(safeDetail)
-    )
+    ))
     return {
       audit_id: auditId,
       action,
@@ -718,7 +747,7 @@ export class JarvisMemoryCandidateStore {
     }
     const purgedIds = expiredRows.map(r => r.id)
     const scopes = [...new Set(expiredRows.map(r => r.scope))]
-    this._stmts.deleteExpired.run(cutoff)
+    this._runIsolatedWrite(() => this._stmts.deleteExpired.run(cutoff))
     const audit = this._recordAudit({
       action: 'expire_purge',
       actor,
@@ -762,6 +791,8 @@ export class JarvisMemoryCandidateStore {
     ttl_seconds,
     queueTtlSeconds,
     queue_ttl_seconds,
+    taintLevel = null,
+    taint_level = null,
     actor = 'owner',
     nowMs = this.nowFn()
   } = {}) {
@@ -813,6 +844,31 @@ export class JarvisMemoryCandidateStore {
         throw Object.assign(new Error('queue_ttl_seconds 必须为正数'), {status: 400, code: 'INVALID_QUEUE_TTL'})
       }
       effectiveQueueRetentionSec = Math.max(1, Math.min(policy.retentionSeconds, Math.floor(qSec)))
+    }
+
+    // Mandatory DEC-10 Family Privacy 0-persistence check BEFORE writing to jarvis_memory_candidates!
+    const familyScan = scanMemoryForFamilyPrivacy(safeContent, normTags)
+    if (familyScan.hit) {
+      this._recordAudit({
+        action: 'propose_rejected',
+        actor: normProposedBy,
+        candidateId: null,
+        memoryId: null,
+        scope: normScope,
+        affectedCount: 0,
+        detail: {
+          reason: 'family_privacy_forbidden',
+          rules: familyScan.rules,
+          kind: normKind,
+          source: normSource,
+          ephemeral_no_store: true
+        },
+        nowMs
+      })
+      throw Object.assign(
+        new Error('主权隐私红线拦截（DEC-10）：家人信息与家庭照片严禁进入候选记忆队列或落盘（仅限内存即用即焚）'),
+        {status: 403, code: 'MEMORY_FAMILY_PRIVACY_FORBIDDEN', details: {rules: familyScan.rules, stage: 'candidate_propose'}}
+      )
     }
 
     // Mandatory secret/token self-check BEFORE writing anything to SQLite (same rules as memory layer!)
@@ -887,6 +943,10 @@ export class JarvisMemoryCandidateStore {
       {content: safeContent, kind: normKind, tags: normTags, scope: normScope},
       {policy, nowMs}
     )
+    const effTaint = taintLevel ?? taint_level
+    if (effTaint && ['T0', 'T1', 'T2', 'T3'].includes(String(effTaint).toUpperCase())) {
+      similarity.taint_level = String(effTaint).toUpperCase()
+    }
 
     const id = `mcand-${randomUUID().replace(/-/g, '').slice(0, 12)}`
     const createdAtMs = Math.floor(nowMs)
@@ -894,7 +954,7 @@ export class JarvisMemoryCandidateStore {
     const queueExpiresAtMs = createdAtMs + effectiveQueueRetentionSec * 1000
     const queueExpiresAt = utcIso(queueExpiresAtMs)
 
-    this._stmts.insertCandidate.run(
+    this._runIsolatedWrite(() => this._stmts.insertCandidate.run(
       id,
       safeContent,
       normKind,
@@ -911,7 +971,7 @@ export class JarvisMemoryCandidateStore {
       createdAtMs,
       queueExpiresAt,
       queueExpiresAtMs
-    )
+    ))
 
     const duplicateMatchCount = similarity.matches.filter(m => m.relation === 'exact_duplicate' || m.relation === 'near_duplicate').length
     const conflictMatchCount = similarity.matches.filter(m => m.relation === 'potential_conflict').length
@@ -1020,7 +1080,7 @@ export class JarvisMemoryCandidateStore {
         nowMs
       })
       // Physically delete candidate plaintext row immediately upon confirmation (no residual copy!)
-      this._stmts.deleteById.run(safeId)
+      this._runIsolatedWrite(() => this._stmts.deleteById.run(safeId))
       audit = this._recordAudit({
         action: 'confirm',
         actor,
@@ -1095,7 +1155,7 @@ export class JarvisMemoryCandidateStore {
     }
 
     // Physical hard delete: remove candidate plaintext completely from SQLite
-    this._stmts.deleteById.run(safeId)
+    this._runIsolatedWrite(() => this._stmts.deleteById.run(safeId))
     const safeReason = sanitizeReasonCode(reasonCode, 'explicit_reject')
     const audit = this._recordAudit({
       action: 'reject',

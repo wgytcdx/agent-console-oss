@@ -9,6 +9,8 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"unsafe"
 )
@@ -93,10 +95,12 @@ func getPTYForegroundPGRP(master *os.File) (int, error) {
 }
 
 type ptyProcess struct {
-	master    *os.File
-	slaveName string
-	cmd       *exec.Cmd
-	pid       int
+	master       *os.File
+	slaveName    string
+	cmd          *exec.Cmd
+	pid          int
+	closeOnce    sync.Once
+	masterClosed atomic.Bool
 }
 
 func startPTYProcess(command string, args []string, cwd string, env map[string]string, cols, rows int) (*ptyProcess, error) {
@@ -152,8 +156,19 @@ func startPTYProcess(command string, args []string, cwd string, env map[string]s
 	}, nil
 }
 
+func (p *ptyProcess) CloseMaster() error {
+	var closeErr error
+	p.closeOnce.Do(func() {
+		p.masterClosed.Store(true)
+		if p.master != nil {
+			closeErr = p.master.Close()
+		}
+	})
+	return closeErr
+}
+
 func (p *ptyProcess) Resize(cols, rows int) error {
-	if p.master == nil {
+	if p.master == nil || p.masterClosed.Load() {
 		return errors.New("pty master closed")
 	}
 	return setPTYWinsize(p.master, cols, rows)
@@ -164,7 +179,7 @@ func (p *ptyProcess) Signal(sig syscall.Signal) error {
 		return errors.New("invalid pid")
 	}
 	// For interactive terminal signals, prefer the PTY foreground process group if available.
-	if p.master != nil && (sig == syscall.SIGINT || sig == syscall.SIGQUIT || sig == syscall.SIGTSTP) {
+	if p.master != nil && !p.masterClosed.Load() && (sig == syscall.SIGINT || sig == syscall.SIGQUIT || sig == syscall.SIGTSTP) {
 		if fg, err := getPTYForegroundPGRP(p.master); err == nil && fg > 0 {
 			if err := syscall.Kill(-fg, sig); err == nil {
 				return nil

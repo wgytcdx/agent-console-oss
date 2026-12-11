@@ -19,6 +19,7 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import org.json.JSONObject
 import java.io.IOException
+import java.net.Proxy
 import java.net.URLEncoder
 import java.util.UUID
 import java.util.concurrent.TimeUnit
@@ -32,6 +33,9 @@ internal class JarvisClient(
 ) {
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
     private val http = OkHttpClient.Builder()
+        .proxy(Proxy.NO_PROXY)
+        .followRedirects(false)
+        .followSslRedirects(false)
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
         .writeTimeout(60, TimeUnit.SECONDS)
@@ -77,13 +81,16 @@ internal class JarvisClient(
     internal fun handleIncomingFrame(frame: JarvisEventFrame, onFrame: (JarvisEventFrame) -> Unit) {
         val tid = frame.taskId?.takeIf { it.isNotBlank() }
             ?: frame.task?.taskId?.takeIf { it.isNotBlank() }
-        if (frame.streaming && tid != null) {
+        if ((frame.streaming || frame.isCardFrame) && tid != null) {
             val terminalSnapshot = synchronized(terminalTasksLock) { terminalTaskIds.toSet() }
             if (tid in terminalSnapshot) {
-                return
+                if (frame.streaming) return
+            } else if (!JarvisStreamReducer.isTerminalEvent(frame) && frame.task?.status?.isTerminal != true) {
+                _streamingState.update { cur -> JarvisStreamReducer.applyFrame(cur, frame, terminalSnapshot) }
+                if (frame.streaming || frame.task == null) {
+                    return
+                }
             }
-            _streamingState.update { cur -> JarvisStreamReducer.applyFrame(cur, frame, terminalSnapshot) }
-            return
         }
         if (tid != null) {
             val task = frame.task
@@ -202,14 +209,30 @@ internal class JarvisClient(
         manualExecutor: String? = null,
         attachments: List<JarvisLocalAttachment> = emptyList(),
         idempotencyKey: String = "idem-android-${UUID.randomUUID()}",
-        conversationId: String? = null
+        conversationId: String? = null,
+        preferredModel: String? = JARVIS_DEFAULT_MODEL
     ): JarvisTask {
+        val trimmedModel = preferredModel?.trim()?.takeIf { it.isNotEmpty() }
+        val isLocalZeroCloud = trimmedModel == JARVIS_LOCAL_MODEL_ID
+        val effectivePrompt = if (isLocalZeroCloud && !prompt.trimStart().startsWith("@本地")) {
+            "@本地 $prompt"
+        } else {
+            prompt
+        }
+        val cloudPreferredModel = trimmedModel?.takeUnless { it == JARVIS_LOCAL_MODEL_ID }
         val createBody = JSONObject().apply {
-            put("prompt", prompt)
+            put("prompt", effectivePrompt)
             put("source_surface", "android")
             put("idempotency_key", idempotencyKey)
             if (!manualExecutor.isNullOrBlank()) put("manual_executor", manualExecutor)
             if (!conversationId.isNullOrBlank()) put("conversation_id", conversationId)
+            if (!cloudPreferredModel.isNullOrBlank()) {
+                put("preferred_model", cloudPreferredModel)
+                put("action_params", JSONObject().apply {
+                    put("model_id", cloudPreferredModel)
+                    put("preferred_model", cloudPreferredModel)
+                })
+            }
             put("execute_immediately", attachments.isEmpty())
             put("async_execution", attachments.isEmpty())
         }
@@ -230,10 +253,18 @@ internal class JarvisClient(
             }
             val upJson = executeJson("POST", "/jarvis/v1/tasks/${encodeSeg(latestTask.taskId)}/attachments", upBody)
             latestTask = JarvisParser.parseTask(upJson.getJSONObject("task"))
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    if (att.cachedFile.parentFile?.name == "jarvis_shared") {
+                        att.cachedFile.delete()
+                    }
+                }
+            }
         }
 
         val runBody = JSONObject().apply {
             if (!manualExecutor.isNullOrBlank()) put("target_executor", manualExecutor)
+            if (!cloudPreferredModel.isNullOrBlank()) put("preferred_model", cloudPreferredModel)
             put("execute_immediately", true)
             put("async_execution", true)
         }
@@ -300,6 +331,32 @@ internal class JarvisClient(
     suspend fun fetchTaskOutputs(taskId: String): List<JarvisRawOutputItem> {
         val json = executeJson("GET", "/jarvis/v1/tasks/${encodeSeg(taskId)}/outputs")
         return JarvisParser.parseRawOutputs(json)
+    }
+
+    internal fun buildMemoryCandidatesPath(limit: Int = 50): String =
+        "/jarvis/v1/memories/candidates?auto_purge=0&limit=${limit.coerceIn(1, 200)}"
+
+    internal fun buildConfirmMemoryCandidatePath(candidateId: String): String =
+        "/jarvis/v1/memories/candidates/${encodeSeg(candidateId)}/confirm"
+
+    internal fun buildRejectMemoryCandidatePath(candidateId: String): String =
+        "/jarvis/v1/memories/candidates/${encodeSeg(candidateId)}/reject"
+
+    /** Read-only GET (?auto_purge=0) of candidate memories awaiting owner confirmation (JBUG-28). */
+    suspend fun fetchMemoryCandidates(limit: Int = 50): List<JarvisMemoryCandidateItem> {
+        val json = executeJson("GET", buildMemoryCandidatesPath(limit))
+        return JarvisParser.parseMemoryCandidates(json)
+    }
+
+    suspend fun confirmMemoryCandidate(candidateId: String): JSONObject =
+        executeJson("POST", buildConfirmMemoryCandidatePath(candidateId), JSONObject())
+
+    suspend fun rejectMemoryCandidate(
+        candidateId: String,
+        reasonCode: String = "explicit_reject"
+    ): JSONObject {
+        val body = JSONObject().apply { put("reason_code", reasonCode) }
+        return executeJson("POST", buildRejectMemoryCandidatePath(candidateId), body)
     }
 
     /** Zero-polling WebSocket subscription to `/jarvis/v1/events?since=<seq>&epoch=<epoch>`. */

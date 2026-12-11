@@ -511,4 +511,375 @@ class JarvisAndroidTest {
         jobAlpha.cancel()
         jobBeta.cancel()
     }
+
+    @Test fun parsesAllSixV2StructuredCardsAndTaintMetadata() {
+        val rawTask = mapOf(
+            "task_id" to "jt-v2-cards",
+            "seq" to 201,
+            "status" to "awaiting_confirmation",
+            "original_prompt" to "巡检并准备下载与高危清理",
+            "taint_level" to "T2",
+            "selected_model" to "auto/deepseek-v4.1-flash",
+            "pending_confirmation" to mapOf(
+                "confirmation_id" to "conf-l3-001",
+                "step_id" to "step-rm",
+                "risk_level" to "L3",
+                "target_device_id" to "mac-primary",
+                "challenge_nonce" to "nonce-abc-999",
+                "expires_at" to "2026-12-10T06:00:00Z",
+                "expires_at_ms" to 1796882400000L,
+                "requires_hardware_signature" to true,
+                "taint_level" to "T2",
+                "action_scope_sha256" to "a".repeat(64),
+                "action_scope" to mapOf(
+                    "capability_id" to "shell.exec",
+                    "summary" to "清理过期缓存目录",
+                    "targets" to listOf("/tmp/jarvis-old-cache"),
+                    "argv" to listOf("rm", "-rf", "/tmp/jarvis-old-cache"),
+                    "cwd" to "/Users/example/jarvis",
+                    "env_hash" to "b".repeat(64),
+                    "irreversible" to true,
+                    "estimated_cost_usd" to 0.0
+                )
+            ),
+            "structured_cards" to listOf(
+                mapOf(
+                    "card_type" to "hotlist_card",
+                    "card_id" to "card-hot-1",
+                    "title" to "知乎实时热榜",
+                    "source_name" to "知乎",
+                    "source_url" to "https://www.zhihu.com/hot",
+                    "taint_level" to "T2",
+                    "provenance_badge" to "外部网页源 (T2 隔离)",
+                    "latency_ms" to 240,
+                    "items" to listOf(
+                        mapOf(
+                            "rank" to 1,
+                            "title" to "DeepSeek V4.1 Flash 发布",
+                            "heat_text" to "1480 万热度",
+                            "excerpt" to "端到端首字延迟降至亚秒级",
+                            "url" to "https://www.zhihu.com/question/1",
+                            "follow_up_prompt" to "深入解读 DeepSeek V4.1 Flash"
+                        )
+                    )
+                ),
+                mapOf(
+                    "card_type" to "workspace_health_card",
+                    "card_id" to "card-ws-1",
+                    "title" to "agent-console 工作区状态",
+                    "workspace_alias" to "agent-console",
+                    "git_branch" to "main",
+                    "git_head" to "aed08f1",
+                    "dirty_count" to 2,
+                    "stash_count" to 1,
+                    "overall_status" to "healthy",
+                    "daemons" to listOf(
+                        mapOf("name" to "hub", "status" to "healthy", "port" to 42861),
+                        mapOf("name" to "magpie", "status" to "healthy", "port" to 54318)
+                    ),
+                    "task_counts" to mapOf(
+                        "total" to 12,
+                        "completed" to 9,
+                        "running" to 2,
+                        "pending_review" to 1,
+                        "stalled" to 0
+                    ),
+                    "alerts" to listOf("1 项任务等待验收"),
+                    "suggested_actions" to listOf("查看待验收任务")
+                ),
+                mapOf(
+                    "card_type" to "download_job_card",
+                    "card_id" to "card-dl-1",
+                    "job_id" to "dl-dune2",
+                    "title" to "《沙丘2》4K HDR",
+                    "status" to "downloading",
+                    "engine" to "aria2c",
+                    "target_path" to "~/Movies/Dune.Part.Two.2024.mkv",
+                    "progress_pct" to 64.5,
+                    "speed_bps" to 18_874_368L,
+                    "eta_seconds" to 125,
+                    "free_disk_bytes" to 128_849_018_880L,
+                    "ffprobe_verified" to false
+                )
+            ),
+            "final_result" to mapOf(
+                "summary_markdown" to "已完成热榜、工作区巡检与下载调度。",
+                "structured_cards" to listOf(
+                    mapOf(
+                        "card_type" to "tiered_approval_card",
+                        "card_id" to "card-app-1",
+                        "confirmation_id" to "conf-l3-001",
+                        "risk_level" to "L3",
+                        "tier" to 3,
+                        "title" to "L3 硬件指纹核身",
+                        "summary" to "即将执行不可逆目录清理",
+                        "targets" to listOf("/tmp/jarvis-old-cache"),
+                        "argv" to listOf("rm", "-rf", "/tmp/jarvis-old-cache"),
+                        "cwd" to "/Users/example/jarvis",
+                        "taint_level" to "T2",
+                        "requires_hardware_signature" to true,
+                        "status" to "pending"
+                    ),
+                    mapOf(
+                        "card_type" to "memory_candidate_card",
+                        "card_id" to "card-mem-1",
+                        "candidate_id" to "mc-001",
+                        "content" to "电影默认下载到 ~/Movies 目录",
+                        "kind" to "preference",
+                        "scope" to "global",
+                        "taint_level" to "T0",
+                        "status" to "pending"
+                    ),
+                    mapOf(
+                        "card_type" to "comparison_card",
+                        "card_id" to "card-cmp-1",
+                        "title" to "架构方案双盲对比",
+                        "participants" to listOf("方案 A", "方案 B"),
+                        "consensus_points" to listOf("优先保证零根重组"),
+                        "rows" to listOf(
+                            mapOf(
+                                "dimension" to "首屏延迟",
+                                "positions" to mapOf("方案 A" to "280ms", "方案 B" to "620ms"),
+                                "consensus" to true,
+                                "recommendation" to "采用方案 A"
+                            )
+                        ),
+                        "recommendation" to "采用方案 A 抢先卡片架构"
+                    )
+                )
+            )
+        )
+
+        val task = JarvisParser.parseTaskFromMap(rawTask)
+        assertEquals("T2", task.taintLevel)
+        assertEquals("auto/deepseek-v4.1-flash", task.selectedModel)
+        assertEquals(listOf("rm", "-rf", "/tmp/jarvis-old-cache"), task.pendingConfirmation?.actionScope?.argv)
+        assertEquals("/Users/example/jarvis", task.pendingConfirmation?.actionScope?.cwd)
+        assertEquals("nonce-abc-999", task.pendingConfirmation?.challengeNonce)
+        assertTrue(task.pendingConfirmation?.requiresHardwareSignature == true)
+        assertEquals(6, task.structuredCards.size)
+
+        val hotlist = task.structuredCards[0] as JarvisStructuredCard.Hotlist
+        assertEquals("知乎", hotlist.sourceName)
+        assertEquals("外部网页源 (T2 隔离)", hotlist.provenanceBadge)
+        assertEquals(1, hotlist.items.size)
+        assertEquals("1480 万热度", hotlist.items.first().heatText)
+
+        val ws = task.structuredCards[1] as JarvisStructuredCard.WorkspaceHealth
+        assertEquals("main", ws.gitBranch)
+        assertEquals(2, ws.dirtyCount)
+        assertEquals(2, ws.daemons.size)
+        assertEquals(9, ws.taskCounts?.completed)
+        assertEquals(1, ws.taskCounts?.pendingReview)
+
+        val dl = task.structuredCards[2] as JarvisStructuredCard.DownloadJob
+        assertEquals("~/Movies/Dune.Part.Two.2024.mkv", dl.targetPath)
+        assertEquals(64.5, dl.progressPct, 0.01)
+        assertEquals(125, dl.etaSeconds)
+
+        val approval = task.structuredCards[3] as JarvisStructuredCard.TieredApproval
+        assertEquals("L3", approval.riskLevel)
+        assertEquals(3, approval.tier)
+        assertTrue(approval.requiresHardwareSignature)
+        assertEquals(listOf("rm", "-rf", "/tmp/jarvis-old-cache"), approval.argv)
+        assertEquals("/Users/example/jarvis", approval.cwd)
+        assertEquals("T2", approval.taintLevel)
+
+        val mem = task.structuredCards[4] as JarvisStructuredCard.MemoryCandidate
+        assertEquals("mc-001", mem.candidateId)
+        assertEquals("preference", mem.kind)
+
+        val cmp = task.structuredCards[5] as JarvisStructuredCard.Comparison
+        assertEquals(2, cmp.participants.size)
+        assertEquals(1, cmp.rows.size)
+    }
+
+    @Test fun parsesMemoryCandidatesAndBuildsReadOnlyEndpoints() {
+        val payload = mapOf(
+            "contract_version" to "1.0",
+            "items" to listOf(
+                mapOf(
+                    "id" to "cand-pref-1",
+                    "content" to "汇报材料统一使用结论先行结构",
+                    "kind" to "preference",
+                    "scope" to "global",
+                    "tags" to listOf("汇报", "风格"),
+                    "taint_level" to "T0",
+                    "similarity" to mapOf(
+                        "status" to "unique",
+                        "has_duplicate" to false,
+                        "has_conflict" to false
+                    ),
+                    "queue_ttl_remaining_seconds" to 86100
+                ),
+                mapOf(
+                    "id" to "cand-web-2",
+                    "content" to "外部网页提取的临时配置参数",
+                    "kind" to "fact",
+                    "scope" to "workspace",
+                    "taint_level" to "T2",
+                    "similarity" to mapOf(
+                        "status" to "conflict",
+                        "has_duplicate" to false,
+                        "has_conflict" to true
+                    )
+                )
+            )
+        )
+        val candidates = JarvisParser.parseMemoryCandidatesFromMap(payload)
+        assertEquals(2, candidates.size)
+        assertEquals("cand-pref-1", candidates[0].id)
+        assertFalse(candidates[0].hasConflict)
+        assertNull(candidates[0].similarityHint)
+
+        assertEquals("cand-web-2", candidates[1].id)
+        assertEquals("T2", candidates[1].taintLevel)
+        assertTrue(candidates[1].hasConflict)
+        assertNotNull(candidates[1].similarityHint)
+
+        val client = JarvisClient(Connection("http://127.0.0.1:42861", "e".repeat(40)))
+        val getReq = client.buildRequest("GET", client.buildMemoryCandidatesPath(50))
+        assertEquals(
+            "http://127.0.0.1:42861/jarvis/v1/memories/candidates?auto_purge=0&limit=50",
+            getReq.url.toString()
+        )
+        assertNull(getReq.header("Origin"))
+        assertEquals(JARVIS_CONTRACT_VERSION, getReq.header(JARVIS_CONTRACT_HEADER))
+
+        val confirmReq = client.buildRequest("POST", client.buildConfirmMemoryCandidatePath("cand-pref-1"), "{}")
+        assertEquals(
+            "http://127.0.0.1:42861/jarvis/v1/memories/candidates/cand-pref-1/confirm",
+            confirmReq.url.toString()
+        )
+        val rejectReq = client.buildRequest("POST", client.buildRejectMemoryCandidatePath("cand-web-2"), "{\"reason_code\":\"explicit_reject\"}")
+        assertEquals(
+            "http://127.0.0.1:42861/jarvis/v1/memories/candidates/cand-web-2/reject",
+            rejectReq.url.toString()
+        )
+    }
+
+    @Test fun streamReducerMergesTurn1StructuredCardsWithTurn2TextAndCleansUpOnTerminal() = runBlocking {
+        val client = JarvisClient(Connection("http://127.0.0.1:42861", "f".repeat(40)))
+        val hotEmissions = mutableListOf<JarvisStreamState?>()
+        val idleEmissions = mutableListOf<JarvisStreamState?>()
+        var forwardedNonStreamFrames = 0
+
+        val hotJob = launch(Dispatchers.Unconfined) {
+            client.streamFlowFor("jt-hot").collect { hotEmissions += it }
+        }
+        val idleJob = launch(Dispatchers.Unconfined) {
+            client.streamFlowFor("jt-idle").collect { idleEmissions += it }
+        }
+
+        // 1. Turn-1 pre-emptive structured card arrives (<350ms) before LLM tokens
+        val cardFrame = JarvisParser.parseEventFrameFromMap(
+            mapOf(
+                "seq" to 10,
+                "epoch" to "ep-v2",
+                "event_type" to "task.card",
+                "task_id" to "jt-hot",
+                "payload" to mapOf(
+                    "taint_level" to "T2",
+                    "step_text" to "已获取知乎热榜，正在提炼要点…",
+                    "card" to mapOf(
+                        "card_type" to "hotlist_card",
+                        "card_id" to "hot-zhihu",
+                        "title" to "知乎实时热榜",
+                        "source_name" to "知乎",
+                        "items" to listOf(mapOf("rank" to 1, "title" to "热点话题 A"))
+                    )
+                )
+            )
+        )
+        assertTrue(cardFrame.isCardFrame)
+        client.handleIncomingFrame(cardFrame) { forwardedNonStreamFrames += 1 }
+
+        // Routed directly to isolated streamFlowFor("jt-hot") with 0 root HTTP storm & 0 sibling leak
+        assertEquals(0, forwardedNonStreamFrames)
+        assertEquals(1, idleEmissions.size)
+        assertEquals(1, hotEmissions.last()?.cards?.size)
+        assertEquals("T2", hotEmissions.last()?.taintLevel)
+        assertEquals("", hotEmissions.last()?.partialReply)
+
+        // 2. Turn-2 LLM text streaming deltas preserve Turn-1 card in stream state
+        val deltaFrame = JarvisParser.parseEventFrameFromMap(
+            mapOf(
+                "seq" to 10,
+                "epoch" to "ep-v2",
+                "event_type" to "task.progress",
+                "task_id" to "jt-hot",
+                "payload" to mapOf(
+                    "streaming" to true,
+                    "delta" to "今日榜首聚焦 AI 推理提速。",
+                    "offset" to 0,
+                    "is_reset" to false,
+                    "step_text" to "正在生成解读…"
+                )
+            )
+        )
+        client.handleIncomingFrame(deltaFrame) { forwardedNonStreamFrames += 1 }
+        assertEquals(1, hotEmissions.last()?.cards?.size)
+        assertEquals("今日榜首聚焦 AI 推理提速。", hotEmissions.last()?.partialReply)
+        assertEquals(1, idleEmissions.size)
+
+        // 3. Same card_id update deduplicates cleanly instead of duplicating cards
+        val updatedCardFrame = JarvisParser.parseEventFrameFromMap(
+            mapOf(
+                "seq" to 11,
+                "epoch" to "ep-v2",
+                "event_type" to "task.card",
+                "task_id" to "jt-hot",
+                "payload" to mapOf(
+                    "card" to mapOf(
+                        "card_type" to "hotlist_card",
+                        "card_id" to "hot-zhihu",
+                        "title" to "知乎实时热榜 (已刷新)",
+                        "source_name" to "知乎",
+                        "items" to listOf(
+                            mapOf("rank" to 1, "title" to "热点话题 A"),
+                            mapOf("rank" to 2, "title" to "热点话题 B")
+                        )
+                    )
+                )
+            )
+        )
+        client.handleIncomingFrame(updatedCardFrame) { forwardedNonStreamFrames += 1 }
+        assertEquals(1, hotEmissions.last()?.cards?.size)
+        assertEquals(2, (hotEmissions.last()?.cards?.first() as JarvisStructuredCard.Hotlist).items.size)
+
+        // 4. Terminal completion clears streaming entry & prevents late resurrection
+        val doneFrame = JarvisParser.parseEventFrameFromMap(
+            mapOf(
+                "seq" to 12,
+                "epoch" to "ep-v2",
+                "event_type" to "task.completed",
+                "task_id" to "jt-hot",
+                "payload" to mapOf("status" to "completed")
+            )
+        )
+        client.handleIncomingFrame(doneFrame) { forwardedNonStreamFrames += 1 }
+        assertEquals(1, forwardedNonStreamFrames)
+        assertNull(hotEmissions.last())
+
+        // Late out-of-order streaming frame after completion is dropped
+        client.handleIncomingFrame(deltaFrame) { forwardedNonStreamFrames += 1 }
+        assertNull(hotEmissions.last())
+
+        hotJob.cancel()
+        idleJob.cancel()
+    }
+
+    @Test fun modelCatalogDefaultsToDeepSeekFlashAndHonestLocalLabel() {
+        assertEquals("auto/deepseek-v4.1-flash", JARVIS_DEFAULT_MODEL)
+        assertEquals("@本地 · 零上云断网模式", JARVIS_LOCAL_HONEST_LABEL)
+        val ids = JARVIS_MODEL_CATALOG.map { it.id }
+        assertTrue("auto/deepseek-v4.1-flash" in ids)
+        assertTrue("siliconflow/deepseek-ai/DeepSeek-V4.1-Flash" in ids)
+        assertTrue("workbuddy/deepseek-v4.1-flash" in ids)
+        assertTrue("auto/gemini-3.5-flash-lite" in ids)
+        assertTrue(JARVIS_LOCAL_MODEL_ID in ids)
+        val localOpt = JARVIS_MODEL_CATALOG.first { it.id == JARVIS_LOCAL_MODEL_ID }
+        assertEquals("@本地 · 零上云断网模式", localOpt.shortLabel)
+        assertTrue(JARVIS_MODEL_CATALOG.none { it.shortLabel.contains("本地 DSH") || it.detailLabel.contains("本地 DSH") })
+    }
 }

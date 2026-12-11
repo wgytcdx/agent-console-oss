@@ -417,7 +417,7 @@ test('DshNativeBridge: unpaired health probe keeps pairedClients=0, multi-turn r
   assert.equal(state.pongs >= 1, true, 'must reply pong to bridge ping')
   assert.deepEqual(
     state.approvals.map(a => `${a.id}:${a.decision}`),
-    ['apr-safe-1:allowed-once', 'apr-danger-2:rejected']
+    ['apr-safe-1:rejected', 'apr-danger-2:rejected']
   )
 
   // Allow socket close event to settle on mock server

@@ -256,9 +256,28 @@ export function createWsV2({
   const effectiveBatchBytes = Math.max(1024, Math.floor(Number(batchBytes) || 32768))
 
   let seq = 0
-  const ring = [] // bounded FIFO up to effectiveRingSize: { seq, frameObj, encoded }
+  // Fixed-capacity O(1) circular ring buffer: avoids O(N) Array.shift() on every event once full.
+  const ringBuf = new Array(effectiveRingSize)
+  let ringStart = 0
+  let ringCount = 0
   const eventClients = new Set()
   const ptyClients = new Set()
+
+  function ringOldest() {
+    return ringCount > 0 ? ringBuf[ringStart] : null
+  }
+
+  function ringSliceAfter(sinceSeq) {
+    if (ringCount === 0) return []
+    const oldest = ringBuf[ringStart]
+    const skip = Math.max(0, sinceSeq - oldest.seq + 1)
+    if (skip >= ringCount) return []
+    const out = new Array(ringCount - skip)
+    for (let i = skip; i < ringCount; i++) {
+      out[i - skip] = ringBuf[(ringStart + i) % effectiveRingSize]
+    }
+    return out
+  }
 
   function buildEventFrame(event, payload, seqNum = seq) {
     return {
@@ -275,9 +294,12 @@ export function createWsV2({
     seq += 1
     const frameObj = buildEventFrame(event, payload, seq)
     const encoded = encodeWsFrame(WS_OP_TEXT, JSON.stringify(frameObj))
-    ring.push({ seq, frameObj, encoded })
-    if (ring.length > effectiveRingSize) {
-      ring.shift()
+    if (ringCount < effectiveRingSize) {
+      ringBuf[(ringStart + ringCount) % effectiveRingSize] = { seq, frameObj, encoded }
+      ringCount += 1
+    } else {
+      ringBuf[ringStart] = { seq, frameObj, encoded }
+      ringStart = (ringStart + 1) % effectiveRingSize
     }
     for (const client of eventClients) {
       if (client.socket.destroyed) {
@@ -315,7 +337,8 @@ export function createWsV2({
     const client = { socket }
     const epochParam = parsedUrl.searchParams.get('epoch')
     const sinceParam = parsedUrl.searchParams.get('since')
-    const oldestAvailableSeq = ring.length > 0 ? ring[0].seq : seq
+    const oldestEntry = ringOldest()
+    const oldestAvailableSeq = oldestEntry ? oldestEntry.seq : seq
 
     let replayEntries = []
     let resyncPayload = null
@@ -345,9 +368,9 @@ export function createWsV2({
           latest_seq: seq
         }
       } else if (validSinceInt < seq) {
-        const earliestSeq = ring.length > 0 ? ring[0].seq : seq + 1
-        if (ring.length > 0 && validSinceInt >= earliestSeq - 1) {
-          replayEntries = ring.filter(entry => entry.seq > validSinceInt)
+        const earliestSeq = oldestEntry ? oldestEntry.seq : seq + 1
+        if (ringCount > 0 && validSinceInt >= earliestSeq - 1) {
+          replayEntries = ringSliceAfter(validSinceInt)
         } else {
           resyncPayload = {
             reason: 'ring_evicted',
@@ -461,6 +484,10 @@ export function createWsV2({
     let observerDroppedBytes = 0
     let lastObserverSummaryMs = 0
     const earlyActions = []
+    let earlyActionBytes = 0
+    const MAX_EARLY_ACTIONS = 64
+    const MAX_EARLY_ACTION_BYTES = 256 * 1024
+    const hardInteractiveCap = Math.max(32 * 1024 * 1024, effectiveHighWater * 16)
 
     const ptyConn = {
       sessionId: resolvedSessionId,
@@ -530,6 +557,14 @@ export function createWsV2({
           handle.setPaused(true)
           sendBackpressure('paused', writable, 0)
         }
+        if (writable + payloadBuf.length > hardInteractiveCap) {
+          sendPtyError('interactive_backpressure_exceeded', 'terminal client stalled beyond 32 MiB socket buffer ceiling', true)
+          cleanup(true)
+          if (!socket.destroyed) {
+            try { socket.end(encodeWsClose(1008, 'pty_backpressure')) } catch { socket.destroy() }
+          }
+          return false
+        }
         return true // still flush already-buffered chunk without dropping bytes
       }
       if (observerDegraded && writable < effectiveHighWater / 2) {
@@ -593,6 +628,8 @@ export function createWsV2({
       clearBatchTimer()
       batchBufs = []
       batchLen = 0
+      earlyActions.length = 0
+      earlyActionBytes = 0
       ptyClients.delete(ptyConn)
       const h = handle
       handle = null
@@ -612,7 +649,11 @@ export function createWsV2({
     function dispatchClientMessage(op, payload) {
       if (closed) return
       if (!handle) {
-        earlyActions.push({ op, payload })
+        const byteLen = Buffer.isBuffer(payload) ? payload.length : Buffer.byteLength(String(payload || ''))
+        if (earlyActions.length < MAX_EARLY_ACTIONS && earlyActionBytes + byteLen <= MAX_EARLY_ACTION_BYTES) {
+          earlyActions.push({ op, payload })
+          earlyActionBytes += byteLen
+        }
         return
       }
       if (op === WS_OP_BINARY) {

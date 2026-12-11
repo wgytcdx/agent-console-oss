@@ -2,6 +2,9 @@ package local.agentconsole
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
+import android.content.pm.Signature
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -22,6 +25,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.core.content.FileProvider
 import java.io.File
+import java.io.IOException
+import java.security.MessageDigest
 import java.util.Locale
 
 internal data class AppUpdateInfo(
@@ -81,7 +86,57 @@ internal fun openInstallPermissionSettings(context: Context) {
     context.startActivity(intent)
 }
 
-internal fun installDownloadedApk(context: Context, apkFile: File): Boolean {
+private fun extractSignerDigests(pkgInfo: PackageInfo): Set<String> {
+    val sigs: Array<Signature> = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        val info = pkgInfo.signingInfo
+        when {
+            info == null -> emptyArray()
+            info.hasMultipleSigners() -> info.apkContentsSigners ?: emptyArray()
+            else -> info.signingCertificateHistory ?: info.apkContentsSigners ?: emptyArray()
+        }
+    } else {
+        @Suppress("DEPRECATION")
+        pkgInfo.signatures ?: emptyArray()
+    }
+    return sigs.mapNotNull { sig ->
+        runCatching {
+            MessageDigest.getInstance("SHA-256")
+                .digest(sig.toByteArray())
+                .joinToString("") { "%02x".format(it) }
+        }.getOrNull()
+    }.toSet()
+}
+
+internal fun verifySelfUpdateApkPackage(context: Context, apkFile: File) {
+    val pm = context.packageManager
+    val archiveInfo: PackageInfo? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        @Suppress("DEPRECATION")
+        pm.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.GET_SIGNING_CERTIFICATES)
+    } else {
+        @Suppress("DEPRECATION")
+        pm.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.GET_SIGNATURES)
+    }
+    val archive = archiveInfo ?: throw IOException("无法解析 APK 安装包元数据")
+    if (archive.packageName != context.packageName) {
+        throw SecurityException("升级包应用标识 (${archive.packageName}) 与当前应用不一致，已拦截安装")
+    }
+    val installed: PackageInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+    } else {
+        @Suppress("DEPRECATION")
+        pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNATURES)
+    }
+    val archiveCerts = extractSignerDigests(archive)
+    val installedCerts = extractSignerDigests(installed)
+    if (installedCerts.isNotEmpty() && (archiveCerts.isEmpty() || archiveCerts.intersect(installedCerts).isEmpty())) {
+        throw SecurityException("升级包签名证书与当前已安装版本不一致，已拦截安装")
+    }
+}
+
+internal fun installDownloadedApk(context: Context, apkFile: File, requireSameAppSignature: Boolean = true): Boolean {
+    if (requireSameAppSignature) {
+        verifySelfUpdateApkPackage(context, apkFile)
+    }
     if (!canInstallPackages(context)) {
         openInstallPermissionSettings(context)
         return false

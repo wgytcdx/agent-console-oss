@@ -2,12 +2,12 @@
   "contractName": "jarvis-v1",
   "contractVersion": "1.0",
   "target": "kotlin",
-  "sourceCommit": "25a6387c5268e73e44c05f2dfab0209f82dbc219",
+  "sourceCommit": "ce6d317363ee0319d25131f00254fc194fc274df",
   "sourceRelativeDir": "../../../../../../hub/contract/jarvis-v1",
   "files": {
     "CONTRACT_VERSION": "5717e7c840171019a4eeab5b79a7f894a4986eaff93d04ec5b12c9a189f594bf",
     "fixtures/audit-events.json": "85e56b3a8fd31ade15a2a8078e9db92a4e30609120e548595a4bc1d847c2801b",
-    "fixtures/confirmation-token.json": "4730c7e2df6b0caca4a7e3a0a9041f22cf4f3f378ab91eee44cc5d1d02e7df97",
+    "fixtures/confirmation-token.json": "13129416bc92f31401c6677975dd9c82082bade4dd6a08214e1cf24b052f76e6",
     "fixtures/error.json": "2efd5818860d3a0ef5f0db40a306d5c94eb7ccdc6690e27eede793389c65dcc5",
     "fixtures/executor-manifests.json": "5d7e90754c14c4942304bd1468862e614d8abf5e94007ee2665876c2a6a453a3",
     "fixtures/executor-rpc-requests.json": "b7e641e7328d5056832b1b313c9f41b4169a9b64f4b4fa1409e54176c087eacc",
@@ -16,8 +16,8 @@
     "fixtures/orchestration-directives.json": "22841beeb7a3641d033b181b917aa4e219d3592439407c06b1788a31d8b9d39b",
     "fixtures/orchestration-views.json": "96691281ddc6b78ca76ae84319e1e202f8b727f4e5cf91cddc505cc4b7d6c8c0",
     "fixtures/permission-policy.json": "303734eb4fef170fcc5295b90dc7f3b0f14d9358f2895dca2150a7dbadfb6d97",
-    "fixtures/task-lifecycle.json": "e19222dfddd2680103326e79015d7b5cf8772e4ebee8c30f740fdc0012f41527",
-    "fixtures/ws-events.json": "3bc6433968bd7f6dbf3d41ef2f76f940b70163e295ee7058d471392a26130544",
-    "jarvis-v1.schema.json": "459961f684ec80c8fcb0dd6fc3f9dd37563acbd2b752976dd7b0bbbb14d1f520"
+    "fixtures/task-lifecycle.json": "7845c10f3e8bdf3b2adc19d7bc04242f4dd61096157bc74d5faa48bba3e9598a",
+    "fixtures/ws-events.json": "28a06848960ff44bcde8a3e54a51f04443b35bf4bcafbb5543f6493256edcb3e",
+    "jarvis-v1.schema.json": "6789aac9b4e730122e7681e6198f4b5437b33c6136ecac8381ebd0248da82abb"
   }
 }

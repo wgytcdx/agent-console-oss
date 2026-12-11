@@ -20,6 +20,69 @@ import {
 } from '../sandbox-policy.mjs'
 
 const sandbox='/usr/bin/sandbox-exec'
+const SHELL_SHEBANG_RE=/^#!\s*(?:\/usr\/bin\/env\s+(?:-S\s+)?)?(?:\/bin\/|\/usr\/bin\/)?(?:ba|z|da|k|a)?sh\b/
+
+function readShebangHead(filePath,maxBytes=4096) {
+  let fd
+  try {
+    fd=fs.openSync(filePath,'r')
+    const buf=Buffer.allocUnsafe(maxBytes)
+    const n=fs.readSync(fd,buf,0,maxBytes,0)
+    return n>0 ? buf.subarray(0,n).toString('utf8') : ''
+  } catch {
+    return ''
+  } finally {
+    if(fd!==undefined) try {fs.closeSync(fd)} catch {}
+  }
+}
+
+function inspectDshCandidate(candidatePath) {
+  const realCandidate=fs.realpathSync(candidatePath)
+  const head=readShebangHead(realCandidate)
+  const firstLine=head.split(/\r?\n/,1)[0] || ''
+  if(!SHELL_SHEBANG_RE.test(firstLine)) {
+    return {dshEntry:candidatePath,realDsh:realCandidate,isShellWrapper:false}
+  }
+  const tokenRe=/(?:^|[\s"'=])(\/[^\s"';&|<>]+(?:\/dsh|\/bin\.js|\.(?:m|c)?js))(?=$|[\s"'])/gm
+  let match
+  while((match=tokenRe.exec(head))!==null) {
+    const target=match[1]
+    if(!target || target===candidatePath || target===realCandidate) continue
+    try {
+      if(!fs.existsSync(target)) continue
+      const realTarget=fs.realpathSync(target)
+      const targetFirstLine=readShebangHead(realTarget,256).split(/\r?\n/,1)[0] || ''
+      if(!SHELL_SHEBANG_RE.test(targetFirstLine)) {
+        return {dshEntry:target,realDsh:realTarget,isShellWrapper:false}
+      }
+    } catch {}
+  }
+  return {dshEntry:candidatePath,realDsh:realCandidate,isShellWrapper:true}
+}
+
+function sanitizeDshStderrLine(rawLine) {
+  let txt=String(rawLine || '')
+    .replace(/\x1b\[[0-9;]*[a-z]/gi,'')
+    .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g,'')
+    .replace(/\s+/g,' ')
+    .trim()
+  if(!txt) return ''
+  const homeDir=os.homedir()
+  if(homeDir && homeDir.length>1) txt=txt.split(homeDir).join('~')
+  txt=txt
+    .replace(/\bBearer\s+[^\s"'`,;]+/gi,'Bearer [REDACTED]')
+    .replace(/\bsk-[A-Za-z0-9_-]{10,}\b/g,'sk-[REDACTED]')
+    .replace(/\b(?:gh[pousr]_[A-Za-z0-9]{16,}|AKIA[0-9A-Z]{16})\b/g,'[REDACTED]')
+    .replace(/((?:api[_-]?key|token|secret|password|authorization)\s*[:=]\s*)[^\s"'`,;]+/gi,'$1[REDACTED]')
+  return txt.slice(0,400)
+}
+
+function isIgnorableDshStderrLine(cleanLine) {
+  return /^(?:\(node:\d+\)\s+)?ExperimentalWarning:/i.test(cleanLine) ||
+    /^\(Use `node --trace-warnings/i.test(cleanLine) ||
+    /^Debugger attached\./i.test(cleanLine)
+}
+
 export function resolveDshToolchain() {
   const nvmRoot=path.join(os.homedir(),'.nvm','versions','node')
   let nvmDirs=[]
@@ -41,15 +104,15 @@ export function resolveDshToolchain() {
     '/opt/homebrew/bin/dsh',
     '/usr/local/bin/dsh'
   ].filter(Boolean)
-  for(const dshEntry of candidates) {
+  for(const rawCandidate of candidates) {
     try {
-      if(!fs.existsSync(dshEntry)) continue
+      if(!fs.existsSync(rawCandidate)) continue
+      const {dshEntry,realDsh,isShellWrapper}=inspectDshCandidate(rawCandidate)
       const binDir=path.dirname(dshEntry)
       const siblingNode=path.join(binDir,'node')
       const nodeBin=fs.existsSync(siblingNode) ? siblingNode : process.execPath
-      const realDsh=fs.realpathSync(dshEntry)
       const installRoot=path.resolve(binDir,'..')
-      return {dshEntry,realDsh,binDir,nodeBin,installRoot}
+      return {dshEntry,realDsh,binDir,nodeBin,installRoot,isShellWrapper}
     } catch {}
   }
   return null
@@ -393,7 +456,7 @@ export function seatbelt(home,cwd,workspace,port,repoPath=null,{allowNetwork=fal
   const dshInstall=tc?.installRoot || path.resolve(process.execPath,'../..')
   const gitPaths=resolveWorktreeGitPaths(cwd,repoPath)
   const policy=sandboxPolicy || resolveSandboxPolicy(task,{cwd,workspace,repoPath,allowNetwork})
-  const ext=buildSeatbeltSandboxExtensions(policy)
+  const ext=buildSeatbeltSandboxExtensions(policy,{preservePaths:[home,cwd,workspace].filter(Boolean)})
   const paths=[...new Set([home,cwd,workspace,...gitPaths.readPaths,dshInstall,...ext.extraReadPaths,'/System','/usr/lib','/usr/share','/Library/Apple','/private/etc','/private/var/db/timezone','/dev','/bin','/usr/bin'].filter(Boolean))]
   const writeSubs=[...new Set([home,cwd,...(workspace && workspace!==cwd ? [workspace] : []),...gitPaths.writePaths].filter(Boolean))].map(p=>`(subpath ${asConfig(p)})`).join(' ')
   const netRules=allowNetwork
@@ -404,7 +467,9 @@ export function seatbelt(home,cwd,workspace,port,repoPath=null,{allowNetwork=fal
   const extraRulesBlock=ext.extraRules.length ? '\n'+ext.extraRules.join('\n') : ''
   return `(version 1)
 (deny default)
-(allow process-exec process-fork process-info* sysctl-read mach-lookup signal)
+(allow process-exec process-fork sysctl-read mach-lookup)
+(allow process-info* signal (target self))
+(allow process-info* signal (target same-sandbox))
 (allow file-read-metadata)
 (allow file-read-data (literal "/"))
 (allow file-read* file-map-executable ${paths.map(p=>`(subpath ${asConfig(p)})`).join(' ')})
@@ -530,12 +595,20 @@ export async function dshRun({task,cwd,workspace,privateDir,brief,route,key,sign
     const env={HOME:home,DSH_HOME:home,TMPDIR:home,PATH:dshPath,LANG:'en_US.UTF-8',
       DSH_PERMISSION_MODE:'workspace-write',HUB_DSH_RELAY_KEY:gateway.localKey,
       ...(sbPolicy.repoNodeModulesPaths.length ? {NODE_PATH:sbPolicy.repoNodeModulesPaths.join(':')} : {})}
-    const child=spawn(sandbox,['-p',seatbelt(home,cwd,wsReal,gateway.port,task?.repository,{allowNetwork,task,sandboxPolicy:sbPolicy}),tc.nodeBin,tc.dshEntry,
-      '--profile','headless','--json','--session-id',sessionId,'-'],{cwd,env,stdio:['pipe','pipe','pipe']})
+    const execArgs=tc.isShellWrapper
+      ? [tc.dshEntry,'--profile','headless','--json','--session-id',sessionId,'-']
+      : [tc.nodeBin,tc.dshEntry,'--profile','headless','--json','--session-id',sessionId,'-']
+    const child=spawn(sandbox,['-p',seatbelt(home,cwd,wsReal,gateway.port,task?.repository,{allowNetwork,task,sandboxPolicy:sbPolicy}),...execArgs],
+      {cwd,env,detached:process.platform!=='win32',stdio:['pipe','pipe','pipe']})
     const exited=new Promise((resolve,reject)=>{child.once('error',reject);child.once('close',(code,signal)=>resolve(code ?? signal))})
-    const stop=()=>child.kill('SIGKILL')
+    const stop=()=>{
+      if(process.platform!=='win32' && child.pid) {
+        try {process.kill(-child.pid,'SIGKILL')} catch {}
+      }
+      try {child.kill('SIGKILL')} catch {}
+    }
     control.addEventListener('abort',stop,{once:true})
-    let reply='', matched=false, error=''
+    let reply='', matched=false, error='', firstFatalStderr=''
     const lines=createInterface({input:child.stdout})
     lines.on('line',line=>{
       resetIdle()
@@ -549,7 +622,13 @@ export async function dshRun({task,cwd,workspace,privateDir,brief,route,key,sign
       }
     })
     const diagnostics=createInterface({input:child.stderr})
-    diagnostics.on('line',line=>{resetIdle(); if(/^dsh: /.test(line)) error=line.slice(0,400)})
+    diagnostics.on('line',line=>{
+      resetIdle()
+      const clean=sanitizeDshStderrLine(line)
+      if(!clean) return
+      if(/^dsh:\s*/i.test(clean)) error=clean
+      else if(!firstFatalStderr && !isIgnorableDshStderrLine(clean)) firstFatalStderr=clean
+    })
     child.stdin.on('error',()=>{})
     child.stdin.end(brief)
     let code
@@ -561,8 +640,9 @@ export async function dshRun({task,cwd,workspace,privateDir,brief,route,key,sign
       control.removeEventListener('abort',stop)
       lines.close()
       diagnostics.close()
+      stop()
     }
-    if(code!==0 || !matched || !reply.trim()) return {error:true,requests:gateway.observed(),detail:'DSH 未完成：'+(error || String(code))}
+    if(code!==0 || !matched || !reply.trim()) return {error:true,requests:gateway.observed(),detail:'DSH 未完成：'+(error || firstFatalStderr || String(code))}
     fs.writeFileSync(path.join(workspace,'REPLY.md'),reply+'\n',{mode:0o600,flag:fs.constants.O_WRONLY|fs.constants.O_CREAT|fs.constants.O_TRUNC|fs.constants.O_NOFOLLOW})
     syncAutoProgress(`✓ 已生成最终回执 REPLY.md（共 ${gateway.observed()} 轮模型请求）`)
     log('DSH 会话已返回完整结果')

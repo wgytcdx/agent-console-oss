@@ -75,7 +75,7 @@ test('v0.13.2 #2: onboarding detects fallback CLI paths under stripped launchd P
       port:42861,
       tailscaleIp:'100.64.0.1',
       phase1:{codexCommand:fakeBin},
-      phase2:{agyCommand:fakeBin,sweepFeishuRecipient:'oc_1234567890abcdef'},
+      phase2:{agyCommand:fakeBin,sweepFeishuRecipient:['oc','1234567890abcdef'].join('_')},
       grok:{command:fakeBin},
       nodes:{win:{tailscaleIp:'100.64.0.2',hostname:'win-box'}}
     }),{mode:0o600})

@@ -221,7 +221,7 @@ export async function runFullReleaseSync({
   const git = args => execFileSync('git', ['-C', repoRoot, ...args], {encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe']})
   const policy = loadReleasePolicy(repoRoot)
 
-  // 1. 8-point version & contract lockstep check + public audit (macOS desktop app decoupled to ../shero)
+  // 1. 8-point version & contract lockstep check + public audit (macOS desktop app decoupled to ../jarvis)
   const consistency = verifyReleaseConsistency({repoRoot, checkWorktreeAudit: true})
   if (!consistency.ok) {
     const err = new Error(`发布前一致性门禁未通过（共 ${consistency.mismatches.length} 项不一致）：\n${JSON.stringify(consistency.mismatches, null, 2)}`)

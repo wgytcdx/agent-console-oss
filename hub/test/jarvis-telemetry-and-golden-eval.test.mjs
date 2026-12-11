@@ -554,6 +554,7 @@ test('6) Real isolated Hub HTTP E2E for /jarvis/v1/telemetry* endpoints & RBAC',
   const turnRes = await req('POST', '/jarvis/v1/tasks', {
     body: {
       prompt: `查一下 magpie 额度状态 ${secretPromptTag}`,
+      action_params: {capability_id: 'magpie.quota.read'},
       execute_immediately: true,
       async_execution: false
     }
@@ -569,7 +570,7 @@ test('6) Real isolated Hub HTTP E2E for /jarvis/v1/telemetry* endpoints & RBAC',
   assert.equal(summaryRes.json.no_plaintext, true)
   assert.equal(summaryRes.json.summary.total_turns, 1)
   assert.equal(summaryRes.json.summary.succeeded_turns, 1)
-  assert.equal(summaryRes.json.by_route[0].route_category, 'simple_qa')
+  assert.equal(summaryRes.json.by_route[0].route_category, 'device_action')
   assert.equal(summaryRes.json.by_executor[0].executor_id, 'magpie-quota-executor')
   assert.equal(JSON.stringify(summaryRes.json).includes(secretPromptTag), false)
 

@@ -1,0 +1,9 @@
+# Critical security, sandbox, daemon, and CI governance paths
+* @wgytcdx
+/.github/ @wgytcdx
+/hub/src/sandbox-policy.mjs @wgytcdx
+/hub/src/server.mjs @wgytcdx
+/hub/src/jarvis/ @wgytcdx
+/hub/pty-daemon/ @wgytcdx
+/win-worker/ @wgytcdx
+/android/ @wgytcdx

@@ -438,6 +438,7 @@ export class QuotaSampleStore {
 
     const latest = this.db.prepare('SELECT MAX(sampled_ms) AS m FROM quota_samples').get()
     this._lastSampledMs = typeof latest?.m === 'number' && Number.isFinite(latest.m) ? latest.m : null
+    this._queryMemo = null
     this._timer = null
     this._stopped = false
   }
@@ -501,8 +502,11 @@ export class QuotaSampleStore {
       }
     })
 
-    if (inserted > 0) {
-      this._lastSampledMs = this._lastSampledMs === null ? tsMs : Math.max(this._lastSampledMs, tsMs)
+    if (inserted > 0 || pruned > 0) {
+      if (inserted > 0) {
+        this._lastSampledMs = this._lastSampledMs === null ? tsMs : Math.max(this._lastSampledMs, tsMs)
+      }
+      this._queryMemo = null
     }
 
     return {
@@ -522,17 +526,35 @@ export class QuotaSampleStore {
     const tsNow = Number.isFinite(Number(nowMs)) ? Math.floor(Number(nowMs)) : Date.now()
     const sinceMs = tsNow - Math.floor(cleanDays * DAY_MS)
     const provFilter = typeof provider === 'string' && provider.trim() ? provider.trim() : null
-
-    const rawRows = provFilter
-      ? this._stmtQueryByProvider.all(provFilter, sinceMs, tsNow)
-      : this._stmtQueryAll.all(sinceMs, tsNow)
-
     const acctFilter = typeof accountKey === 'string' && accountKey.trim() ? accountKey.trim() : null
     const winFilter = typeof windowKind === 'string' && windowKind.trim() ? windowKind.trim() : null
 
-    const filteredRows = (acctFilter || winFilter)
-      ? rawRows.filter(r => (!acctFilter || r.account_key === acctFilter) && (!winFilter || r.window_kind === winFilter))
-      : rawRows
+    if (!provFilter && !acctFilter && !winFilter) {
+      const memoKey = `${this._lastSampledMs ?? 'none'}:${cleanDays}:${Math.floor(tsNow / 30000)}`
+      if (this._queryMemo && this._queryMemo.key === memoKey) {
+        return this._queryMemo.value
+      }
+    }
+
+    let filteredRows
+    if (acctFilter || winFilter) {
+      const clauses = ['sampled_ms >= ? AND sampled_ms <= ?']
+      const params = [sinceMs, tsNow]
+      if (provFilter) { clauses.push('provider = ?'); params.push(provFilter) }
+      if (acctFilter) { clauses.push('account_key = ?'); params.push(acctFilter) }
+      if (winFilter) { clauses.push('window_kind = ?'); params.push(winFilter) }
+      filteredRows = this.db.prepare(`
+        SELECT id, sampled_at, sampled_ms, provider, account_key, window_kind,
+               remaining_pct, resets_at_utc, expiring_48h, meta_json
+        FROM quota_samples
+        WHERE ${clauses.join(' AND ')}
+        ORDER BY sampled_ms ASC, id ASC
+      `).all(...params)
+    } else {
+      filteredRows = provFilter
+        ? this._stmtQueryByProvider.all(provFilter, sinceMs, tsNow)
+        : this._stmtQueryAll.all(sinceMs, tsNow)
+    }
 
     const samples = []
     const seriesMap = new Map()
@@ -653,13 +675,20 @@ export class QuotaSampleStore {
       a.account_key.localeCompare(b.account_key)
     )
 
-    return {
+    const out = {
       days: cleanDays,
       samples,
       series,
       slopes,
       expiring_48h
     }
+    if (!provFilter && !acctFilter && !winFilter) {
+      this._queryMemo = {
+        key: `${this._lastSampledMs ?? 'none'}:${cleanDays}:${Math.floor(tsNow / 30000)}`,
+        value: out
+      }
+    }
+    return out
   }
 
   start(getQuotasFn, { immediate = true } = {}) {

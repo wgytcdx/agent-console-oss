@@ -75,18 +75,20 @@ export async function prepareTaskWorkspace({
       worktreePath=paths.repoDir
     } else if(!isRemoteUrl && fs.existsSync(path.join(repoSpec,'.git'))) {
       // Isolated Git worktree on branch agent-task/<taskId> (exact parity with Mac worktree.mjs)
+      const safeGitFlags=['-c','core.hooksPath=/dev/null','-c','core.fsmonitor=false','-c','core.symlinks=false','-c','protocol.ext.allow=never']
       try {
-        await execRunner(gitBinary,['-C',repoSpec,'worktree','add','-B',branch,paths.repoDir,'HEAD'],{timeout:30000})
+        await execRunner(gitBinary,[...safeGitFlags,'-C',repoSpec,'worktree','add','-B',branch,paths.repoDir,'HEAD'],{timeout:30000})
         worktreePath=paths.repoDir
       } catch {
         // Fallback: isolated local clone if worktree add is blocked on target repo
-        await execRunner(gitBinary,['clone','--no-hardlinks',repoSpec,paths.repoDir],{timeout:60000})
-        await execRunner(gitBinary,['-C',paths.repoDir,'checkout','-B',branch],{timeout:15000})
+        await execRunner(gitBinary,[...safeGitFlags,'clone','--no-hardlinks','--',repoSpec,paths.repoDir],{timeout:60000})
+        await execRunner(gitBinary,[...safeGitFlags,'-C',paths.repoDir,'checkout','-B',branch],{timeout:15000})
         worktreePath=paths.repoDir
       }
     } else if(isRemoteUrl) {
-      await execRunner(gitBinary,['clone',repoSpec,paths.repoDir],{timeout:120000})
-      await execRunner(gitBinary,['-C',paths.repoDir,'checkout','-B',branch],{timeout:15000})
+      const safeGitFlags=['-c','core.hooksPath=/dev/null','-c','core.fsmonitor=false','-c','core.symlinks=false','-c','protocol.ext.allow=never']
+      await execRunner(gitBinary,[...safeGitFlags,'clone','--',repoSpec,paths.repoDir],{timeout:120000})
+      await execRunner(gitBinary,[...safeGitFlags,'-C',paths.repoDir,'checkout','-B',branch],{timeout:15000})
       worktreePath=paths.repoDir
     }
   }
@@ -111,8 +113,9 @@ export function scanDirRel(baseDir,sub='') {
 export async function collectRepoArtifacts(repoDir,{gitBinary=process.platform==='win32' ? 'git.exe' : '/usr/bin/git',execRunner=defaultExec}={}) {
   if(!repoDir || !fs.existsSync(path.join(repoDir,'.git'))) return []
   try {
-    const diffRes=await execRunner(gitBinary,['-C',repoDir,'diff','--name-only','HEAD'],{timeout:15000})
-    const untrackedRes=await execRunner(gitBinary,['-C',repoDir,'ls-files','--others','--exclude-standard'],{timeout:15000})
+    const safeGitFlags=['-c','core.hooksPath=/dev/null','-c','core.fsmonitor=false','-c','core.symlinks=false','-c','protocol.ext.allow=never']
+    const diffRes=await execRunner(gitBinary,[...safeGitFlags,'-C',repoDir,'diff','--name-only','HEAD'],{timeout:15000})
+    const untrackedRes=await execRunner(gitBinary,[...safeGitFlags,'-C',repoDir,'ls-files','--others','--exclude-standard'],{timeout:15000})
     const combined=[
       ...String(diffRes.stdout || '').split(/\r?\n/),
       ...String(untrackedRes.stdout || '').split(/\r?\n/)

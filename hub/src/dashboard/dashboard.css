@@ -1366,3 +1366,28 @@ dialog form{display:grid;gap:var(--sp-3)}
 .ob-plugin-row{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:var(--sp-2)}
 .ob-agent-list{display:grid;gap:var(--sp-2)}
 .ob-agent-row{display:flex;align-items:center;justify-content:space-between;gap:var(--sp-2);flex-wrap:wrap;padding:10px 12px;border:1px solid var(--bd);border-radius:var(--r-sm);background:var(--sf2)}
+
+/* Resident Idle Quota Harvester Panel (5 always-visible tasks) */
+.hv-panel{display:grid;gap:var(--sp-3);margin:var(--sp-3) 0}
+.hv-head-row{align-items:flex-start}
+.hv-actions{display:flex;align-items:center;gap:var(--sp-2);flex-wrap:wrap}
+.hv-banner{padding:8px 12px;border-radius:var(--r-sm);border:1px solid var(--bd);background:var(--sf2);font-size:var(--fs-sm);color:var(--tx)}
+.hv-banner.is-ok{border-color:color-mix(in srgb,var(--ok) 45%,var(--bd));background:color-mix(in srgb,var(--ok) 8%,var(--sf2))}
+.hv-banner.is-err{border-color:color-mix(in srgb,var(--err) 45%,var(--bd));background:color-mix(in srgb,var(--err) 8%,var(--sf2));color:var(--err)}
+.hv-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:var(--sp-3)}
+.hv-grid-compact{grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:var(--sp-2)}
+.hv-card{display:flex;flex-direction:column;gap:8px;padding:12px 14px;border:1px solid var(--bd);border-radius:var(--r-md,10px);background:var(--sf2);transition:border-color var(--dur),opacity var(--dur)}
+.hv-card.is-disabled{opacity:.72}
+.hv-card.is-running{border-color:var(--ac)}
+.hv-card-top{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.hv-card-title-wrap{display:flex;align-items:center;gap:6px;min-width:0}
+.hv-order{font-size:11px;padding:1px 6px;border-radius:999px;background:var(--sf);border:1px solid var(--bd);color:var(--mu)}
+.hv-card-title{font-size:var(--fs-sm);font-weight:700;color:var(--tx);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hv-card-top-right{display:flex;align-items:center;gap:6px;flex:none}
+.hv-mini-sw{transform:scale(.86);transform-origin:right center}
+.hv-card-desc{margin:0;font-size:12px;line-height:1.45}
+.hv-card-hint{font-size:11px;color:var(--mu);padding:4px 8px;border-radius:var(--r-sm);background:var(--sf);border:1px solid color-mix(in srgb,var(--bd) 70%,transparent);word-break:break-word}
+.hv-card-snap{margin-top:auto;padding:8px 10px;border-radius:var(--r-sm);background:var(--bg);border:1px solid color-mix(in srgb,var(--bd) 65%,transparent);display:grid;gap:3px}
+.hv-snap-headline{font-size:12px;font-weight:600;color:var(--tx);line-height:1.4}
+.hv-snap-meta,.hv-snap-empty{font-size:11px}
+.hv-card-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;padding-top:4px}

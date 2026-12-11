@@ -29,6 +29,11 @@ $entry = Join-Path $WorkerDir "src\index.mjs"
 $configPath = Join-Path $WorkerDir "config.json"
 
 function Write-WatchdogLog([string]$msg) {
+  try {
+    if ((Test-Path $watchdogLog) -and ((Get-Item $watchdogLog).Length -ge 10MB)) {
+      Move-Item -Path $watchdogLog -Destination "$watchdogLog.1" -Force -ErrorAction SilentlyContinue
+    }
+  } catch {}
   $ts = (Get-Date).ToString("o")
   Add-Content -Path $watchdogLog -Value "$ts [watchdog] $msg" -ErrorAction SilentlyContinue
 }
@@ -56,7 +61,12 @@ function Test-WorkerHealth($cfg) {
 function Stop-WorkerTree([int]$targetPid) {
   if ($targetPid -le 0) { return }
   try {
-    & taskkill.exe /PID $targetPid /T /F 2>$null | Out-Null
+    $sysTaskkill = Join-Path $env:SystemRoot "System32\taskkill.exe"
+    if ($env:SystemRoot -and (Test-Path $sysTaskkill)) {
+      & $sysTaskkill /PID $targetPid /T /F 2>$null | Out-Null
+    } else {
+      & taskkill.exe /PID $targetPid /T /F 2>$null | Out-Null
+    }
   } catch {}
 }
 

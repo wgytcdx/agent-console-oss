@@ -192,16 +192,16 @@ test('S1, S2, S4, S5: display leftovers cleaned, Mac-only agents blocked at ledg
     const tWinUrl=ledger.tx(()=>ledger.create({
       title:'Win Git URL Codex 任务',
       description:'验证远端 Git URL',
-      repository:'https://github.com/wgytcdx/agent-console.git',
+      repository:'https://github.com/example/agent-console.git',
       assignee:'codex',
       execution_node:'win'
     }))
-    assert.equal(tWinUrl.repository,'https://github.com/wgytcdx/agent-console.git')
+    assert.equal(tWinUrl.repository,'https://github.com/example/agent-console.git')
 
     const nodes=new NodeManager(ledger.db,cfg)
     const dispatcher=new Dispatcher(ledger,cfg,()=>{},{root:dir,nodes})
     assert.equal(dispatcher.repositoryAllowed('C:\\Users\\worker\\projects\\agent-console',{nodeId:'win'}),true)
-    assert.equal(dispatcher.repositoryAllowed('https://github.com/wgytcdx/agent-console.git',{nodeId:'win'}),true)
+    assert.equal(dispatcher.repositoryAllowed('https://github.com/example/agent-console.git',{nodeId:'win'}),true)
     // Mac allowlist still enforced for Mac tasks!
     assert.equal(dispatcher.repositoryAllowed('/Users/other/forbidden',{nodeId:'mac'}),false)
     assert.equal(dispatcher.repositoryAllowed('/Users/mac-only/allowed-repo',{nodeId:'mac'}),true)

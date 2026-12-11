@@ -4,6 +4,9 @@ import path from 'node:path'
 
 export const JARVIS_CONTRACT_VERSION = '1.0'
 const WHITELISTED_WIN_SCRIPTS = Object.freeze(['build-check', 'git-status', 'test-smoke'])
+const PROTECTED_WORKER_SUBPATHS = new Set(['config.json', 'src', 'scripts', 'logs', '.jarvis-trash', 'data', 'dsh-home'])
+const MAX_CONSUMED_NONCES = 4096
+const MAX_WIN_SNAPSHOTS = 256
 
 function canonicalize(value) {
   if (value === null || typeof value !== 'object') return JSON.stringify(value)
@@ -38,8 +41,10 @@ export function computeTokenSignature(payload, secretKey) {
 export function verifyWinConfirmationToken({
   token,
   expectedTaskId,
+  expectedStepId = null,
   expectedRiskLevel,
   expectedActionScope,
+  expectedTargets = null,
   expectedDeviceId,
   secretKey,
   consumedNonces,
@@ -64,11 +69,8 @@ export function verifyWinConfirmationToken({
   if (!Number.isFinite(expiresMs) || nowMs > expiresMs) {
     return {ok: false, code: 'CONFIRMATION_EXPIRED_FAIL_CLOSED', reason: '确认令牌已过期，默认安全拒绝'}
   }
-  if (expectedActionScope) {
-    const expectedSha = computeActionScopeSha256(expectedActionScope)
-    if (token.action_scope_sha256 !== expectedSha) {
-      return {ok: false, code: 'CONFIRMATION_SCOPE_DRIFT', reason: '动作范围摘要漂移（TOCTOU 拦截）'}
-    }
+  if (!token.nonce || typeof token.nonce !== 'string') {
+    return {ok: false, code: 'CONFIRMATION_BAD_NONCE', reason: '确认令牌缺少有效 nonce'}
   }
   const expectedSig = computeTokenSignature(token, secretKey)
   const a = Buffer.from(String(token.signature || ''), 'utf8')
@@ -81,6 +83,30 @@ export function verifyWinConfirmationToken({
       return {ok: false, code: 'CONFIRMATION_REPLAY_DETECTED', reason: '一次性确认令牌重放拦截'}
     }
     consumedNonces.add(token.nonce)
+    while (consumedNonces.size > MAX_CONSUMED_NONCES) {
+      const oldest = consumedNonces.values().next().value
+      if (oldest === undefined) break
+      consumedNonces.delete(oldest)
+    }
+  }
+  if (expectedStepId && token.step_id && token.step_id !== expectedStepId) {
+    return {ok: false, code: 'CONFIRMATION_STEP_MISMATCH', reason: '确认令牌步骤不匹配'}
+  }
+  if (expectedActionScope) {
+    const expectedSha = computeActionScopeSha256(expectedActionScope)
+    if (token.action_scope_sha256 !== expectedSha) {
+      return {ok: false, code: 'CONFIRMATION_SCOPE_DRIFT', reason: '动作范围摘要漂移（TOCTOU 拦截）'}
+    }
+  }
+  if (Array.isArray(expectedTargets) && expectedTargets.length > 0) {
+    if (!Array.isArray(token.action_scope?.targets) || token.action_scope.targets.length === 0) {
+      return {ok: false, code: 'CONFIRMATION_SCOPE_DRIFT', reason: '确认令牌缺少明确绑定的执行目标列表'}
+    }
+    const actualNorm = expectedTargets.map(v => String(v ?? '')).sort()
+    const approvedNorm = token.action_scope.targets.map(v => String(v ?? '')).sort()
+    if (actualNorm.length !== approvedNorm.length || actualNorm.some((v, idx) => v !== approvedNorm[idx])) {
+      return {ok: false, code: 'CONFIRMATION_SCOPE_DRIFT', reason: '执行目标与已确认的动作范围不一致'}
+    }
   }
   return {ok: true}
 }
@@ -140,7 +166,27 @@ export function buildWinWorkerJarvisManifest(nodeId = 'win-worker-primary') {
   }
 }
 
-function assertSafeWinPath(rawPath, rootDir, {mustExist = true} = {}) {
+function assertNotProtectedWorkerSubpath(targetPath, canonicalRoot, {allowRootItself = false} = {}) {
+  if (targetPath === canonicalRoot) {
+    if (!allowRootItself) {
+      const err = new Error('Win 执行器拒绝直接修改或删除工作区根目录')
+      err.status = 403
+      err.code = 'ROOT_MUTATION_FORBIDDEN'
+      throw err
+    }
+    return
+  }
+  const rel = path.relative(canonicalRoot, targetPath)
+  const firstSeg = rel.split(/[\\/]/)[0] || ''
+  if (PROTECTED_WORKER_SUBPATHS.has(firstSeg)) {
+    const err = new Error(`Win 执行器拒绝访问受保护内部路径: ${firstSeg}`)
+    err.status = 403
+    err.code = 'PROTECTED_WORKER_PATH'
+    throw err
+  }
+}
+
+function assertSafeWinPath(rawPath, rootDir, {mustExist = true, allowRootItself = false} = {}) {
   const canonicalRoot = fs.existsSync(rootDir) ? fs.realpathSync(rootDir) : path.resolve(rootDir)
   const resolved = path.isAbsolute(rawPath) ? path.resolve(rawPath) : path.resolve(canonicalRoot, String(rawPath || ''))
   if (mustExist) {
@@ -163,6 +209,7 @@ function assertSafeWinPath(rawPath, rootDir, {mustExist = true} = {}) {
       err.code = 'REALPATH_ESCAPE_BLOCKED'
       throw err
     }
+    assertNotProtectedWorkerSubpath(real, canonicalRoot, {allowRootItself})
     return real
   }
   let ancestor = path.dirname(resolved)
@@ -179,6 +226,7 @@ function assertSafeWinPath(rawPath, rootDir, {mustExist = true} = {}) {
     err.code = 'PATH_OUTSIDE_WHITELIST'
     throw err
   }
+  assertNotProtectedWorkerSubpath(realTarget, canonicalRoot, {allowRootItself})
   return realTarget
 }
 
@@ -241,11 +289,17 @@ export async function executeWinJarvisCapability({
       return {status: 400, body: {contract_version: JARVIS_CONTRACT_VERSION, ok: false, code: 'EMPTY_MOVES', error: '缺少 moves 列表'}}
     }
     if (moves.length >= 20) {
+      const moveTargets = moves.map(m => `${m?.from ?? ''}->${m?.to ?? ''}`)
       const verify = verifyWinConfirmationToken({
         token: payload.confirmation_token,
         expectedTaskId: taskId,
+        expectedStepId: payload.step_id || null,
         expectedRiskLevel: 'L2',
         expectedActionScope: payload.expected_action_scope || payload.confirmation_token?.action_scope,
+        expectedTargets: Array.isArray(payload.confirmation_token?.action_scope?.targets) &&
+          payload.confirmation_token.action_scope.targets.every(t => String(t).includes('->'))
+          ? moveTargets
+          : moves.map(m => String(m?.from ?? '')),
         expectedDeviceId: cfg.nodeId,
         secretKey: signingSecret,
         consumedNonces,
@@ -268,6 +322,11 @@ export async function executeWinJarvisCapability({
     }
     const snapshotId = `winsnap-${randomUUID().slice(0, 8)}`
     snapshots.set(snapshotId, {snapshot_id: snapshotId, task_id: taskId, moves: executed, rolled_back: false})
+    while (snapshots.size > MAX_WIN_SNAPSHOTS) {
+      const oldestKey = snapshots.keys().next().value
+      if (oldestKey === undefined) break
+      snapshots.delete(oldestKey)
+    }
     return {
       status: 200,
       body: {
@@ -287,10 +346,16 @@ export async function executeWinJarvisCapability({
     if (!snap || snap.rolled_back) {
       return {status: 404, body: {contract_version: JARVIS_CONTRACT_VERSION, ok: false, code: 'SNAPSHOT_NOT_FOUND', error: '回滚快照不存在或已还原'}}
     }
+    if (snap.task_id && taskId && snap.task_id !== taskId) {
+      return {status: 403, body: {contract_version: JARVIS_CONTRACT_VERSION, ok: false, code: 'SNAPSHOT_TASK_MISMATCH', error: '回滚快照所属任务不匹配'}}
+    }
     for (let i = snap.moves.length - 1; i >= 0; i--) {
       const {from, to} = snap.moves[i]
       const cur = assertSafeWinPath(to, workerRoot, {mustExist: true})
       const orig = assertSafeWinPath(from, workerRoot, {mustExist: false})
+      if (fs.existsSync(orig)) {
+        return {status: 409, body: {contract_version: JARVIS_CONTRACT_VERSION, ok: false, code: 'ROLLBACK_TARGET_OCCUPIED', error: '原路径已存在同名新文件，拒绝覆盖回滚'}}
+      }
       fs.mkdirSync(path.dirname(orig), {recursive: true})
       fs.renameSync(cur, orig)
     }
@@ -299,11 +364,14 @@ export async function executeWinJarvisCapability({
   }
 
   if (capabilityId === 'win.files.trash') {
+    const paths = Array.isArray(args.paths) ? args.paths : []
     const verify = verifyWinConfirmationToken({
       token: payload.confirmation_token,
       expectedTaskId: taskId,
+      expectedStepId: payload.step_id || null,
       expectedRiskLevel: 'L3',
       expectedActionScope: payload.expected_action_scope || payload.confirmation_token?.action_scope,
+      expectedTargets: paths,
       expectedDeviceId: cfg.nodeId,
       secretKey: signingSecret,
       consumedNonces,
@@ -312,16 +380,15 @@ export async function executeWinJarvisCapability({
     if (!verify.ok) {
       return {status: 403, body: {contract_version: JARVIS_CONTRACT_VERSION, ok: false, code: verify.code, error: verify.reason}}
     }
-    const paths = Array.isArray(args.paths) ? args.paths : []
     if (paths.length === 0) {
       return {status: 400, body: {contract_version: JARVIS_CONTRACT_VERSION, ok: false, code: 'EMPTY_TRASH_PATHS', error: '缺少待清理目标列表'}}
     }
     const trashRoot = path.join(workerRoot, '.jarvis-trash')
-    fs.mkdirSync(trashRoot, {recursive: true})
+    fs.mkdirSync(trashRoot, {recursive: true, mode: 0o700})
     const trashed = []
     for (const p of paths) {
       const src = assertSafeWinPath(p, workerRoot, {mustExist: true})
-      const dst = path.join(trashRoot, `${Date.now()}-${path.basename(src)}`)
+      const dst = path.join(trashRoot, `${Date.now()}-${randomUUID().slice(0, 6)}-${path.basename(src)}`)
       fs.renameSync(src, dst)
       trashed.push(path.basename(src))
     }

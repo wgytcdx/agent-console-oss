@@ -1,8 +1,28 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import {spawn} from 'node:child_process'
+import {execFileSync, spawn} from 'node:child_process'
 import {now} from '../config.mjs'
-import {isSensitiveReadOnlyPath} from '../sandbox-policy.mjs'
+import {isNetworkGateApproved} from '../gate-question.mjs'
+import {buildSeatbeltSandboxExtensions, isSensitiveReadOnlyPath, resolveSandboxPolicy} from '../sandbox-policy.mjs'
+
+let _seatbeltCapable = null
+function canApplySeatbelt() {
+  if (_seatbeltCapable !== null) return _seatbeltCapable
+  if (process.platform !== 'darwin' || !fs.existsSync('/usr/bin/sandbox-exec')) {
+    _seatbeltCapable = false
+    return false
+  }
+  try {
+    execFileSync('/usr/bin/sandbox-exec', ['-p', '(version 1)(allow default)', '/usr/bin/true'], {
+      stdio: 'ignore',
+      timeout: 2000
+    })
+    _seatbeltCapable = true
+  } catch {
+    _seatbeltCapable = false
+  }
+  return _seatbeltCapable
+}
 
 const DEFAULT_BASE_URL = 'https://api.openai.com/v1'
 const DEFAULT_MODEL = 'gpt-4o-mini'
@@ -66,17 +86,40 @@ function resolveSafePath(rawPath, {primaryRoot, allowedRoots, mustExist = false}
     try { return fs.realpathSync(r) } catch { return path.resolve(r) }
   })
   const checkTarget = mustExist
-    ? fs.realpathSync(candidate)
+    ? (() => {
+        const lst = fs.lstatSync(candidate)
+        if (lst.isSymbolicLink()) {
+          const realSym = fs.realpathSync(candidate)
+          if (isSensitiveReadOnlyPath(realSym)) {
+            throw new Error(`禁止通过符号链接访问敏感路径：${rel}`)
+          }
+          return realSym
+        }
+        return fs.realpathSync(candidate)
+      })()
     : (() => {
+        // Walk upward to the deepest existing ancestor, rejecting any existing/dangling symlink along the path
         let cur = candidate
-        while (!fs.existsSync(cur)) {
+        const missingParts = []
+        while (true) {
+          const lst = fs.lstatSync(cur, {throwIfNoEntry: false})
+          if (lst) {
+            if (lst.isSymbolicLink()) {
+              throw new Error(`禁止向符号链接路径写入文件：${rel}`)
+            }
+            break
+          }
           const parent = path.dirname(cur)
           if (parent === cur) break
+          missingParts.unshift(path.basename(cur))
           cur = parent
         }
         const realBase = fs.existsSync(cur) ? fs.realpathSync(cur) : cur
-        return path.join(realBase, path.relative(cur, candidate))
+        return missingParts.length ? path.join(realBase, ...missingParts) : realBase
       })()
+  if (isSensitiveReadOnlyPath(checkTarget)) {
+    throw new Error(`禁止访问敏感配置或密钥路径：${rel}`)
+  }
   const inside = realAllowed.some(rootDir => checkTarget === rootDir || checkTarget.startsWith(rootDir + path.sep))
   if (!inside) {
     throw new Error(`路径越出当前任务受控工作区边界：${rel}`)
@@ -107,14 +150,56 @@ function listFilesInDir(dirPath, {maxEntries = 120} = {}) {
   return out
 }
 
-function runConfinedShell(command, {cwd, workspace, signal, timeoutMs = CMD_TIMEOUT_MS}) {
+function buildDirectShellSeatbeltProfile({task, cwd, workspace}) {
+  const allowNetwork = isNetworkGateApproved(task)
+  const policy = resolveSandboxPolicy(task, {cwd, workspace, repoPath: task?.repository, allowNetwork})
+  const ext = buildSeatbeltSandboxExtensions(policy, {preservePaths: [cwd, workspace].filter(Boolean)})
+  const readPaths = [...new Set([
+    cwd,
+    workspace,
+    ...(task?.repository ? [task.repository] : []),
+    ...ext.extraReadPaths,
+    '/System', '/usr/lib', '/usr/share', '/Library/Apple',
+    '/private/etc', '/private/var/db/timezone', '/dev', '/bin', '/usr/bin'
+  ].filter(Boolean).map(p => {
+    try { return fs.realpathSync(p) } catch { return path.resolve(p) }
+  }))]
+  const writePaths = [...new Set([cwd, workspace].filter(Boolean).map(p => {
+    try { return fs.realpathSync(p) } catch { return path.resolve(p) }
+  }))]
+  const netRules = allowNetwork
+    ? `(allow network-outbound)\n(allow system-socket)\n(allow file-read* (literal "/private/var/run/mDNSResponder"))`
+    : '(deny network-outbound)'
+  const extraRulesBlock = ext.extraRules.length ? '\n' + ext.extraRules.join('\n') : ''
+  return `(version 1)
+(deny default)
+(allow process-exec process-fork sysctl-read)
+(allow process-info* signal (target self))
+(allow process-info* signal (target same-sandbox))
+(allow mach-lookup (global-name "com.apple.cfprefsd.daemon") (global-name "com.apple.cfprefsd.agent"))
+(allow ipc-posix-shm-read* (ipc-posix-name-prefix "apple.cfprefs."))
+(allow file-read-metadata)
+(allow file-read-data (literal "/"))
+(allow file-read* file-map-executable ${readPaths.map(p => `(subpath ${JSON.stringify(p)})`).join(' ')})
+(allow file-write* ${writePaths.map(p => `(subpath ${JSON.stringify(p)})`).join(' ')} (literal "/dev/null"))
+${netRules}${extraRulesBlock}`
+}
+
+function runConfinedShell(command, {task = null, cwd, workspace, signal, timeoutMs = CMD_TIMEOUT_MS}) {
   return new Promise(resolve => {
     const shell = process.platform === 'win32' ? 'cmd.exe' : '/bin/sh'
     const shellArgs = process.platform === 'win32' ? ['/d', '/s', '/c', command] : ['-c', command]
     const safePath = ['/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin', process.env.PATH || '']
       .filter(Boolean).join(path.delimiter)
-    const child = spawn(shell, shellArgs, {
+    const useSeatbelt = canApplySeatbelt()
+    const spawnBin = useSeatbelt ? '/usr/bin/sandbox-exec' : shell
+    const spawnArgs = useSeatbelt
+      ? ['-p', buildDirectShellSeatbeltProfile({task, cwd, workspace}), shell, ...shellArgs]
+      : shellArgs
+    const useGroup = process.platform !== 'win32'
+    const child = spawn(spawnBin, spawnArgs, {
       cwd,
+      detached: useGroup,
       env: {
         PATH: safePath,
         HOME: workspace,
@@ -125,13 +210,19 @@ function runConfinedShell(command, {cwd, workspace, signal, timeoutMs = CMD_TIME
       },
       stdio: ['ignore', 'pipe', 'pipe']
     })
+    const killChildGroup = () => {
+      if (useGroup && child.pid) {
+        try { process.kill(-child.pid, 'SIGKILL') } catch {}
+      }
+      try { child.kill('SIGKILL') } catch {}
+    }
     let stdout = '', stderr = '', timedOut = false
     const timer = setTimeout(() => {
       timedOut = true
-      try { child.kill('SIGKILL') } catch {}
+      killChildGroup()
     }, timeoutMs)
     const onAbort = () => {
-      try { child.kill('SIGKILL') } catch {}
+      killChildGroup()
     }
     signal?.addEventListener('abort', onAbort, {once: true})
     child.stdout.on('data', chunk => { if (stdout.length < 32768) stdout += chunk.toString('utf8') })
@@ -305,6 +396,7 @@ export async function directOpenaiRun({
     try {
       res = await fetchImpl(`${cfg.baseUrl}/chat/completions`, {
         method: 'POST',
+        redirect: 'error',
         signal,
         headers: {
           'Content-Type': 'application/json',
@@ -397,7 +489,10 @@ export async function directOpenaiRun({
         } else if (!isReadOnly && fnName === 'write_file') {
           const targetFile = resolveSafePath(args.path, {primaryRoot: cwd, allowedRoots: writeRoots, mustExist: false})
           fs.mkdirSync(path.dirname(targetFile), {recursive: true})
-          fs.writeFileSync(targetFile, String(args.content ?? ''), 'utf8')
+          fs.writeFileSync(targetFile, String(args.content ?? ''), {
+            encoding: 'utf8',
+            flag: fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | (fs.constants.O_NOFOLLOW || 0)
+          })
           const short = path.relative(cwd, targetFile) || path.basename(targetFile)
           steps.push(`${now()} [修改文件] 写入 ${short}`)
           log(`[步骤 ${round}] [修改文件] ${short}`)
@@ -410,7 +505,10 @@ export async function directOpenaiRun({
             throw new Error('未在目标文件中匹配到 old_text')
           }
           const updated = existing.replace(oldText, () => String(args.new_text ?? ''))
-          fs.writeFileSync(targetFile, updated, 'utf8')
+          fs.writeFileSync(targetFile, updated, {
+            encoding: 'utf8',
+            flag: fs.constants.O_WRONLY | fs.constants.O_TRUNC | (fs.constants.O_NOFOLLOW || 0)
+          })
           const short = path.relative(cwd, targetFile) || path.basename(targetFile)
           steps.push(`${now()} [修改文件] 编辑 ${short}`)
           log(`[步骤 ${round}] [修改文件] ${short}`)
@@ -421,7 +519,7 @@ export async function directOpenaiRun({
           const shortCmd = clean(cmd.replace(/\s+/g, ' ')).slice(0, 110)
           steps.push(`${now()} [执行命令] ${shortCmd}`)
           log(`[步骤 ${round}] [执行命令] ${shortCmd}`)
-          toolResult = await runConfinedShell(cmd, {cwd, workspace, signal})
+          toolResult = await runConfinedShell(cmd, {task, cwd, workspace, signal})
         } else {
           throw new Error(`不支持或当前只读角色禁用的工具：${fnName}`)
         }

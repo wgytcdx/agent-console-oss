@@ -25,7 +25,7 @@ test('真实 HTTP、5 秒文件轮询、子任务自动执行、打回重派与�
   const port=s.address().port;await new Promise(r=>s.close(r))
   const token=randomBytes(32).toString('hex')
   fs.writeFileSync(path.join(root,'config.json'),JSON.stringify({token,port}),{mode:0o600})
-  const hub=spawn(process.execPath,[fileURLToPath(new URL('../src/server.mjs',import.meta.url))],{env:{...process.env,HUB_HOME:root},stdio:'ignore'})
+  const hub=spawn(process.execPath,[fileURLToPath(new URL('../src/server.mjs',import.meta.url))],{env:{...process.env,HUB_HOME:root,AGENT_CONSOLE_MAGPIE_ENABLED:'0'},stdio:'ignore'})
   t.after(async()=>{
     if(hub.exitCode===null && !hub.signalCode) {const closed=once(hub,'exit');hub.kill();await closed}
     fs.rmSync(root,{recursive:true,force:true})

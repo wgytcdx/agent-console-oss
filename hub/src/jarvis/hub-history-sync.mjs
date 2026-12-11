@@ -185,6 +185,7 @@ function buildConversationReplyMarkdown({convId, turns, svgsByTurnIndex}) {
     '',
     `- **来源标记**：\`Jarvis\`（${friendlySurfaceLabel(latest?.source_surface)}）`,
     `- **会话标识**：\`${convId}\``,
+    ...(latest?.task_id ? [`- **最新任务 ID**：\`${latest.task_id}\``] : []),
     `- **总轮数**：${turns.length} 轮`,
     `- **最近助手**：\`${latestAgent}\``,
     `- **更新时间**：${latest?.updated_at || latest?.created_at || ''}`,
@@ -196,8 +197,9 @@ function buildConversationReplyMarkdown({convId, turns, svgsByTurnIndex}) {
     const agent = mapJarvisAgentToHubAgent(turn)
     const durMs = Number(turn.quota_usage?.duration_ms || 0)
     const durText = durMs > 0 ? ` · ${(durMs / 1000).toFixed(1)}s` : ''
+    const taskIdTag = turn.task_id ? ` · \`${turn.task_id}\`` : ''
     lines.push('---', '')
-    lines.push(`## 第 ${turnNo} 轮 · 提问`)
+    lines.push(`## 第 ${turnNo} 轮 · 提问${taskIdTag}`)
     lines.push('')
     lines.push(String(turn.original_prompt || '').trim())
     lines.push('')

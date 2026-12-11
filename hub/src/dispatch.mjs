@@ -26,7 +26,7 @@ import {hasVerifiedAliceMediaFiles,MEDIA_DELIVERABLE_RE,requiresAliceMediaDelive
 import {evaluateTaskImages,listTaskEvaluations} from './image-eval.mjs'
 import * as outputMod from './output.mjs'
 const {buildTaskArtifactManifest,resolveTaskFileCandidate}=outputMod
-import {buildRemoteRepository} from './remote-repository.mjs'
+import {buildRemoteRepository, buildRemoteRepositoryAsync} from './remote-repository.mjs'
 import {buildWorkspaceBaselineBrief,consolidateWorktree,diffWorktree,prepareTaskWorktree,rejectWorktree,repository,snapshotSourceUncommitted,snapshotWorktreeProgress,worktree,worktreeArtifacts} from './worktree.mjs'
 import {isRemoteGitUrl,isWindowsAbsPath,NodeManager,projectNodeCompatibility,winAgentBlockReason} from './nodes.mjs'
 import {patchTaskReleaseSpec,registerPackagedDeliverables,releaseTarget} from './self-iterate.mjs'
@@ -1982,8 +1982,18 @@ export class Dispatcher {
     const explicitNowMs=typeof opts?.nowMs==='number' && Number.isFinite(opts.nowMs) ? opts.nowMs : null
     const nowMs=explicitNowMs ?? this._watchdogClock()
     const fullListStamp=explicitNowMs===null ? (tasks._fullListStamp || null) : null
-    const queueRows=db.prepare("SELECT task_id,queued_at,pool,reason,detail FROM dispatch_queue ORDER BY COALESCE(queued_at,''),rowid").all()
+    const readQueueRows=()=>{
+      this._stmtListQueue ||= db.prepare("SELECT task_id,queued_at,pool,reason,detail FROM dispatch_queue ORDER BY COALESCE(queued_at,''),rowid")
+      return this._stmtListQueue.all()
+    }
+    let queueRows
     if(fullListStamp) {
+      if(this._queueMemo?.stamp===fullListStamp) {
+        queueRows=this._queueMemo.rows
+      } else {
+        queueRows=readQueueRows()
+        this._queueMemo={stamp:fullListStamp,rows:queueRows}
+      }
       const hasLiveClock=queueRows.length>0 || tasks.some(t=>t.status==='执行中' && Boolean(t.run_id))
       const timeBucket=hasLiveClock ? String(Math.floor(nowMs/1000)) : 'static'
       const agyStamp=this.agyAuthInfo({trigger:false})?.checkedAt || ''
@@ -2006,7 +2016,7 @@ export class Dispatcher {
       Object.defineProperty(copy,'_memoStamp',{value:memoStamp,enumerable:false})
       return copy
     }
-    return this._computeViewsBatch(tasks,db,policy,queueRows,false,nowMs)
+    return this._computeViewsBatch(tasks,db,policy,queueRows || readQueueRows(),false,nowMs)
   }
   _computeViewsBatch(tasks,db,policy,queueRows,isFullList,nowMs=this._watchdogClock()) {
     const tasksById=new Map(tasks.map(t=>[t.id,t]))
@@ -2362,6 +2372,9 @@ export class Dispatcher {
   start(id,{idempotencyKey,expectedRoute,authorization,resume=false}={}) {
     const l=this.ledger
     const preTask=l.task(id)
+    if(this.jobs.get(id)?.ctl?.signal?.aborted && preTask.status!=='执行中') {
+      fail('该任务上一轮运行进程正在收尾退出，请稍候片刻再重新派发',409,'task_stopping_in_progress')
+    }
     if(preTask.paused_at && resume!==true) fail('任务已手动暂停（后台自动派发已保持暂停）；如需恢复请传 resume:true、调用 POST /tasks/:id/resume 或手动调用 POST /tasks/:id/dispatch',409,'paused')
     const clearPause=()=>l.db.prepare('UPDATE tasks SET paused_at=NULL WHERE id=?').run(id)
     const directKids=l.children(id)
@@ -2850,13 +2863,13 @@ export class Dispatcher {
       this.ledger.tx(()=>this.ledger.event(id,'hub','等待领单',`已生成自包含 TASK.md，等待个人智能体 ${result.task.assignee} 通过 MCP (task_claim / task_submit_result) 领单并回传交付`))
       return this.view(this.ledger.task(id))
     }
-    if(result.fresh && result.task.assignee==='alice' && this.aliceFeishu) void this.notifyAlice(id)
+    if(result.fresh && result.task.assignee==='alice' && this.aliceFeishu) void Promise.resolve(this.notifyAlice(id)).catch(()=>{})
     if(result.route && result.nodeId==='win') {
       const ctl=new AbortController()
       const done=this.executeRemote(result.task,result.route,ctl.signal,{idempotencyKey:result.idem}).catch(e=>{
         console.error('远端节点派单异常',e.code || e.name || e.message)
       }).finally(()=>{
-        this.jobs.delete(id)
+        if(this.jobs.get(id)?.ctl===ctl) this.jobs.delete(id)
       })
       this.jobs.set(id,{ctl,done})
       return result.task
@@ -2866,11 +2879,12 @@ export class Dispatcher {
       const done=this.execute(result.task,result.route,ctl.signal).catch(e=>{
         console.error('运行状态待恢复',e.code || e.name)
       }).finally(()=>{
-        this.jobs.delete(id)
+        const owned=this.jobs.get(id)?.ctl===ctl
+        if(owned) this.jobs.delete(id)
         if(this.source?.useGatewayHttp && typeof this.source?.refresh==='function') {
           void this.source.refresh({force:true,liveOnly:true}).catch(()=>{})
         }
-        void this.afterSettled(id)
+        if(owned) void Promise.resolve(this.afterSettled(id)).catch(()=>{})
       })
       this.jobs.set(id,{ctl,done})
     }
@@ -3492,7 +3506,7 @@ export class Dispatcher {
           if(existing?.isDirectory() && !fs.readdirSync(repoDir).length) fs.rmdirSync(repoDir)
           // The local worktree is a reference checkout. Win still owns the execution diff.
           prepareTaskWorktree(task,workspace)
-          payload.repository_bundle=buildRemoteRepository(source,workspace)
+          payload.repository_bundle=await buildRemoteRepositoryAsync(source,workspace)
         } catch(err) {
           throw Object.assign(new Error(`本地仓库物化或打包失败：${err.stderr?.trim() || err.message}`),{code:'repository_sync_failed'})
         }
@@ -4892,14 +4906,26 @@ export class Dispatcher {
     if(rootTask.parent_id) {
       l.tx(()=>l.syncParentStatus(rootTask.parent_id,{reason:mode==='cancel'?'子任务已终止，父任务恢复跟进子任务':'子任务已暂停，父任务恢复跟进子任务'}))
     }
-    void this.drainQueue()
+    void Promise.resolve(this.drainQueue()).catch(()=>{})
     return this.view(l.task(id))
   }
-  async stop() {
+  async stop({timeoutMs=5000}={}) {
     const jobs=[...this.jobs.values()]
     for(const job of jobs) job.ctl.abort()
-    await Promise.allSettled(jobs.map(j=>j.done))
-    await this.reconciling
+    const settleAll=async()=>{
+      await Promise.allSettled(jobs.map(j=>j.done))
+      try {await this.reconciling} catch {}
+    }
+    if(Number.isFinite(timeoutMs) && timeoutMs>0) {
+      let timerId=null
+      await Promise.race([
+        settleAll(),
+        new Promise(r=>{timerId=setTimeout(r,timeoutMs); timerId.unref?.()})
+      ])
+      if(timerId) clearTimeout(timerId)
+    } else {
+      await settleAll()
+    }
     try {this.nodes?.flushHeartbeats?.()} catch {}
   }
 }

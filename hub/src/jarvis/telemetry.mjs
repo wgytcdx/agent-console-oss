@@ -21,7 +21,16 @@ const VALID_ROUTE_CATEGORIES = new Set([
   'unknown'
 ])
 const VALID_LANES = new Set(['fast', 'deep', 'unknown'])
-const VALID_EXECUTOR_TYPES = new Set(['agent', 'device', 'cloud', 'orchestration', 'unknown'])
+const VALID_EXECUTOR_TYPES = new Set([
+  'agent',
+  'device',
+  'cloud',
+  'orchestration',
+  'mcp_bridge',
+  'react_brain',
+  'in_process_tool',
+  'unknown'
+])
 const VALID_RISK_LEVELS = new Set(['L0', 'L1', 'L2', 'L3', 'unknown'])
 const VALID_ORCH_MODES = new Set(['none', 'local', 'target_agent', 'blind', 'review', 'parallel', 'unknown'])
 const VALID_OUTCOMES = new Set(['succeeded', 'failed', 'cancelled', 'awaiting_confirmation', 'denied'])
@@ -77,8 +86,11 @@ CREATE TABLE IF NOT EXISTS jarvis_turn_telemetry (
   memory_candidate_count INTEGER NOT NULL DEFAULT 0,
   quota_pool_name TEXT,
   input_tokens INTEGER,
+  cached_input_tokens INTEGER,
   output_tokens INTEGER,
   total_tokens INTEGER,
+  tool_calls_count INTEGER NOT NULL DEFAULT 0,
+  react_rounds INTEGER NOT NULL DEFAULT 1,
   estimated_cost_usd REAL,
   quota_pct_delta REAL,
   sanitized INTEGER NOT NULL DEFAULT 0,
@@ -288,7 +300,10 @@ export function sanitizeTelemetryRecord(input = {}, {
   }
 
   const rawInputTokens = nonNegIntOrNull(src.input_tokens ?? src.inputTokens)
+  const rawCachedInputTokens = nonNegIntOrNull(src.cached_input_tokens ?? src.cachedInputTokens)
   const rawOutputTokens = nonNegIntOrNull(src.output_tokens ?? src.outputTokens)
+  const rawToolCallsCount = nonNegIntOrNull(src.tool_calls_count ?? src.toolCallsCount) ?? 0
+  const rawReactRounds = nonNegIntOrNull(src.react_rounds ?? src.reactRounds) ?? 1
   const rawTotalTokens = nonNegIntOrNull(src.total_tokens ?? src.totalTokens)
   const totalTokens = rawTotalTokens !== null
     ? rawTotalTokens
@@ -325,8 +340,11 @@ export function sanitizeTelemetryRecord(input = {}, {
     memory_candidate_count: nonNegIntOrNull(src.memory_candidate_count ?? src.memoryCandidateCount) ?? 0,
     quota_pool_name: quotaPoolName,
     input_tokens: rawInputTokens,
+    cached_input_tokens: rawCachedInputTokens,
     output_tokens: rawOutputTokens,
     total_tokens: totalTokens,
+    tool_calls_count: rawToolCallsCount,
+    react_rounds: Math.max(0, rawReactRounds),
     estimated_cost_usd: nonNegFloatOrNull(src.estimated_cost_usd ?? src.estimatedCostUsd),
     quota_pct_delta: finiteFloatOrNull(src.quota_pct_delta ?? src.quotaPctDelta),
     sanitized: state.sanitized ? 1 : 0,
@@ -392,8 +410,12 @@ function summarizeRows(rows) {
   let totalInjectedBytes = 0
   let turnsWithUsage = 0
   let totalInputTokens = 0
+  let totalCachedInputTokens = 0
+  let cacheMeasuredInputTokens = 0
   let totalOutputTokens = 0
   let totalTokens = 0
+  let totalToolCallsCount = 0
+  let totalReactRounds = 0
   let totalCostUsd = 0
 
   for (const r of rows) {
@@ -416,6 +438,7 @@ function summarizeRows(rows) {
     totalInjectedBytes += injBytes
 
     const inTok = r.input_tokens !== null && r.input_tokens !== undefined ? Number(r.input_tokens) : null
+    const cachedTok = r.cached_input_tokens !== null && r.cached_input_tokens !== undefined ? Number(r.cached_input_tokens) : null
     const outTok = r.output_tokens !== null && r.output_tokens !== undefined ? Number(r.output_tokens) : null
     const totTok = r.total_tokens !== null && r.total_tokens !== undefined ? Number(r.total_tokens) : null
     const cost = r.estimated_cost_usd !== null && r.estimated_cost_usd !== undefined ? Number(r.estimated_cost_usd) : null
@@ -423,12 +446,23 @@ function summarizeRows(rows) {
       turnsWithUsage += 1
     }
     if (inTok !== null) totalInputTokens += inTok
+    if (cachedTok !== null) {
+      totalCachedInputTokens += cachedTok
+      if (inTok !== null && inTok > 0) cacheMeasuredInputTokens += inTok
+    }
     if (outTok !== null) totalOutputTokens += outTok
     if (totTok !== null) totalTokens += totTok
     if (cost !== null) totalCostUsd += cost
+    totalToolCallsCount += Number(r.tool_calls_count || 0)
+    totalReactRounds += Number(r.react_rounds || 0)
   }
 
   const completedDenom = succeeded + failed + denied
+  const cacheDenominator = cacheMeasuredInputTokens > 0 ? cacheMeasuredInputTokens : totalInputTokens
+  const promptCacheHitRate = cacheDenominator > 0
+    ? Number(Math.min(1, totalCachedInputTokens / cacheDenominator).toFixed(4))
+    : null
+
   return {
     total_turns: total,
     succeeded_turns: succeeded,
@@ -438,6 +472,10 @@ function summarizeRows(rows) {
     denied_turns: denied,
     success_rate: total > 0 ? Number((succeeded / total).toFixed(4)) : null,
     completion_success_rate: completedDenom > 0 ? Number((succeeded / completedDenom).toFixed(4)) : null,
+    prompt_cache_hit_rate: promptCacheHitRate,
+    cached_input_tokens: totalCachedInputTokens,
+    tool_calls_count: totalToolCallsCount,
+    react_rounds: totalReactRounds,
     latency_ms: computeLatencyPercentiles(durations),
     first_frame_ms: computeLatencyPercentiles(firstFrames),
     memory: {
@@ -451,6 +489,8 @@ function summarizeRows(rows) {
     quota: {
       turns_with_usage: turnsWithUsage,
       total_input_tokens: totalInputTokens,
+      total_cached_input_tokens: totalCachedInputTokens,
+      prompt_cache_hit_rate: promptCacheHitRate,
       total_output_tokens: totalOutputTokens,
       total_tokens: totalTokens,
       total_estimated_cost_usd: Number(totalCostUsd.toFixed(6))
@@ -479,6 +519,19 @@ export class JarvisTelemetryStore {
     if (!this.db || typeof this.db.exec !== 'function') return
     try {
       this.db.exec(JARVIS_TELEMETRY_DDL)
+      // Safe idempotent migration for pre-existing jarvis_turn_telemetry tables (JBUG-31)
+      const cols = new Set(
+        this.db.prepare('PRAGMA table_info(jarvis_turn_telemetry)').all().map(c => c.name)
+      )
+      if (!cols.has('cached_input_tokens')) {
+        this.db.exec('ALTER TABLE jarvis_turn_telemetry ADD COLUMN cached_input_tokens INTEGER')
+      }
+      if (!cols.has('tool_calls_count')) {
+        this.db.exec('ALTER TABLE jarvis_turn_telemetry ADD COLUMN tool_calls_count INTEGER NOT NULL DEFAULT 0')
+      }
+      if (!cols.has('react_rounds')) {
+        this.db.exec('ALTER TABLE jarvis_turn_telemetry ADD COLUMN react_rounds INTEGER NOT NULL DEFAULT 1')
+      }
       this._stmts = {
         insert: this.db.prepare(`
           INSERT INTO jarvis_turn_telemetry (
@@ -488,7 +541,8 @@ export class JarvisTelemetryStore {
             outcome, failure_category, failure_code,
             first_frame_ms, total_duration_ms,
             memory_enabled, memory_injected_count, memory_injected_bytes, memory_budget_bytes, memory_candidate_count,
-            quota_pool_name, input_tokens, output_tokens, total_tokens, estimated_cost_usd, quota_pct_delta,
+            quota_pool_name, input_tokens, cached_input_tokens, output_tokens, total_tokens,
+            tool_calls_count, react_rounds, estimated_cost_usd, quota_pct_delta,
             sanitized, created_at, created_at_ms
           ) VALUES (
             ?, ?, ?, ?,
@@ -497,7 +551,8 @@ export class JarvisTelemetryStore {
             ?, ?, ?,
             ?, ?,
             ?, ?, ?, ?, ?,
-            ?, ?, ?, ?, ?, ?,
+            ?, ?, ?, ?, ?,
+            ?, ?, ?, ?,
             ?, ?, ?
           )
         `),
@@ -521,6 +576,13 @@ export class JarvisTelemetryStore {
       this._ready = false
       this._health.record_errors += 1
     }
+  }
+
+  _runIsolatedWrite(fn) {
+    if (typeof this.db?._recordHeartbeatOnlyWrite === 'function') {
+      return this.db._recordHeartbeatOnlyWrite(fn)
+    }
+    return fn()
   }
 
   getPolicy() {
@@ -566,16 +628,17 @@ export class JarvisTelemetryStore {
       }
 
       const r = sanitized.record
-      this._stmts.insert.run(
+      this._runIsolatedWrite(() => this._stmts.insert.run(
         r.telemetry_id, r.task_id, r.conversation_id, r.source_surface,
         r.route_category, r.sub_intent, r.lane, r.executor_id, r.executor_type,
         r.model_id, r.capability_id, r.risk_level, r.orchestration_mode, r.manual_override,
         r.outcome, r.failure_category, r.failure_code,
         r.first_frame_ms, r.total_duration_ms,
         r.memory_enabled, r.memory_injected_count, r.memory_injected_bytes, r.memory_budget_bytes, r.memory_candidate_count,
-        r.quota_pool_name, r.input_tokens, r.output_tokens, r.total_tokens, r.estimated_cost_usd, r.quota_pct_delta,
+        r.quota_pool_name, r.input_tokens, r.cached_input_tokens, r.output_tokens, r.total_tokens,
+        r.tool_calls_count, r.react_rounds, r.estimated_cost_usd, r.quota_pct_delta,
         r.sanitized, r.created_at, r.created_at_ms
-      )
+      ))
 
       this._writesSincePrune += 1
       if (this._writesSincePrune >= policy.pruneIntervalWrites || policy.maxRows <= 100) {
@@ -604,14 +667,14 @@ export class JarvisTelemetryStore {
       const effMax = clampInt(maxRows ?? policy.maxRows, 1, 100000, policy.maxRows)
       const cutoffMs = Math.trunc(nowMs - effDays * 86400 * 1000)
 
-      const expiredRes = this._stmts.pruneExpired.run(cutoffMs)
+      const expiredRes = this._runIsolatedWrite(() => this._stmts.pruneExpired.run(cutoffMs))
       const prunedExpired = Number(expiredRes?.changes || 0)
 
       const countRow = this._stmts.countAll.get()
       const afterExpired = Number(countRow?.n || 0)
       let prunedOverflow = 0
       if (afterExpired > effMax) {
-        const overflowRes = this._stmts.pruneOverflow.run(effMax)
+        const overflowRes = this._runIsolatedWrite(() => this._stmts.pruneOverflow.run(effMax))
         prunedOverflow = Number(overflowRes?.changes || 0)
       }
 
@@ -732,6 +795,12 @@ export class JarvisTelemetryStore {
       failure_code: r.failure_code,
       first_frame_ms: r.first_frame_ms === null ? null : Number(r.first_frame_ms),
       total_duration_ms: Number(r.total_duration_ms || 0),
+      cached_input_tokens: r.cached_input_tokens === null || r.cached_input_tokens === undefined ? null : Number(r.cached_input_tokens),
+      prompt_cache_hit_rate: (r.cached_input_tokens !== null && r.cached_input_tokens !== undefined && r.input_tokens > 0)
+        ? Number(Math.min(1, Number(r.cached_input_tokens) / Number(r.input_tokens)).toFixed(4))
+        : null,
+      tool_calls_count: Number(r.tool_calls_count || 0),
+      react_rounds: Number(r.react_rounds || 1),
       memory: {
         enabled: Boolean(r.memory_enabled),
         injected_count: Number(r.memory_injected_count || 0),
@@ -742,6 +811,7 @@ export class JarvisTelemetryStore {
       quota: {
         pool_name: r.quota_pool_name,
         input_tokens: r.input_tokens === null ? null : Number(r.input_tokens),
+        cached_input_tokens: r.cached_input_tokens === null || r.cached_input_tokens === undefined ? null : Number(r.cached_input_tokens),
         output_tokens: r.output_tokens === null ? null : Number(r.output_tokens),
         total_tokens: r.total_tokens === null ? null : Number(r.total_tokens),
         estimated_cost_usd: r.estimated_cost_usd === null ? null : Number(r.estimated_cost_usd),
@@ -766,12 +836,21 @@ export class JarvisTelemetryStore {
       windowMs, sinceMs, untilMs, routeCategory, lane, executorId, nowMs
     })
 
+    const aggregateCap = Math.max(policy.maxRows, 10000)
     const rows = this._ready
       ? this.db.prepare(`
-          SELECT * FROM jarvis_turn_telemetry
+          SELECT
+            route_category, executor_id, lane, outcome,
+            failure_code, failure_category,
+            first_frame_ms, total_duration_ms,
+            memory_injected_count, memory_injected_bytes,
+            input_tokens, cached_input_tokens, output_tokens, total_tokens,
+            tool_calls_count, react_rounds, estimated_cost_usd
+          FROM jarvis_turn_telemetry
           ${whereSql}
           ORDER BY created_at_ms DESC, rowid DESC
-        `).all(...params)
+          LIMIT ?
+        `).all(...params, aggregateCap)
       : []
 
     const byRouteMap = new Map()

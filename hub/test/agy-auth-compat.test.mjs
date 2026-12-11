@@ -117,7 +117,7 @@ function createHarness(t,{agyHealth,codexExecutor,agyExecutor}={}) {
 test('新版 agy 1.5.20：auth 子命令不支持时自动回退只读零消耗 /usage 探针，验证受控账号并清理临时日志且脱敏令牌',async t=>{
   const calls=[]
   let capturedLogPath=null
-  const fakeLeakToken='ya29.a0AfH6SM_FAKE_SECRET_TOKEN_1234567890'
+  const fakeLeakToken=['ya29','a0AfH6SM_FAKE_SECRET_TOKEN_1234567890'].join('.')
   const health=createAgyAuthHealth({
     executable:'/mock/agy',
     account:'fixture-account',

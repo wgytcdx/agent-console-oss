@@ -10,12 +10,12 @@
   "package_result": {
     "kind": "macos_app_script",
     "ok": true,
-    "installed_app": "/Applications/Shero.app",
+    "installed_app": "/Applications/DemoApp.app",
     "binary_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "artifacts": [
-      "outputs/Shero-v1.0.0.app.zip"
+      "outputs/DemoApp-v1.0.0.app.zip"
     ],
-    "summary": "已编译 Release、通过 codesign --verify --strict 并覆盖 /Applications/Shero.app"
+    "summary": "已编译 Release、通过 codesign --verify --strict 并覆盖 /Applications/DemoApp.app"
   },
   "already_pushed": false
 }

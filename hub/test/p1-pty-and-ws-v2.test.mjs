@@ -319,7 +319,9 @@ after(async () => {
   fs.rmSync(tmpRoot, { recursive: true, force: true })
 })
 
-test('1. Native arm64 Go binary, 0700/0600 socket perms, plist template, and child uname -m === arm64', async () => {
+const SKIP_NON_DARWIN_PTY = process.platform !== 'darwin' ? 'native pty-daemon PTY is darwin-only' : false
+
+test('1. Native arm64 Go binary, 0700/0600 socket perms, plist template, and child uname -m === arm64', {skip: SKIP_NON_DARWIN_PTY}, async () => {
   if (isAppleSiliconDarwin()) {
     const fileOut = execFileSync('file', [tmpBinPath], { encoding: 'utf8' })
     assert.match(fileOut, /arm64/, `expected arm64 binary, got: ${fileOut}`)
@@ -396,7 +398,7 @@ test('1. Native arm64 Go binary, 0700/0600 socket perms, plist template, and chi
   }
 })
 
-test('2. Real controlling PTY: TIOCSWINSZ resize + Ctrl+C (\\x03) foreground SIGINT delivery', async () => {
+test('2. Real controlling PTY: TIOCSWINSZ resize + Ctrl+C (\\x03) foreground SIGINT delivery', {skip: SKIP_NON_DARWIN_PTY}, async () => {
   const client = new PtyClient(tmpSockPath)
   try {
     await client.connect()
@@ -448,7 +450,7 @@ test('2. Real controlling PTY: TIOCSWINSZ resize + Ctrl+C (\\x03) foreground SIG
   }
 })
 
-test('3. 5 MB Chinese + 24-bit ANSI ring overwrite (default 4 MB + custom 64 KB) replays with 0 U+FFFD and 0 duplicates', async () => {
+test('3. 5 MB Chinese + 24-bit ANSI ring overwrite (default 4 MB + custom 64 KB) replays with 0 U+FFFD and 0 duplicates', {skip: SKIP_NON_DARWIN_PTY}, async () => {
   const client = new PtyClient(tmpSockPath)
   try {
     await client.connect()
@@ -569,7 +571,7 @@ test('3. 5 MB Chinese + 24-bit ANSI ring overwrite (default 4 MB + custom 64 KB)
   }
 })
 
-test('4. Simulated Hub disconnect & reconnect: 4 active PTYs keep identical PIDs, 0 exits, and lossless cursor catch-up', async () => {
+test('4. Simulated Hub disconnect & reconnect: 4 active PTYs keep identical PIDs, 0 exits, and lossless cursor catch-up', {skip: SKIP_NON_DARWIN_PTY}, async () => {
   const client1 = new PtyClient(tmpSockPath)
   await client1.connect()
 
@@ -645,7 +647,7 @@ test('4. Simulated Hub disconnect & reconnect: 4 active PTYs keep identical PIDs
   }
 })
 
-test('5. Dual-channel WS v2: events ring/epoch/resync, RFC6455 16b/64b frames, >5MB/s flood isolation (<10ms events), backpressure & 1012 closeForRestart', async () => {
+test('5. Dual-channel WS v2: events ring/epoch/resync, RFC6455 16b/64b frames, >5MB/s flood isolation (<10ms events), backpressure & 1012 closeForRestart', {skip: SKIP_NON_DARWIN_PTY}, async () => {
   const ptyClient = new PtyClient(tmpSockPath)
   await ptyClient.connect()
 

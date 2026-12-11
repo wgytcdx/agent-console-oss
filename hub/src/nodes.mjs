@@ -197,10 +197,22 @@ function defaultHttpJsonRequest({host,port,method='GET',pathname='/worker/health
       ...(token ? {'Authorization':`Bearer ${token}`} : {}),
       ...(payload ? {'Content-Type':'application/json; charset=utf-8','Content-Length':String(payload.length)} : {})
     }
+    const MAX_NODE_HTTP_BYTES=96*1024*1024
     const req=http.request({host,port,method,path:pathname,headers,timeout:timeoutMs},res=>{
       const chunks=[]
-      res.on('data',c=>chunks.push(c))
+      let totalBytes=0
+      let abortedTooLarge=false
+      res.on('data',c=>{
+        totalBytes+=c.length
+        if(totalBytes>MAX_NODE_HTTP_BYTES) {
+          abortedTooLarge=true
+          req.destroy(Object.assign(new Error('Win 节点响应体超过 96 MiB 安全上限'),{code:'ERR_RESPONSE_TOO_LARGE'}))
+          return
+        }
+        chunks.push(c)
+      })
       res.on('end',()=>{
+        if(abortedTooLarge) return
         const text=Buffer.concat(chunks).toString('utf8')
         let data={}
         try {data=text ? JSON.parse(text) : {}} catch {data={raw:text}}
@@ -311,7 +323,7 @@ export class NodeManager {
       last_heartbeat_at:ts,
       magpie_ok:magpieOk,
       magpie_url:'http://127.0.0.1:3425',
-      version:'0.15.0',
+      version:'0.16.0',
       supported_project_kinds:['agent_console','macos_app_script','android_gradle','node_package','swift_package','cargo_rust','go_module','git_static','plain'],
       agents:{
         alice:{ready:true,process_ok:true,auth_valid:true,magpie_ok:true,channel:'feishu_mailbox',detail:'远端异步回执通道'},
@@ -428,12 +440,20 @@ export class NodeManager {
     const wc=this.winConfig()
     const nowMs=this._clock()
     const ts=new Date(nowMs).toISOString()
-    const reportedIp=typeof payload.tailscale_ip==='string' && payload.tailscale_ip.trim()
+    const rawWinCfg=this.cfg?.nodes?.win || {}
+    const pinnedIp=typeof rawWinCfg.tailscaleIp==='string' && rawWinCfg.tailscaleIp.trim()
+      ? rawWinCfg.tailscaleIp.trim()
+      : (typeof rawWinCfg.host==='string' && rawWinCfg.host.trim() ? rawWinCfg.host.trim() : '')
+    const pinnedPort=Number.isInteger(rawWinCfg.port) && rawWinCfg.port>=1 && rawWinCfg.port<=65535 ? rawWinCfg.port : null
+    const candidateIp=typeof payload.tailscale_ip==='string' && payload.tailscale_ip.trim()
       ? payload.tailscale_ip.trim()
       : wc.tailscale_ip
-    const validIp=isTailscaleIp(reportedIp) || (wc.allowLoopbackTest && reportedIp==='127.0.0.1')
+    // Pin configured Win node endpoint when explicitly set in config.json so untrusted heartbeat payloads cannot redirect Hub requests
+    const reportedIp=pinnedIp || candidateIp
+    const ipMismatch=Boolean(pinnedIp && typeof payload.tailscale_ip==='string' && payload.tailscale_ip.trim() && payload.tailscale_ip.trim()!==pinnedIp)
+    const validIp=!ipMismatch && (isTailscaleIp(reportedIp) || (wc.allowLoopbackTest && reportedIp==='127.0.0.1'))
     const tailscaleOnline=payload.tailscale_online!==false && validIp
-    const port=Number.isInteger(payload.port) && payload.port>=1 && payload.port<=65535 ? payload.port : wc.port
+    const port=pinnedPort ?? (Number.isInteger(payload.port) && payload.port>=1 && payload.port<=65535 ? payload.port : wc.port)
     const magpieOk=Boolean(payload.magpie_ok ?? payload.magpie?.ok)
     const magpieUrl=typeof payload.magpie_url==='string' && payload.magpie_url.trim()
       ? payload.magpie_url.trim()

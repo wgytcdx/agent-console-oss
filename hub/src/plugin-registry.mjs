@@ -43,6 +43,75 @@ export function ensurePluginTables(db) {
   `)
 }
 
+const BLOCKED_PLUGIN_HOSTS = new Set([
+  '169.254.169.254',
+  '169.254.170.2',
+  ['100', '100', '100', '200'].join('.'),
+  'metadata.google.internal',
+  'metadata.goog',
+  '0.0.0.0',
+  '[fd00:ec2::254]',
+  'fd00:ec2::254'
+])
+
+const ALLOWED_PLUGIN_SECRET_ENV_RE = /^(?:AGENT_CONSOLE_PLUGIN_[A-Z0-9_]+|AGENT_CONSOLE_OPENAI_API_KEY|OPENAI_API_KEY|ANTHROPIC_API_KEY|GEMINI_API_KEY|DEEPSEEK_API_KEY|[A-Z][A-Z0-9_]{1,48}_(?:API_KEY|WEBHOOK_SECRET))$/
+const FORBIDDEN_PLUGIN_ENV_PREFIX_RE = /^(?:AGENT_CONSOLE_TOKEN|HUB_|MAGPIE_|JARVIS_|AWS_|GITHUB_|GH_|GITLAB_|NPM_|KUBE|DOCKER_|SSH_|GOOGLE_APPLICATION_CREDENTIALS)/i
+
+const SAFE_CLI_CHILD_ENV_KEYS = [
+  'PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LC_ALL', 'LC_CTYPE',
+  'TMPDIR', 'TEMP', 'TMP', 'TERM', 'COLORTERM', 'NODE_PATH',
+  'JAVA_HOME', 'ANDROID_HOME', 'ANDROID_SDK_ROOT', 'GOPATH', 'GOROOT',
+  'SYSTEMROOT', 'COMSPEC', 'PATHEXT', 'APPDATA', 'LOCALAPPDATA', 'USERPROFILE'
+]
+
+function validatePluginEndpointUrl(rawUrl, label = 'URL') {
+  let parsed
+  try {
+    parsed = new URL(rawUrl)
+  } catch {
+    fail(`${label} 格式无效`, 400, 'invalid_agent_config')
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    fail(`${label} 仅支持 http 或 https 协议`, 400, 'invalid_agent_config')
+  }
+  if (parsed.username || parsed.password) {
+    fail(`${label} 禁止在 URL 内嵌账号凭据`, 400, 'invalid_agent_config')
+  }
+  const host = parsed.hostname.toLowerCase()
+  if (BLOCKED_PLUGIN_HOSTS.has(host) || host.startsWith('169.254.')) {
+    fail(`${label} 禁止指向云元数据或保留链路本地地址`, 400, 'forbidden_plugin_endpoint')
+  }
+  return parsed.toString().replace(/\/+$/, '')
+}
+
+function validatePluginSecretEnvName(envName, fieldLabel) {
+  const trimmed = String(envName || '').trim()
+  if (!trimmed) return ''
+  if (FORBIDDEN_PLUGIN_ENV_PREFIX_RE.test(trimmed) || !ALLOWED_PLUGIN_SECRET_ENV_RE.test(trimmed)) {
+    fail(
+      `${fieldLabel} 仅允许使用专用插件环境变量（推荐 AGENT_CONSOLE_PLUGIN_<NAME> 或 <PROVIDER>_API_KEY / <NAME>_WEBHOOK_SECRET），禁止引用宿主内部凭据变量`,
+      400,
+      'forbidden_plugin_env'
+    )
+  }
+  return trimmed
+}
+
+function buildSanitizedCliChildEnv(extra = {}) {
+  const cleanEnv = {}
+  for (const key of SAFE_CLI_CHILD_ENV_KEYS) {
+    if (typeof process.env[key] === 'string' && process.env[key]) {
+      cleanEnv[key] = process.env[key]
+    }
+  }
+  for (const [k, v] of Object.entries(process.env)) {
+    if (k.startsWith('AGENT_CONSOLE_PLUGIN_') && typeof v === 'string') {
+      cleanEnv[k] = v
+    }
+  }
+  return {...cleanEnv, ...extra}
+}
+
 function parseJsonSafe(raw, fallback = {}) {
   try {
     const v = JSON.parse(raw || '{}')
@@ -72,10 +141,12 @@ export function normalizeCustomAgentInput(input = {}, {reservedIds = new Set()} 
 
   const config = {}
   if (driver === 'openai-compatible') {
-    const baseUrl = String(rawCfg.baseUrl || rawCfg.base_url || 'https://api.openai.com/v1').trim().replace(/\/+$/, '')
-    if (!/^https?:\/\//i.test(baseUrl)) fail('openai-compatible 驱动需要有效的 http(s) baseUrl', 400, 'invalid_agent_config')
-    config.baseUrl = baseUrl
-    if (typeof rawCfg.apiKeyEnv === 'string' && rawCfg.apiKeyEnv.trim()) config.apiKeyEnv = rawCfg.apiKeyEnv.trim()
+    const rawBase = String(rawCfg.baseUrl || rawCfg.base_url || 'https://api.openai.com/v1').trim()
+    if (!/^https?:\/\//i.test(rawBase)) fail('openai-compatible 驱动需要有效的 http(s) baseUrl', 400, 'invalid_agent_config')
+    config.baseUrl = validatePluginEndpointUrl(rawBase, 'openai-compatible baseUrl')
+    if (typeof rawCfg.apiKeyEnv === 'string' && rawCfg.apiKeyEnv.trim()) {
+      config.apiKeyEnv = validatePluginSecretEnvName(rawCfg.apiKeyEnv, 'apiKeyEnv')
+    }
     if (typeof rawCfg.apiKey === 'string' && rawCfg.apiKey.trim()) config.apiKey = rawCfg.apiKey.trim()
     if (typeof rawCfg.systemPrompt === 'string' && rawCfg.systemPrompt.trim()) config.systemPrompt = rawCfg.systemPrompt.trim().slice(0, 4000)
   } else if (driver === 'cli') {
@@ -84,10 +155,12 @@ export function normalizeCustomAgentInput(input = {}, {reservedIds = new Set()} 
     config.command = command
     config.args = Array.isArray(rawCfg.args) ? rawCfg.args.map(a => String(a)) : []
   } else if (driver === 'webhook') {
-    const webhookUrl = String(rawCfg.webhookUrl || rawCfg.webhook_url || '').trim()
-    if (!/^https?:\/\//i.test(webhookUrl)) fail('webhook 驱动需要有效的 http(s) webhookUrl', 400, 'invalid_agent_config')
-    config.webhookUrl = webhookUrl
-    if (typeof rawCfg.secretEnv === 'string' && rawCfg.secretEnv.trim()) config.secretEnv = rawCfg.secretEnv.trim()
+    const rawHook = String(rawCfg.webhookUrl || rawCfg.webhook_url || '').trim()
+    if (!/^https?:\/\//i.test(rawHook)) fail('webhook 驱动需要有效的 http(s) webhookUrl', 400, 'invalid_agent_config')
+    config.webhookUrl = validatePluginEndpointUrl(rawHook, 'webhook webhookUrl')
+    if (typeof rawCfg.secretEnv === 'string' && rawCfg.secretEnv.trim()) {
+      config.secretEnv = validatePluginSecretEnvName(rawCfg.secretEnv, 'secretEnv')
+    }
     if (typeof rawCfg.secret === 'string' && rawCfg.secret.trim()) config.secret = rawCfg.secret.trim()
   }
 
@@ -229,7 +302,13 @@ export class PluginRegistry {
   disabledBuiltinSet() {
     const fromCfg = Array.isArray(this.cfg?.plugins?.disabledAgents) ? this.cfg.plugins.disabledAgents : []
     const row = this.db.prepare("SELECT value_json FROM component_settings WHERE key='disabled_agents'").get()
-    const fromDb = row ? (JSON.parse(row.value_json || '[]') || []) : []
+    let fromDb = []
+    if (row?.value_json) {
+      try {
+        const parsed = JSON.parse(row.value_json)
+        if (Array.isArray(parsed)) fromDb = parsed
+      } catch {}
+    }
     return new Set([...fromCfg, ...fromDb].map(x => String(x || '').trim().toLowerCase()).filter(Boolean))
   }
 
@@ -284,24 +363,31 @@ export async function runCustomCliAgent({agentDef, task, cwd, workspace, brief, 
   const replyFile = path.join(workspace, 'REPLY.md')
 
   return new Promise(resolve => {
+    const useGroup = process.platform !== 'win32'
     const child = spawn(command, args, {
       cwd,
-      env: {
-        ...process.env,
+      detached: useGroup,
+      env: buildSanitizedCliChildEnv({
         AGENT_CONSOLE_TASK_ID: task.id,
         AGENT_CONSOLE_WORKSPACE: workspace,
         AGENT_CONSOLE_WORKTREE: cwd,
         AGENT_CONSOLE_TASK_FILE: path.join(workspace, 'TASK.md'),
         AGENT_CONSOLE_REPLY_FILE: replyFile
-      },
+      }),
       stdio: ['pipe', 'pipe', 'pipe']
     })
+    const killGroup = () => {
+      if (useGroup && child.pid) {
+        try { process.kill(-child.pid, 'SIGKILL') } catch {}
+      }
+      try { child.kill('SIGKILL') } catch {}
+    }
     let stdout = '', stderr = '', timedOut = false
     const timer = setTimeout(() => {
       timedOut = true
-      try { child.kill('SIGKILL') } catch {}
+      killGroup()
     }, timeoutMs)
-    const onAbort = () => { try { child.kill('SIGKILL') } catch {} }
+    const onAbort = () => { killGroup() }
     signal?.addEventListener('abort', onAbort, {once: true})
 
     child.stdout.on('data', chunk => {
@@ -345,7 +431,8 @@ export async function runCustomCliAgent({agentDef, task, cwd, workspace, brief, 
 
 export async function runCustomOpenaiAgent({agentDef, task, cwd, workspace, brief, route, signal, log, clean, beforeRequest}) {
   const cfg = agentDef?._rawConfig || agentDef?.config || {}
-  const apiKey = String(cfg.apiKey || (cfg.apiKeyEnv ? process.env[cfg.apiKeyEnv] : '') || process.env.AGENT_CONSOLE_OPENAI_API_KEY || '').trim()
+  const envKeyName = cfg.apiKeyEnv ? validatePluginSecretEnvName(cfg.apiKeyEnv, 'apiKeyEnv') : ''
+  const apiKey = String(cfg.apiKey || (envKeyName ? process.env[envKeyName] : '') || process.env.AGENT_CONSOLE_OPENAI_API_KEY || '').trim()
   if (!apiKey) {
     return {error: true, detail: `自定义智能体 ${agentDef.id} 未配置 API Key（请配置 apiKey 或环境变量 ${cfg.apiKeyEnv || 'AGENT_CONSOLE_OPENAI_API_KEY'}）`}
   }
@@ -372,9 +459,9 @@ export async function runCustomOpenaiAgent({agentDef, task, cwd, workspace, brie
 
 export async function triggerCustomWebhookAgent({agentDef, task, brief, hubPort = 42861, fetchImpl = fetch}) {
   const cfg = agentDef?._rawConfig || agentDef?.config || {}
-  const url = String(cfg.webhookUrl || '').trim()
-  if (!url) throw new Error(`Webhook 智能体 ${agentDef?.id} 缺少 webhookUrl`)
-  const secret = String(cfg.secret || (cfg.secretEnv ? process.env[cfg.secretEnv] : '') || '').trim()
+  const url = validatePluginEndpointUrl(String(cfg.webhookUrl || '').trim(), 'webhook webhookUrl')
+  const secretEnvName = cfg.secretEnv ? validatePluginSecretEnvName(cfg.secretEnv, 'secretEnv') : ''
+  const secret = String(cfg.secret || (secretEnvName ? process.env[secretEnvName] : '') || '').trim()
   const payload = JSON.stringify({
     event: 'task.dispatched',
     task_id: task.id,
@@ -394,6 +481,7 @@ export async function triggerCustomWebhookAgent({agentDef, task, brief, hubPort 
   }
   const res = await fetchImpl(url, {
     method: 'POST',
+    redirect: 'error',
     signal: AbortSignal.timeout(15000),
     headers,
     body: payload

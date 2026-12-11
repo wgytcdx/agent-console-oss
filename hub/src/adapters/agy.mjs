@@ -810,36 +810,62 @@ function writeSavedAgySession(workspace,convId,model,assignee) {
   } catch {}
 }
 
+import {isSensitiveReadOnlyPath} from '../sandbox-policy.mjs'
+
 function clearSavedAgySession(workspace) {
   try {fs.rmSync(path.join(workspace,AGY_SESSION_FILE),{force:true})} catch {}
 }
 
-function readBrainPlanArtifacts(convId,writtenPaths=[]) {
+function readBrainPlanArtifacts(convId,writtenPaths=[],{allowedRoots=null}={}) {
   const candidates=new Set(writtenPaths.filter(p=>typeof p==='string' && p.endsWith('.md')))
-  if(convId && /^[\w-]+$/.test(convId)) {
-    const brainDir=path.join(os.homedir(),'.gemini','antigravity-cli','brain',convId)
+  const convBrainDir=(convId && /^[\w-]+$/.test(convId))
+    ? path.join(os.homedir(),'.gemini','antigravity-cli','brain',convId)
+    : null
+  if(convBrainDir) {
     try {
-      if(fs.existsSync(brainDir)) {
-        for(const entry of fs.readdirSync(brainDir)) {
-          if(entry.endsWith('.md')) candidates.add(path.join(brainDir,entry))
+      if(fs.existsSync(convBrainDir)) {
+        for(const entry of fs.readdirSync(convBrainDir)) {
+          if(entry.endsWith('.md')) candidates.add(path.join(convBrainDir,entry))
         }
       }
     } catch {}
   }
+  const normalizedRoots=Array.isArray(allowedRoots) && allowedRoots.length>0
+    ? [...new Set([...allowedRoots,convBrainDir].filter(Boolean).map(r=>{
+        try {return fs.realpathSync(r)} catch {return path.resolve(r)}
+      }))]
+    : null
+
   const docs=[]
   for(const p of candidates) {
+    let fd=null
     try {
-      const stat=fs.statSync(p)
-      if(stat.isFile() && stat.size>0 && stat.size<=512*1024) {
-        const content=fs.readFileSync(p,'utf8').trim()
-        if(content.length>=80) docs.push(content)
+      if(!path.isAbsolute(p) || isSensitiveReadOnlyPath(p)) continue
+      const lst=fs.lstatSync(p)
+      if(!lst.isFile() || lst.isSymbolicLink() || lst.nlink!==1 || lst.size<=0 || lst.size>512*1024) continue
+      const realP=fs.realpathSync(p)
+      if(isSensitiveReadOnlyPath(realP)) continue
+      if(normalizedRoots && !normalizedRoots.some(rootDir=>realP===rootDir || realP.startsWith(rootDir+path.sep))) {
+        continue
       }
-    } catch {}
+      const openFlags=fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0)
+      fd=fs.openSync(realP,openFlags)
+      const fst=fs.fstatSync(fd)
+      if(!fst.isFile() || fst.nlink!==1 || fst.size<=0 || fst.size>512*1024) continue
+      const buf=Buffer.allocUnsafe(fst.size)
+      const n=fs.readSync(fd,buf,0,fst.size,0)
+      const content=buf.subarray(0,n).toString('utf8').trim()
+      if(content.length>=80) docs.push(content)
+    } catch {} finally {
+      if(fd!==null) {
+        try {fs.closeSync(fd)} catch {}
+      }
+    }
   }
   return docs
 }
 
-export function parseAgyOutput(stdout,{readOnly=false}={}) {
+export function parseAgyOutput(stdout,{readOnly=false,allowedRoots=null}={}) {
   const trimmed=String(stdout || '').trim()
   if(!trimmed) return null
   // Plain single-JSON output compatibility
@@ -908,7 +934,7 @@ export function parseAgyOutput(stdout,{readOnly=false}={}) {
   // and only leaves a short pointer in result.response (< 600 chars), merge the written Markdown artifact so REPLY.md is complete.
   // Never prepend when result.response already contains a full report (>= 600 chars) to avoid duplicating drafts.
   if(!reply || reply.length<600) {
-    const planDocs=readBrainPlanArtifacts(convId,writtenFiles)
+    const planDocs=readBrainPlanArtifacts(convId,writtenFiles,{allowedRoots})
     if(planDocs.length) {
       const mergedPlan=planDocs.join('\n\n---\n\n')
       if(!reply || !reply.includes(mergedPlan.slice(0,Math.min(80,mergedPlan.length)))) {
@@ -1300,7 +1326,10 @@ export async function agyRun({task,cwd,workspace,brief,route,signal,log=()=>{},c
 
       const stdout=Buffer.concat(outChunks).toString('utf8')
       const stderr=Buffer.concat(errChunks).toString('utf8')
-      const parsed=parseAgyOutput(stdout,{readOnly})
+      const parsed=parseAgyOutput(stdout,{
+        readOnly,
+        allowedRoots:[realWorkspace,realTarget,sessionBrainDir].filter(Boolean)
+      })
       if(Number.isSafeInteger(parsed?.usage?.total_tokens) && parsed.usage.total_tokens>=0) {
         accumulatedTokens+=parsed.usage.total_tokens
         hasAccumulatedTokens=true

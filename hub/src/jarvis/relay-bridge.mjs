@@ -28,6 +28,9 @@ export class JarvisRelayOfflineBridge {
     this.relayUrl = relayUrl ? String(relayUrl).replace(/\/+$/, '') : null
     this.nowFn = nowFn
     this.db.exec(JARVIS_OFFLINE_QUEUE_DDL)
+    const countRow = this.db.prepare('SELECT COUNT(*) AS n FROM jarvis_offline_queue').get()
+    this._hasRows = Number(countRow?.n || 0) > 0
+    this._cachedSummary = null
   }
 
   enqueue({
@@ -92,16 +95,20 @@ export class JarvisRelayOfflineBridge {
     )
 
     const row = this.db.prepare('SELECT * FROM jarvis_offline_queue WHERE seq = ?').get(info.lastInsertRowid)
+    this._hasRows = true
+    this._cachedSummary = null
     return {deduplicated: false, item: this._formatRow(row)}
   }
 
   expireStale() {
+    if (!this._hasRows) return 0
     const nowIso = utcNowIso(this.nowFn())
     const info = this.db.prepare(`
       UPDATE jarvis_offline_queue
       SET status = 'expired_cancelled'
       WHERE status = 'queued' AND expires_at < ?
     `).run(nowIso)
+    if (info.changes) this._cachedSummary = null
     return Number(info.changes || 0)
   }
 
@@ -129,6 +136,7 @@ export class JarvisRelayOfflineBridge {
       SET status = 'delivered', payload_json = '{}'
       WHERE target_device = ? AND status = 'queued' AND seq <= ?
     `).run(targetDevice, Math.trunc(Number(lastAckedSeq) || 0))
+    if (info.changes) this._cachedSummary = null
     return Number(info.changes || 0)
   }
 
@@ -169,17 +177,28 @@ export class JarvisRelayOfflineBridge {
     }
   }
 
-  summaryByDevice() {
-    this.expireStale()
+  summaryByDevice({readOnly = false} = {}) {
+    if (!this._hasRows) {
+      return {
+        relay_url_configured: Boolean(this.relayUrl),
+        by_device: []
+      }
+    }
+    if (!readOnly) {
+      this.expireStale()
+    } else if (this._cachedSummary) {
+      return this._cachedSummary
+    }
+    const nowIso = utcNowIso(this.nowFn())
     const rows = this.db.prepare(`
       SELECT target_device,
-        SUM(CASE WHEN status = 'queued' THEN 1 ELSE 0 END) AS queued_count,
+        SUM(CASE WHEN status = 'queued' AND expires_at >= ? THEN 1 ELSE 0 END) AS queued_count,
         SUM(CASE WHEN status = 'delivered' THEN 1 ELSE 0 END) AS delivered_count,
-        SUM(CASE WHEN status = 'expired_cancelled' THEN 1 ELSE 0 END) AS expired_count
+        SUM(CASE WHEN status = 'expired_cancelled' OR (status = 'queued' AND expires_at < ?) THEN 1 ELSE 0 END) AS expired_count
       FROM jarvis_offline_queue
       GROUP BY target_device
-    `).all()
-    return {
+    `).all(nowIso, nowIso)
+    const out = {
       relay_url_configured: Boolean(this.relayUrl),
       by_device: rows.map(r => ({
         target_device: r.target_device,
@@ -188,6 +207,8 @@ export class JarvisRelayOfflineBridge {
         expired_count: Number(r.expired_count || 0)
       }))
     }
+    this._cachedSummary = out
+    return out
   }
 
   _formatRow(row) {

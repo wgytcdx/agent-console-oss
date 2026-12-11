@@ -75,12 +75,16 @@ export function buildWinToolchainEnv(cfg,extra={}) {
 async function createZipArchive(sourceDir,destZip,{platform=process.platform,env,execRunner=defaultExecRunner}) {
   fs.rmSync(destZip,{force:true})
   if(platform==='win32') {
-    const psSrc=path.join(sourceDir,'*').replace(/'/g,"''")
-    const psDest=destZip.replace(/'/g,"''")
-    await execRunner('powershell.exe',[
+    const psExe=process.platform==='win32' && process.env.SystemRoot
+      ? path.win32.join(process.env.SystemRoot,'System32','WindowsPowerShell','v1.0','powershell.exe')
+      : 'powershell.exe'
+    await execRunner(psExe,[
       '-NoProfile','-NonInteractive','-Command',
-      `Compress-Archive -Path '${psSrc}' -DestinationPath '${psDest}' -Force`
-    ],{env,timeout:120000})
+      '$items = Get-ChildItem -LiteralPath $env:AC_ZIP_SRC -Force; if ($items) { Compress-Archive -LiteralPath ($items | Select-Object -ExpandProperty FullName) -DestinationPath $env:AC_ZIP_DST -Force }'
+    ],{
+      env:{...(env || process.env),AC_ZIP_SRC:sourceDir,AC_ZIP_DST:destZip},
+      timeout:120000
+    })
     return
   }
   await execRunner('/usr/bin/zip',['-rq',destZip,'.'],{cwd:sourceDir,env,timeout:120000})
@@ -450,7 +454,7 @@ export async function runWinReleasePipeline(cfg,payload,{
         if(changedFiles.some(file=>file.startsWith('hub/src/dashboard/'))) {
           const installed=fileURLToPath(new URL('../../hub/scripts/ui-smoke.mjs',import.meta.url))
           const candidateScript=path.join(wtDir,'hub','scripts','ui-smoke.mjs')
-          const script=fs.existsSync(candidateScript) ? candidateScript : installed
+          const script=fs.existsSync(installed) ? installed : candidateScript
           const dashboard=path.join(wtDir,'hub','src','dashboard')
           let stdout
           try {

@@ -7,7 +7,7 @@ import {promisify} from 'node:util'
 import {spawn} from 'node:child_process'
 import {output,artifact,rawImage,rawImageThumb,openRawMedia,openTaskDownload,mediaSecurityHeaders} from './output.mjs'
 import {createHash,createHmac,randomUUID,timingSafeEqual} from 'node:crypto'
-import {configure,root,discoverTail,localTail,fail,now} from './config.mjs'
+import {configure,root,discoverTail,discoverTailAsync,localTail,fail,now} from './config.mjs'
 import {Dispatcher,redact} from './dispatch.mjs'
 import {AliceMailbox} from './alice.mjs'
 import {Ledger,field,agents} from './ledger.mjs'
@@ -24,7 +24,7 @@ import {AnomalyNotify} from './anomaly-notify.mjs'
 import {createAnomalyDigestEngine} from './anomaly-digest.mjs'
 import {createAnomalyDigestConsumer} from './anomaly-digest-consumer.mjs'
 import {buildWatchdogReport} from './task-watchdog.mjs'
-import {scanProjects} from './projects.mjs'
+import {scanProjects,scanProjectsAsync} from './projects.mjs'
 import {listPolicyChanges,loadQuotaPolicy,updateQuotaPolicy} from './quota-policy.mjs'
 import {publicAndroidUpdate,resolveAndroidRelease} from './app-update.mjs'
 import {computeAssetHash,currentRepoHead,DrainReloader,isTaskReleaseRunning,patchTaskReleaseSpec,recordReleaseFailure,releaseTarget,runTaskReleasePipeline} from './self-iterate.mjs'
@@ -42,7 +42,8 @@ import {inspectOnboardingStatus} from './onboarding.mjs'
 import {MCP_PROMPTS,MCP_RESOURCES,MCP_SERVER_INFO,MCP_TOOLS,handleJsonRpcMessage} from './mcp-server.mjs'
 import {detectImageFormat} from './adapters/cloudbase-image.mjs'
 import {recommendImageChannels,resolveFanoutChannel} from './image-router.mjs'
-import {archiveTaskMedia,buildCanvasHandoff,listTaskArchives,resolveArchiveRoot} from './media-archive.mjs'
+import {archiveTaskMedia,archiveTaskMediaAsync,buildCanvasHandoff,listTaskArchives,resolveArchiveRoot} from './media-archive.mjs'
+import {runWorkspaceGc} from './workspace-gc.mjs'
 import {listTaskEvaluations,saveImageEvaluation} from './image-eval.mjs'
 import {clearDailyQuarantine,listTodayQuarantined} from './daily-quarantine.mjs'
 import {buildSecretaryBrief,createRsiProposalTask,generateRsiReport,sendSecretaryBrief} from './rsi.mjs'
@@ -74,6 +75,7 @@ import {
   JARVIS_CONTRACT_HEADER,
   JARVIS_CONTRACT_VERSION,
   JARVIS_NOT_HANDLED,
+  JARVIS_STREAMED,
   createJarvisRouter,
   createJarvisRuntime,
   isJarvisPath
@@ -394,6 +396,70 @@ function cookieValue(req,name) {
   }
   return ''
 }
+function isAllowedHostHeader(req) {
+  const rawHost=typeof req.headers.host==='string' ? req.headers.host.trim().toLowerCase() : ''
+  if(!rawHost) return true
+  let hostname=rawHost
+  if(rawHost.startsWith('[')) {
+    const closeIdx=rawHost.indexOf(']')
+    if(closeIdx<0) return false
+    hostname=rawHost.slice(0,closeIdx+1)
+    const rest=rawHost.slice(closeIdx+1)
+    if(rest && !/^:\d{1,5}$/.test(rest)) return false
+  } else {
+    const parts=rawHost.split(':')
+    if(parts.length>2) return false
+    if(parts.length===2 && !/^\d{1,5}$/.test(parts[1])) return false
+    hostname=parts[0]
+  }
+  if(hostname==='127.0.0.1' || hostname==='localhost' || hostname==='[::1]') return true
+  if(cfg.tailscaleIp && hostname===String(cfg.tailscaleIp).trim().toLowerCase()) return true
+  return false
+}
+
+const authFailuresByIp=new Map()
+const AUTH_RATE_WINDOW_MS=60_000
+const AUTH_RATE_MAX_FAILURES=20
+
+function authClientKey(req) {
+  return String(req.socket?.remoteAddress || 'local')
+}
+
+function assertAuthRateLimit(req) {
+  const key=authClientKey(req)
+  const nowMs=Date.now()
+  const entry=authFailuresByIp.get(key)
+  if(!entry) return
+  if(nowMs-entry.windowStartMs>=AUTH_RATE_WINDOW_MS) {
+    authFailuresByIp.delete(key)
+    return
+  }
+  if(entry.count>=AUTH_RATE_MAX_FAILURES) {
+    fail('口令尝试过于频繁，请 1 分钟后再试',429,'too_many_auth_attempts')
+  }
+}
+
+function recordAuthAttempt(req,ok) {
+  const key=authClientKey(req)
+  if(ok) {
+    authFailuresByIp.delete(key)
+    return
+  }
+  const nowMs=Date.now()
+  if(authFailuresByIp.size>512 && !authFailuresByIp.has(key)) {
+    for(const [k,v] of authFailuresByIp) {
+      if(nowMs-v.windowStartMs>=AUTH_RATE_WINDOW_MS) authFailuresByIp.delete(k)
+    }
+    if(authFailuresByIp.size>512) authFailuresByIp.delete(authFailuresByIp.keys().next().value)
+  }
+  const cur=authFailuresByIp.get(key)
+  if(!cur || nowMs-cur.windowStartMs>=AUTH_RATE_WINDOW_MS) {
+    authFailuresByIp.set(key,{windowStartMs:nowMs,count:1})
+  } else {
+    cur.count+=1
+  }
+}
+
 function allowedOrigin(req) {
   const origin=req.headers.origin
   if(!origin) return true
@@ -573,20 +639,6 @@ async function sendRawImage(req,res,task,name,thumb=false) {
         fdOwnedByStream=true
         return await pipeFdRange(res,media.fd,parsed.start,parsed.end)
       }
-    }
-    if(!media.isVideo) {
-      const bytes=isHead ? null : fs.readFileSync(media.fd)
-      res.writeHead(200,{
-        'Content-Type':media.contentType,
-        'Content-Length':String(media.size),
-        'Accept-Ranges':'bytes',
-        'ETag':media.etag,
-        'Cache-Control':'private, max-age=300',
-        ...secHdrs
-      })
-      if(isHead) res.end()
-      else res.end(bytes)
-      return STREAMED
     }
     res.writeHead(200,{
       'Content-Type':media.contentType,
@@ -1053,6 +1105,7 @@ const handleV2Route=createV2Router({
   hubVersion:MCP_SERVER_INFO.version
 })
 
+const isCanonicalLiveHubRoot=path.resolve(root)===path.resolve(repoRoot,'hub') && process.env.JARVIS_ISOLATED_BOOT_DRILL!=='1'
 const jarvisRuntime=createJarvisRuntime({
   db:ledger.db,
   rootDir:root,
@@ -1060,7 +1113,26 @@ const jarvisRuntime=createJarvisRuntime({
   cfg,
   hubLedger:ledger,
   hubDispatcher:dispatcher,
-  quotaSamples
+  quotaSamples,
+  anomalyDigest,
+  anomalyNotify,
+  autoImportStandingMemories:isCanonicalLiveHubRoot && !uiSmoke && cfg?.jarvisMemory?.autoImportStanding!==false,
+  redactText:text=>redact(text,cfg),
+  collectDecisionInboxInputs:async ({fresh=false}={})=>{
+    const {taskViews,taskWatchdog,healthSnapshot}=await collectAnomalyDigestInputs({fresh})
+    const anomalyDigestSnapshot=await evaluateHubAnomalyDigest({
+      commit:false,
+      fresh,
+      taskViews,
+      taskWatchdog,
+      healthSnapshot
+    })
+    return {
+      taskViews,
+      anomalyDigestSnapshot,
+      backlogThresholds:dispatcher.policy()?.anomalyDigest?.backlogAging || null
+    }
+  }
 })
 const handleJarvisRoute=createJarvisRouter({
   runtime:jarvisRuntime,
@@ -1076,13 +1148,26 @@ async function route(req,res) {
   const v2Res=await handleV2Route(req,res,url)
   if(v2Res!==V2_NOT_HANDLED) return v2Res
   const jarvisRes=await handleJarvisRoute(req,res,url)
+  if(jarvisRes===JARVIS_STREAMED) return STREAMED
   if(jarvisRes!==JARVIS_NOT_HANDLED) return jarvisRes
 
   // Session & Pairing APIs (pair once like mobile App, or read-only viewer)
   if(url.pathname==='/api/console/me' && req.method==='GET') {
     const dotAuth=isDotAuthorized(req)
     const mode=dotAuth || hasExecCookie(req) || authorized(req) ? 'exec' : (hasRoCookie(req) || authorized(req,cfg.readOnlyToken) ? 'readonly' : null)
-    return {authenticated:Boolean(mode),mode,labels:configuredIdentityLabels,...(dotAuth ? {actor:'dot',scopes:['*']} : {}),build:buildMeta()}
+    const meta=buildMeta()
+    if(!mode) {
+      return {
+        authenticated:false,
+        mode:null,
+        build:{
+          head:meta.head,
+          disk_head:meta.disk_head,
+          reload_needed:meta.reload_needed
+        }
+      }
+    }
+    return {authenticated:true,mode,labels:configuredIdentityLabels,...(dotAuth ? {actor:'dot',scopes:['*']} : {}),build:meta}
   }
   if(url.pathname==='/api/console/reload' && req.method==='POST') {
     if(!sameOriginWrite(req)) fail('来源不允许',403)
@@ -1195,9 +1280,11 @@ async function route(req,res) {
   if(url.pathname==='/api/console/session') {
     if(req.method!=='POST') fail('登录接口仅接受 POST',405)
     if(!sameOriginWrite(req) || !req.headers.origin) fail('来源不允许',403)
+    assertAuthRateLimit(req)
     const data=await body(req)
     const supplied=typeof data.token==='string' ? data.token.trim() : ''
     if(safeEqual(cfg.token,supplied) || (cfg.dotToken && safeEqual(cfg.dotToken,supplied))) {
+      recordAuthAttempt(req,true)
       const isDot=Boolean(cfg.dotToken && safeEqual(cfg.dotToken,supplied))
       res.setHeader('Set-Cookie',[
         makeCookie(portExecCookieName(),execSecret,sessionMaxAge),
@@ -1208,6 +1295,7 @@ async function route(req,res) {
       return {ok:true,mode:'exec',...(isDot ? {actor:'dot',scopes:['*']} : {})}
     }
     if(safeEqual(cfg.readOnlyToken,supplied)) {
+      recordAuthAttempt(req,true)
       res.setHeader('Set-Cookie',[
         makeCookie(portExecCookieName(),'',0),
         makeCookie(portRoCookieName(),roSecret,sessionMaxAge),
@@ -1216,20 +1304,26 @@ async function route(req,res) {
       ])
       return {ok:true,mode:'readonly'}
     }
+    recordAuthAttempt(req,false)
     fail('配对口令或只读令牌无效',401)
   }
   if(url.pathname==='/api/dashboard/session') {
     if(req.method!=='POST') fail('登录接口仅接受 POST',405)
-    if(!allowedOrigin(req)) fail('来源不允许',403)
+    if(!req.headers.origin || !sameOriginWrite(req)) fail('来源不允许',403)
+    assertAuthRateLimit(req)
     const data=await body(req)
     const supplied=typeof data.token==='string' ? data.token.trim() : ''
-    if(!safeEqual(cfg.readOnlyToken,supplied)) fail('看板只读令牌无效',401)
+    if(!safeEqual(cfg.readOnlyToken,supplied)) {
+      recordAuthAttempt(req,false)
+      fail('看板只读令牌无效',401)
+    }
+    recordAuthAttempt(req,true)
     res.setHeader('Set-Cookie',makeCookie(roCookieName,roSecret,sessionMaxAge))
     return {ok:true}
   }
   if(url.pathname==='/api/dashboard/logout') {
     if(req.method!=='POST') fail('退出接口仅接受 POST',405)
-    if(!allowedOrigin(req)) fail('来源不允许',403)
+    if(!req.headers.origin || !sameOriginWrite(req)) fail('来源不允许',403)
     const hadPortCookies=Boolean(cookieValue(req,portRoCookieName()) || cookieValue(req,portExecCookieName()))
     res.setHeader('Set-Cookie',hasExecCookie(req)
       ? [
@@ -1663,7 +1757,7 @@ async function route(req,res) {
   if(url.pathname==='/api/projects' && req.method==='GET') {
     if(!readOnlyAuthorized(req) && !execAuthorized(req)) fail('需要鉴权',401)
     const force=url.searchParams.get('refresh')==='1'
-    return {projects:scanProjects({roots:cfg.projectRoots,force})}
+    return {projects:await scanProjectsAsync({roots:cfg.projectRoots,force})}
   }
 
   // Execution Nodes Registry, 3-Stage Health Gate, Worker Callbacks & Dual-Dimension Usage Matrix (v0.10.0)
@@ -1717,7 +1811,7 @@ async function route(req,res) {
         } catch {}
       }
       void dispatcher.reconcileRemoteRuns().catch(()=>{})
-      void dispatcher.drainQueue()
+      void Promise.resolve(dispatcher.drainQueue()).catch(()=>{})
       return {ok:true,server_ts:new Date().toISOString(),node,policy:dispatcher.policy()}
     }
     if(nParts.length===4 && subAction==='tasks' && taskId && req.method==='POST') {
@@ -1845,7 +1939,7 @@ async function route(req,res) {
       void dispatcher.nodes.probeNode('win').then(()=>dispatcher.drainQueue()).catch(()=>{})
     }
     if((post && resource==='wake') || (get && resource==='health')) {
-      if(cfg.phase2?.agyEnabled===true && !dispatcher.source.live.length) void dispatcher.source.refresh()
+      if(cfg.phase2?.agyEnabled===true && !dispatcher.source.live.length) void Promise.resolve(dispatcher.source.refresh()).catch(()=>{})
       const androidUpdate=publicAndroidUpdate({hubRoot:root,apkDir:cfg.apkDir})
       const fresh=post || url.searchParams.get('fresh')==='1'
       const views=dispatcher.views(ledger.list())
@@ -2052,7 +2146,7 @@ async function route(req,res) {
         const selections=Array.isArray(data.selections) ? data.selections
           : (Array.isArray(data.mediaIds) ? data.mediaIds : null)
         const category=data.category ?? '工作'
-        const archived=archiveTaskMedia(ledger,{
+        const archived=await archiveTaskMediaAsync(ledger,{
           hubRoot:root,
           archiveRoot:resolveArchiveRoot(cfg),
           cfg,
@@ -2276,8 +2370,21 @@ const dashboardFiles={
   '/dashboard':['dashboard.html','text/html; charset=utf-8'],
   '/dashboard.css':['dashboard.css','text/css; charset=utf-8'],
   '/dashboard.js':['dashboard.js','text/javascript; charset=utf-8'],
+  '/theme-runtime.css':['theme-runtime.css','text/css; charset=utf-8'],
+  '/themes/v2/theme.css':['themes/v2/theme.css','text/css; charset=utf-8'],
+  '/themes/v2/theme.js':['themes/v2/theme.js','text/javascript; charset=utf-8'],
+  '/themes/v3/theme.css':['themes/v3/theme.css','text/css; charset=utf-8'],
+  '/themes/v3/theme.js':['themes/v3/theme.js','text/javascript; charset=utf-8'],
+  '/themes/v4/theme.css':['themes/v4/theme.css','text/css; charset=utf-8'],
+  '/themes/v4/theme.js':['themes/v4/theme.js','text/javascript; charset=utf-8'],
+  '/themes/v5/theme.css':['themes/v5/theme.css','text/css; charset=utf-8'],
+  '/themes/v5/theme.js':['themes/v5/theme.js','text/javascript; charset=utf-8'],
+  '/jarvis':['jarvis.html','text/html; charset=utf-8'],
+  '/jarvis.html':['jarvis.html','text/html; charset=utf-8'],
+  '/jarvis-standalone.css':['jarvis-standalone.css','text/css; charset=utf-8'],
   '/jarvis-m1.css':['jarvis-m1.css','text/css; charset=utf-8'],
   '/jarvis-m1.js':['jarvis-m1.js','text/javascript; charset=utf-8'],
+  '/harvester-panel.js':['harvester-panel.js','text/javascript; charset=utf-8'],
   '/favicon.svg':['favicon.svg','image/svg+xml; charset=utf-8'],
   '/icons/remote.png':['icons/remote.png','image/png'],
   '/icons/dsh.png':['icons/dsh.png','image/png'],
@@ -2346,19 +2453,48 @@ function loadStaticAsset(fileName) {
   const br=compressible ? zlib.brotliCompressSync(raw,{
     params:{
       [zlib.constants.BROTLI_PARAM_MODE]:zlib.constants.BROTLI_MODE_TEXT,
-      [zlib.constants.BROTLI_PARAM_QUALITY]:11,
+      [zlib.constants.BROTLI_PARAM_QUALITY]:5,
       [zlib.constants.BROTLI_PARAM_SIZE_HINT]:raw.length
     }
   }) : null
-  const gzip=raw.length>=1024 ? zlib.gzipSync(raw,{level:9}) : null
+  const gzip=raw.length>=1024 ? zlib.gzipSync(raw,{level:6}) : null
   const entry={mtimeMs:st.mtimeMs,size:st.size,checkedAt:nowMs,raw,br,gzip,etag}
   staticAssetCache.set(fileName,entry)
   return entry
 }
 
+async function prewarmStaticAssetsAsync() {
+  for(const [fileName,contentType] of Object.values(dashboardFiles)) {
+    if(staticAssetCache.has(fileName)) continue
+    try {
+      const fileUrl=uiSmokeAssets ? path.resolve(uiSmokeAssets,fileName) : new URL('./dashboard/'+fileName,import.meta.url)
+      const [st,raw]=await Promise.all([fs.promises.stat(fileUrl),fs.promises.readFile(fileUrl)])
+      const etag=`"${createHash('sha1').update(raw).digest('base64url').slice(0,22)}"`
+      const compressible=contentType!=='image/png' && raw.length>=512
+      const [br,gzip]=await Promise.all([
+        compressible ? brotliCompressAsync(raw,{
+          params:{
+            [zlib.constants.BROTLI_PARAM_MODE]:zlib.constants.BROTLI_MODE_TEXT,
+            [zlib.constants.BROTLI_PARAM_QUALITY]:5,
+            [zlib.constants.BROTLI_PARAM_SIZE_HINT]:raw.length
+          }
+        }) : Promise.resolve(null),
+        raw.length>=1024 ? gzipAsync(raw,{level:6}) : Promise.resolve(null)
+      ])
+      staticAssetCache.set(fileName,{mtimeMs:st.mtimeMs,size:st.size,checkedAt:Date.now(),raw,br,gzip,etag})
+    } catch {}
+  }
+}
+
+const ptyResizeDebounceTimers=new Map()
+
 function listen(host) {
   const assetUrl=urlStr=>urlStr.split('?')[0]
   const server=http.createServer(async(req,res)=>{
+    if(!isAllowedHostHeader(req)) {
+      res.writeHead(403,{'Content-Type':'application/json; charset=utf-8','X-Content-Type-Options':'nosniff'})
+      return res.end(JSON.stringify({error:'拒绝非受控 Host 请求头（DNS Rebinding 防护）',code:'forbidden_host'}))
+    }
     const cleanUrl=assetUrl(req.url || '/')
     const asset=(req.method==='GET' && Object.hasOwn(dashboardFiles,cleanUrl) && dashboardFiles[cleanUrl]) ||
       (isBrowserTasksPage(req) && dashboardFiles['/dashboard'])
@@ -2367,11 +2503,13 @@ function listen(host) {
       const isIcon=asset[1]==='image/png'
       const baseHeaders={
         'Content-Type':asset[1],
-        'Cache-Control':isIcon ? 'public, max-age=86400' : 'no-store',
+        'Cache-Control':isIcon ? 'public, max-age=86400' : 'no-cache',
         'ETag':entry.etag,
         'Vary':'Accept-Encoding',
         'X-Content-Type-Options':'nosniff',
-        'Content-Security-Policy':"default-src 'none'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self'; script-src 'self'; connect-src 'self' ws: wss:; frame-ancestors 'none'; form-action 'none'; base-uri 'none'",
+        'X-Frame-Options':'DENY',
+        'Permissions-Policy':'camera=(), microphone=(), geolocation=(), payment=()',
+        'Content-Security-Policy':"default-src 'none'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self'; script-src 'self'; connect-src 'self' ws: wss:; frame-src 'self'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'",
         'Referrer-Policy':'no-referrer'
       }
       if(ifNoneMatchMatches(req.headers['if-none-match'],entry.etag)) {
@@ -2436,6 +2574,7 @@ function listen(host) {
       'Cache-Control':'no-store',
       'Vary':'Accept-Encoding',
       'X-Content-Type-Options':'nosniff',
+      'X-Frame-Options':'DENY',
       'X-Agent-Console':'1',
       ...(isV2 ? {[CONTRACT_HEADER]:HUB_CONTRACT_VERSION} : {}),
       ...(isJarvis ? {[JARVIS_CONTRACT_HEADER]:JARVIS_CONTRACT_VERSION} : {})
@@ -2474,7 +2613,14 @@ function listen(host) {
     res.writeHead(code,{...baseJsonHeaders,'Content-Length':String(jsonBuf.length)})
     res.end(jsonBuf)
   })
+  server.headersTimeout=30_000
+  server.keepAliveTimeout=5_000
+  server.requestTimeout=660_000
   server.on('upgrade',(req,s,head)=>{
+    if(!isAllowedHostHeader(req)) {
+      s.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
+      return
+    }
     const u=new URL(req.url || '/','http://localhost')
     if(u.pathname==='/v2/events') {
       if(req.headers.origin!==undefined && !allowedOrigin(req)) {
@@ -2529,10 +2675,22 @@ function listen(host) {
         ptyClient:effectivePtyClient,
         onActivity:ev=>{
           if(isExec && ev?.type==='resize' && ev.sessionId && ev.cols && ev.rows) {
-            try {
-              ledger.db.prepare('UPDATE pty_sessions SET cols=?, rows=?, updated_at=? WHERE id=?')
-                .run(ev.cols,ev.rows,new Date().toISOString(),ev.sessionId)
-            } catch {}
+            const sid=ev.sessionId
+            const cols=ev.cols
+            const rows=ev.rows
+            const prevTimer=ptyResizeDebounceTimers.get(sid)
+            if(prevTimer) clearTimeout(prevTimer)
+            const tId=setTimeout(()=>{
+              ptyResizeDebounceTimers.delete(sid)
+              try {
+                ledger.recordHeartbeatOnlyWrite(()=>{
+                  ledger.db.prepare('UPDATE pty_sessions SET cols=?, rows=?, updated_at=? WHERE id=?')
+                    .run(cols,rows,new Date().toISOString(),sid)
+                })
+              } catch {}
+            },250)
+            tId.unref?.()
+            ptyResizeDebounceTimers.set(sid,tId)
           }
         }
       })
@@ -2559,18 +2717,33 @@ if(uiSmoke) {
   console.log(`  • Web 工作台 : http://127.0.0.1:${actualPort}`)
   console.log(`  • HTTP MCP   : http://127.0.0.1:${actualPort}/mcp`)
 }
+void prewarmStaticAssetsAsync()
 let tailServer, binding
-function syncTail() {
+let tailMissCount=0
+let nextTailProbeAt=0
+function syncTail({force=false}={}) {
   if(binding) return binding
+  const nowMs=Date.now()
+  if(!force && !cfg.tailscaleIp && nowMs<nextTailProbeAt) return Promise.resolve()
   binding=(async()=>{
-    if(!cfg.tailscaleIp) cfg.tailscaleIp=discoverTail()
+    if(!cfg.tailscaleIp) {
+      const discovered=await discoverTailAsync()
+      if(discovered) {
+        cfg.tailscaleIp=discovered
+        tailMissCount=0
+        nextTailProbeAt=0
+      } else {
+        tailMissCount=Math.min(tailMissCount+1,5)
+        nextTailProbeAt=Date.now()+Math.min(180_000,15_000*(2**(tailMissCount-1)))
+      }
+    }
     const ip=localTail(cfg.tailscaleIp)
     if(!ip && tailServer) {tailServer.close();tailServer=null}
     if(ip && !tailServer) tailServer=await listen(ip)
   })().finally(()=>{binding=null})
   return binding
 }
-if(!uiSmoke) await syncTail()
+if(!uiSmoke) await syncTail({force:true})
 healthMonitor.start()
 if(!uiSmoke) anomalyDigestConsumer.start()
 const tailTimer=uiSmoke ? null : setInterval(()=>syncTail().catch(e=>console.error('尾网监听重试',e.code)),5000)
@@ -2615,7 +2788,7 @@ if(!uiSmoke) {
   void dispatcher.source.refresh({force:true}).then(()=>{
     try {quotaSamples.recordSnapshot(dispatcher.source.publicSnapshot(dispatcher.policy()))} catch {}
     if(sweep) pollSweep()
-  })
+  }).catch(()=>{})
 } else if(sweep) {
   pollSweep()
 }
@@ -2634,35 +2807,76 @@ const timer=setInterval(()=>{
   if(sweep && !uiSmoke) pollSweep()
   if(!reconciling) {
     reconciling=true
-    void dispatcher.reconcile().finally(()=>{reconciling=false})
+    void dispatcher.reconcile().catch(e=>{
+      console.error('周期对账收敛异常',redact(String(e?.code || e?.message || e),cfg).slice(0,180))
+    }).finally(()=>{reconciling=false})
   }
 },5000)
 
+const maintenanceTimer=uiSmoke ? null : setInterval(()=>{
+  try {ledger.pruneOldTerminalEvents({retentionDays:90})} catch {}
+  try {jarvisRuntime?.ledger?.pruneOldEvents?.()} catch {}
+  try {runWorkspaceGc({db:ledger.db,hubRoot:root,retentionHours:72,dryRun:false})} catch {}
+  try {ledger.recordHeartbeatOnlyWrite(()=>ledger.db.exec('PRAGMA wal_checkpoint(PASSIVE)'))} catch {}
+},6*3600*1000)
+maintenanceTimer?.unref?.()
+
 let stopping=false
-async function shutdown() {
+async function shutdown(exitCode=0) {
   if(stopping) return
   stopping=true
-  publishHubDraining(reloader.reason || 'hub_shutdown',0)
-  wsV2.closeForRestart()
-  jarvisRuntime.ws.closeForRestart()
-  quotaSamples.stop()
-  ptyClient.disconnect()
+  // Stage 1: Broadcast draining (with brief grace window) & stop timers/inbound monitors while keeping PTY sessions untouched in pty-daemon
+  try {publishHubDraining(reloader.reason || 'hub_shutdown',150)} catch {}
   clearInterval(timer); clearInterval(tailTimer); clearInterval(refreshTimer)
-  anomalyDigestConsumer.stop()
-  healthMonitor.stop()
-  magpieWatcher?.close?.()
-  mailbox.stop()
-  stream.close()
-  const close=s=>{
+  if(maintenanceTimer) clearInterval(maintenanceTimer)
+  for(const tId of ptyResizeDebounceTimers.values()) clearTimeout(tId)
+  ptyResizeDebounceTimers.clear()
+  try {quotaSamples.stop()} catch {}
+  try {anomalyDigestConsumer.stop()} catch {}
+  try {healthMonitor.stop()} catch {}
+  try {magpieWatcher?.close?.()} catch {}
+  try {mailbox.stop()} catch {}
+
+  // Stage 2: Bounded drain of HTTP servers, active task jobs, and Jarvis scoped keys/fast-writes BEFORE closing WS/storage
+  const closeServer=s=>{
     if(!s) return Promise.resolve()
     const done=new Promise(r=>s.close(()=>r()))
     s.closeIdleConnections?.()
-    s.closeAllConnections?.()
-    return Promise.race([done,new Promise(r=>setTimeout(r,1500))])
+    const forceTimer=setTimeout(()=>{try {s.closeAllConnections?.()} catch {}},300)
+    forceTimer.unref?.()
+    return Promise.race([done,new Promise(r=>setTimeout(r,1500))]).finally(()=>clearTimeout(forceTimer))
   }
-  await Promise.all([close(loopback),close(tailServer),dispatcher.stop()])
+  const closeJarvis=async()=>{
+    if(typeof jarvisRuntime?.closeAsync==='function') {
+      await Promise.race([jarvisRuntime.closeAsync(),new Promise(r=>setTimeout(r,2500))])
+    } else {
+      try {jarvisRuntime?.ws?.closeForRestart?.()} catch {}
+    }
+  }
+  await Promise.allSettled([
+    closeServer(loopback),
+    closeServer(tailServer),
+    dispatcher.stop({timeoutMs:4500}),
+    closeJarvis()
+  ])
+
+  // Stage 3: Close remaining WS/PTY clients, flush node heartbeats, passive WAL checkpoint, and close SQLite cleanly
+  try {wsV2.closeForRestart()} catch {}
+  try {ptyClient.disconnect()} catch {}
+  try {stream.close()} catch {}
   try {dispatcher.nodes?.flushHeartbeats?.()} catch {}
-  ledger.db.close()
-  process.exit(0)
+  try {ledger.recordHeartbeatOnlyWrite(()=>ledger.db.exec('PRAGMA wal_checkpoint(PASSIVE)'))} catch {}
+  try {ledger.db.close()} catch {}
+  process.exit(typeof exitCode==='number' ? exitCode : 0)
 }
-process.on('SIGTERM',shutdown); process.on('SIGINT',shutdown)
+process.on('SIGTERM',()=>void shutdown(0))
+process.on('SIGINT',()=>void shutdown(0))
+process.on('unhandledRejection',reason=>{
+  const msg=redact(String(reason?.stack || reason?.message || reason || 'unknown_rejection'),cfg).slice(0,500)
+  console.error('[Hub unhandledRejection]',msg)
+})
+process.on('uncaughtException',err=>{
+  const msg=redact(String(err?.stack || err?.message || err || 'unknown_exception'),cfg).slice(0,600)
+  console.error('[Hub uncaughtException]',msg)
+  void shutdown(1)
+})

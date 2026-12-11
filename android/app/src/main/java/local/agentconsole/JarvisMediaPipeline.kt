@@ -7,8 +7,11 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.provider.OpenableColumns
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.InputStream
 import java.security.MessageDigest
 import java.util.UUID
 
@@ -48,6 +51,21 @@ internal object JarvisMediaGuard {
     }
 
     fun validateSize(sizeBytes: Long): Boolean = sizeBytes in 1..MAX_SINGLE_FILE_BYTES
+
+    fun readBoundedBytes(input: InputStream, maxBytes: Long = MAX_SINGLE_FILE_BYTES): ByteArray {
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(32 * 1024)
+        var total = 0L
+        while (true) {
+            val n = input.read(buf)
+            if (n <= 0) break
+            total += n
+            require(total <= maxBytes) { "文件超过 25 MB 限制" }
+            out.write(buf, 0, n)
+        }
+        require(total > 0L) { "所选文件内容为空" }
+        return out.toByteArray()
+    }
 
     fun sanitizeFilename(raw: String?, fallbackExt: String = "jpg"): String {
         val clean = raw.orEmpty().trim().replace(Regex("[^A-Za-z0-9._\\u4e00-\\u9fa5-]"), "_")
@@ -97,10 +115,18 @@ internal object JarvisMediaPipeline {
     }
 
     fun copyAndSanitizeUri(context: Context, uri: Uri, kindHint: String = "image"): JarvisLocalAttachment {
+        val scheme = uri.scheme?.lowercase()
+        require(scheme == "content") { "仅允许读取系统授权的 content:// 媒体资源" }
+        val pkgLower = context.packageName.lowercase()
+        val authority = uri.authority?.lowercase().orEmpty()
+        require(authority != "$pkgLower.fileprovider" && !authority.startsWith("$pkgLower.")) {
+            "拒绝通过外部 URI 回读应用私有存储"
+        }
+
         val resolver = context.contentResolver
         val mime = resolver.getType(uri) ?: "application/octet-stream"
         val displayName = resolveDisplayName(context, uri)
-        val rawBytes = resolver.openInputStream(uri)?.use { it.readBytes() }
+        val rawBytes = resolver.openInputStream(uri)?.use { JarvisMediaGuard.readBoundedBytes(it) }
             ?: throw IllegalStateException("无法读取所选媒体内容")
         require(JarvisMediaGuard.validateSize(rawBytes.size.toLong())) { "文件超过 25 MB 限制" }
 
@@ -108,18 +134,24 @@ internal object JarvisMediaPipeline {
         val id = "att-${UUID.randomUUID().toString().take(8)}"
 
         if (mime.startsWith("image/")) {
-            val outFile = File(dir, "$id.jpg")
-            val strippedBytes = compressAndStripExif(rawBytes) ?: rawBytes
-            FileOutputStream(outFile).use { it.write(strippedBytes) }
+            val reencoded = compressAndStripExif(rawBytes)
+            val wasStripped = reencoded != null
+            val finalBytes = reencoded ?: rawBytes
+            val ext = if (wasStripped) "jpg" else (displayName?.substringAfterLast('.', "")?.lowercase()?.take(6)?.ifBlank { "bin" } ?: "bin")
+            val outFile = File(dir, "$id.$ext")
+            FileOutputStream(outFile).use { it.write(finalBytes) }
             return JarvisLocalAttachment(
                 id = id,
-                filename = JarvisMediaGuard.sanitizeFilename(displayName?.substringBeforeLast('.')?.plus(".jpg"), "jpg"),
+                filename = JarvisMediaGuard.sanitizeFilename(
+                    if (wasStripped) displayName?.substringBeforeLast('.')?.plus(".jpg") else displayName,
+                    ext
+                ),
                 kind = kindHint,
-                mimeType = "image/jpeg",
+                mimeType = if (wasStripped) "image/jpeg" else mime,
                 cachedFile = outFile,
-                sizeBytes = strippedBytes.size.toLong(),
-                sha256 = JarvisMediaGuard.computeSha256Hex(strippedBytes),
-                exifStripped = true
+                sizeBytes = finalBytes.size.toLong(),
+                sha256 = JarvisMediaGuard.computeSha256Hex(finalBytes),
+                exifStripped = wasStripped
             )
         }
 
@@ -134,26 +166,31 @@ internal object JarvisMediaPipeline {
             cachedFile = outFile,
             sizeBytes = rawBytes.size.toLong(),
             sha256 = JarvisMediaGuard.computeSha256Hex(rawBytes),
-            exifStripped = true
+            exifStripped = false
         )
     }
 
     fun prepareCapturedPhotoFile(context: Context, file: File): JarvisLocalAttachment {
-        val rawBytes = file.readBytes()
-        require(JarvisMediaGuard.validateSize(rawBytes.size.toLong())) { "拍照文件超过 25 MB 限制" }
-        val strippedBytes = compressAndStripExif(rawBytes) ?: rawBytes
-        val outFile = File(sharedCacheDir(context), "cam-${UUID.randomUUID().toString().take(8)}.jpg")
-        FileOutputStream(outFile).use { it.write(strippedBytes) }
-        return JarvisLocalAttachment(
-            id = "cam-${UUID.randomUUID().toString().take(8)}",
-            filename = "camera-${System.currentTimeMillis()}.jpg",
-            kind = "image",
-            mimeType = "image/jpeg",
-            cachedFile = outFile,
-            sizeBytes = strippedBytes.size.toLong(),
-            sha256 = JarvisMediaGuard.computeSha256Hex(strippedBytes),
-            exifStripped = true
-        )
+        try {
+            require(JarvisMediaGuard.validateSize(file.length())) { "拍照文件超过 25 MB 限制" }
+            val rawBytes = FileInputStream(file).use { JarvisMediaGuard.readBoundedBytes(it) }
+            val strippedBytes = compressAndStripExif(rawBytes)
+                ?: throw IllegalStateException("无法解码或剥离拍照图片 EXIF 元数据")
+            val outFile = File(sharedCacheDir(context), "cam-${UUID.randomUUID().toString().take(8)}.jpg")
+            FileOutputStream(outFile).use { it.write(strippedBytes) }
+            return JarvisLocalAttachment(
+                id = "cam-${UUID.randomUUID().toString().take(8)}",
+                filename = "camera-${System.currentTimeMillis()}.jpg",
+                kind = "image",
+                mimeType = "image/jpeg",
+                cachedFile = outFile,
+                sizeBytes = strippedBytes.size.toLong(),
+                sha256 = JarvisMediaGuard.computeSha256Hex(strippedBytes),
+                exifStripped = true
+            )
+        } finally {
+            runCatching { file.delete() }
+        }
     }
 
     /** Re-encodes via Bitmap to strip 100% of EXIF GPS/device tags and clamp long edge <= 2048px (W-05). */

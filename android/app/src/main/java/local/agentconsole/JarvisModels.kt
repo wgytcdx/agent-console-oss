@@ -2,6 +2,44 @@ package local.agentconsole
 
 import org.json.JSONObject
 
+internal const val JARVIS_DEFAULT_MODEL = "auto/deepseek-v4.1-flash"
+internal const val JARVIS_LOCAL_MODEL_ID = "local"
+internal const val JARVIS_LOCAL_HONEST_LABEL = "@本地 · 零上云断网模式"
+
+internal data class JarvisModelOption(
+    val id: String,
+    val shortLabel: String,
+    val detailLabel: String
+)
+
+internal val JARVIS_MODEL_CATALOG: List<JarvisModelOption> = listOf(
+    JarvisModelOption(
+        id = JARVIS_DEFAULT_MODEL,
+        shortLabel = "DeepSeek V4.1 Flash",
+        detailLabel = "默认内置主脑"
+    ),
+    JarvisModelOption(
+        id = "siliconflow/deepseek-ai/DeepSeek-V4.1-Flash",
+        shortLabel = "SiliconFlow 直连",
+        detailLabel = "极速直连"
+    ),
+    JarvisModelOption(
+        id = "workbuddy/deepseek-v4.1-flash",
+        shortLabel = "WorkBuddy",
+        detailLabel = "备选通道"
+    ),
+    JarvisModelOption(
+        id = "auto/gemini-3.5-flash-lite",
+        shortLabel = "Gemini 3.5 Lite",
+        detailLabel = "轻量推理"
+    ),
+    JarvisModelOption(
+        id = JARVIS_LOCAL_MODEL_ID,
+        shortLabel = JARVIS_LOCAL_HONEST_LABEL,
+        detailLabel = "零上云断网模式"
+    )
+)
+
 internal enum class JarvisTaskStatus(val raw: String, val label: String) {
     CREATED("created", "已创建"),
     ROUTED("routed", "已路由"),
@@ -44,7 +82,10 @@ internal data class JarvisActionScope(
     val targets: List<String>,
     val summary: String,
     val irreversible: Boolean,
-    val estimatedCostUsd: Double
+    val estimatedCostUsd: Double,
+    val argv: List<String> = emptyList(),
+    val cwd: String? = null,
+    val envHash: String? = null
 )
 
 internal data class JarvisPendingConfirmation(
@@ -55,7 +96,11 @@ internal data class JarvisPendingConfirmation(
     val actionScope: JarvisActionScope,
     val actionScopeSha256: String,
     val expiresAt: String,
-    val failClosed: Boolean
+    val failClosed: Boolean,
+    val challengeNonce: String? = null,
+    val expiresAtMs: Long? = null,
+    val requiresHardwareSignature: Boolean = false,
+    val taintLevel: String? = null
 )
 
 internal data class JarvisRetryOption(
@@ -131,6 +176,201 @@ internal data class JarvisAttachmentMeta(
     val exifStripped: Boolean
 )
 
+internal data class JarvisCardAction(
+    val actionId: String,
+    val label: String,
+    val kind: String = "follow_up_prompt",
+    val prompt: String? = null,
+    val url: String? = null,
+    val path: String? = null,
+    val method: String? = null,
+    val endpoint: String? = null
+)
+
+internal data class JarvisHotlistItem(
+    val rank: Int,
+    val title: String,
+    val heatText: String? = null,
+    val heatScore: Double? = null,
+    val excerpt: String? = null,
+    val url: String? = null,
+    val followUpPrompt: String? = null
+)
+
+internal data class JarvisDaemonStatus(
+    val name: String,
+    val status: String,
+    val pid: Int? = null,
+    val port: Int? = null,
+    val detail: String? = null
+)
+
+internal data class JarvisWorkspaceTaskCounts(
+    val total: Int = 0,
+    val completed: Int = 0,
+    val running: Int = 0,
+    val pendingReview: Int = 0,
+    val stalled: Int = 0,
+    val failed: Int = 0
+)
+
+internal sealed interface JarvisStructuredCard {
+    val cardType: String
+    val cardId: String?
+    val dedupeKey: String
+
+    data class Hotlist(
+        override val cardId: String? = null,
+        val title: String,
+        val subtitle: String? = null,
+        val sourceName: String = "热榜",
+        val sourceUrl: String? = null,
+        val taintLevel: String = "T2",
+        val provenanceBadge: String = "外部网页源 (T2 隔离)",
+        val fetchedAt: String? = null,
+        val latencyMs: Int? = null,
+        val items: List<JarvisHotlistItem> = emptyList(),
+        val actions: List<JarvisCardAction> = emptyList()
+    ) : JarvisStructuredCard {
+        override val cardType: String = "hotlist_card"
+        override val dedupeKey: String
+            get() = cardId?.takeIf { it.isNotBlank() } ?: "hotlist:$sourceName:$title"
+    }
+
+    data class WorkspaceHealth(
+        override val cardId: String? = null,
+        val title: String,
+        val subtitle: String? = null,
+        val workspaceAlias: String? = null,
+        val workspacePath: String? = null,
+        val gitBranch: String? = null,
+        val gitHead: String? = null,
+        val dirtyCount: Int = 0,
+        val stashCount: Int = 0,
+        val overallStatus: String = "healthy",
+        val daemons: List<JarvisDaemonStatus> = emptyList(),
+        val taskCounts: JarvisWorkspaceTaskCounts? = null,
+        val alerts: List<String> = emptyList(),
+        val quotaSummary: String? = null,
+        val latencyMs: Int? = null,
+        val suggestedActions: List<String> = emptyList(),
+        val actions: List<JarvisCardAction> = emptyList()
+    ) : JarvisStructuredCard {
+        override val cardType: String = "workspace_health_card"
+        override val dedupeKey: String
+            get() = cardId?.takeIf { it.isNotBlank() } ?: "ws:${workspaceAlias ?: title}"
+    }
+
+    data class DownloadJob(
+        override val cardId: String? = null,
+        val jobId: String? = null,
+        val title: String,
+        val subtitle: String? = null,
+        val status: String = "queued",
+        val engine: String? = null,
+        val sourceUrl: String? = null,
+        val targetPath: String = "~/Movies",
+        val progressPct: Double = 0.0,
+        val downloadedBytes: Long? = null,
+        val totalBytes: Long? = null,
+        val speedBps: Long? = null,
+        val speedText: String? = null,
+        val etaSeconds: Int? = null,
+        val freeDiskBytes: Long? = null,
+        val ffprobeVerified: Boolean? = null,
+        val mediaSummary: String? = null,
+        val actions: List<JarvisCardAction> = emptyList()
+    ) : JarvisStructuredCard {
+        override val cardType: String = "download_job_card"
+        override val dedupeKey: String
+            get() = cardId?.takeIf { it.isNotBlank() } ?: "dl:${jobId ?: targetPath}"
+    }
+
+    data class TieredApproval(
+        override val cardId: String? = null,
+        val confirmationId: String,
+        val taskId: String? = null,
+        val stepId: String? = null,
+        val riskLevel: String = "L2",
+        val tier: Int = if (riskLevel.equals("L3", ignoreCase = true)) 3 else 2,
+        val title: String,
+        val summary: String = "",
+        val capabilityId: String? = null,
+        val targets: List<String> = emptyList(),
+        val argv: List<String> = emptyList(),
+        val cwd: String? = null,
+        val envHash: String? = null,
+        val freeDiskBytes: Long? = null,
+        val estimatedSizeBytes: Long? = null,
+        val estimatedCostUsd: Double = 0.0,
+        val taintLevel: String = "T0",
+        val taintWarning: String? = null,
+        val requiresHardwareSignature: Boolean = riskLevel.equals("L3", ignoreCase = true) || tier >= 3,
+        val challengeNonce: String? = null,
+        val actionScopeSha256: String? = null,
+        val expiresAt: String? = null,
+        val expiresAtMs: Long? = null,
+        val status: String = "pending",
+        val actions: List<JarvisCardAction> = emptyList()
+    ) : JarvisStructuredCard {
+        override val cardType: String = "tiered_approval_card"
+        override val dedupeKey: String
+            get() = cardId?.takeIf { it.isNotBlank() } ?: "approval:${confirmationId.ifBlank { title }}"
+    }
+
+    data class MemoryCandidate(
+        override val cardId: String? = null,
+        val candidateId: String,
+        val title: String = "候选记忆待确认",
+        val content: String,
+        val kind: String = "fact",
+        val scope: String = "global",
+        val tags: List<String> = emptyList(),
+        val proposedBy: String? = null,
+        val taintLevel: String = "T0",
+        val conflictHint: String? = null,
+        val status: String = "pending",
+        val queueExpiresAt: String? = null,
+        val actions: List<JarvisCardAction> = emptyList()
+    ) : JarvisStructuredCard {
+        override val cardType: String = "memory_candidate_card"
+        override val dedupeKey: String
+            get() = cardId?.takeIf { it.isNotBlank() } ?: "memcand:$candidateId"
+    }
+
+    data class Comparison(
+        override val cardId: String? = null,
+        val title: String,
+        val subtitle: String? = null,
+        val participants: List<String> = emptyList(),
+        val consensusPoints: List<String> = emptyList(),
+        val rows: List<JarvisComparisonRow> = emptyList(),
+        val recommendation: String? = null,
+        val actions: List<JarvisCardAction> = emptyList()
+    ) : JarvisStructuredCard {
+        override val cardType: String = "comparison_card"
+        override val dedupeKey: String
+            get() = cardId?.takeIf { it.isNotBlank() } ?: "cmp:$title"
+    }
+}
+
+internal data class JarvisMemoryCandidateItem(
+    val id: String,
+    val content: String,
+    val kind: String = "fact",
+    val scope: String = "global",
+    val tags: List<String> = emptyList(),
+    val source: String? = null,
+    val proposedBy: String? = null,
+    val taintLevel: String = "T0",
+    val hasDuplicate: Boolean = false,
+    val hasConflict: Boolean = false,
+    val similarityHint: String? = null,
+    val createdAt: String? = null,
+    val queueExpiresAt: String? = null,
+    val queueTtlRemainingSeconds: Int? = null
+)
+
 internal data class JarvisTask(
     val taskId: String,
     val idempotencyKey: String,
@@ -149,7 +389,10 @@ internal data class JarvisTask(
     val orchestrationView: JarvisOrchestrationView?,
     val createdAt: String,
     val updatedAt: String,
-    val externalConversationId: String? = null
+    val externalConversationId: String? = null,
+    val taintLevel: String? = null,
+    val selectedModel: String? = null,
+    val structuredCards: List<JarvisStructuredCard> = emptyList()
 ) {
     val conversationKey: String
         get() = externalConversationId?.takeIf { it.isNotBlank() } ?: taskId
@@ -363,7 +606,9 @@ internal data class JarvisStreamState(
     val taskId: String,
     val partialReply: String = "",
     val stepText: String = "正在回复…",
-    val participants: Map<String, JarvisParticipantStream> = emptyMap()
+    val participants: Map<String, JarvisParticipantStream> = emptyMap(),
+    val cards: List<JarvisStructuredCard> = emptyList(),
+    val taintLevel: String? = null
 )
 
 internal data class JarvisEventFrame(
@@ -380,8 +625,13 @@ internal data class JarvisEventFrame(
     val stepText: String? = null,
     val participantId: String? = null,
     val participantRole: String? = null,
-    val participantExecutor: String? = null
-)
+    val participantExecutor: String? = null,
+    val cards: List<JarvisStructuredCard> = emptyList(),
+    val taintLevel: String? = null
+) {
+    val isCardFrame: Boolean
+        get() = eventType == "task.card" || eventType == "task.structured_card" || cards.isNotEmpty()
+}
 
 internal object JarvisStreamReducer {
     private val terminalEventTypes = setOf("task.completed", "task.failed", "task.cancelled")
@@ -421,11 +671,11 @@ internal object JarvisStreamReducer {
         val tid = frame.taskId?.takeIf { it.isNotBlank() }
             ?: frame.task?.taskId?.takeIf { it.isNotBlank() }
             ?: return current
-        if (!frame.streaming) {
-            val task = frame.task
-            if ((task != null && !task.status.isActive) || isTerminalEvent(frame)) {
-                return if (current.containsKey(tid)) current - tid else current
-            }
+        val task = frame.task
+        if ((task != null && !task.status.isActive) || isTerminalEvent(frame)) {
+            return if (current.containsKey(tid)) current - tid else current
+        }
+        if (!frame.streaming && !frame.isCardFrame) {
             return current
         }
         if (tid in terminalTaskIds) {
@@ -434,6 +684,23 @@ internal object JarvisStreamReducer {
 
         val prev = current[tid] ?: JarvisStreamState(taskId = tid)
         val nextStep = frame.stepText?.takeIf { it.isNotBlank() } ?: prev.stepText
+        val incomingCards = if (task != null && task.structuredCards.isNotEmpty()) {
+            JarvisParser.mergeStructuredCards(frame.cards, task.structuredCards)
+        } else {
+            frame.cards
+        }
+        val mergedCards = JarvisParser.mergeStructuredCards(prev.cards, incomingCards)
+        val nextTaint = frame.taintLevel ?: task?.taintLevel ?: prev.taintLevel
+
+        if (!frame.streaming) {
+            val nextState = prev.copy(
+                stepText = nextStep,
+                cards = mergedCards,
+                taintLevel = nextTaint
+            )
+            return current + (tid to nextState)
+        }
+
         val pid = frame.participantId?.takeIf { it.isNotBlank() }
         val nextState = if (pid != null) {
             val oldP = prev.participants[pid]
@@ -453,7 +720,9 @@ internal object JarvisStreamReducer {
             )
             prev.copy(
                 stepText = nextStep,
-                participants = prev.participants + (pid to updatedP)
+                participants = prev.participants + (pid to updatedP),
+                cards = mergedCards,
+                taintLevel = nextTaint
             )
         } else {
             val updatedReply = applyDelta(
@@ -465,7 +734,9 @@ internal object JarvisStreamReducer {
             )
             prev.copy(
                 partialReply = updatedReply,
-                stepText = nextStep
+                stepText = nextStep,
+                cards = mergedCards,
+                taintLevel = nextTaint
             )
         }
         return current + (tid to nextState)
@@ -487,16 +758,40 @@ internal object JarvisParser {
         else -> default
     }
 
+    private fun Any?.asIntOrNull(): Int? = when (this) {
+        is Number -> this.toInt()
+        is String -> this.toIntOrNull()
+        else -> null
+    }
+
+    private fun Any?.asLongOrNull(): Long? = when (this) {
+        is Number -> this.toLong()
+        is String -> this.toLongOrNull()
+        else -> null
+    }
+
     private fun Any?.asDouble(default: Double = 0.0): Double = when (this) {
         is Number -> this.toDouble()
         is String -> this.toDoubleOrNull() ?: default
         else -> default
     }
 
+    private fun Any?.asDoubleOrNull(): Double? = when (this) {
+        is Number -> this.toDouble()
+        is String -> this.toDoubleOrNull()
+        else -> null
+    }
+
     private fun Any?.asBool(default: Boolean = false): Boolean = when (this) {
         is Boolean -> this
         is String -> this.equals("true", ignoreCase = true)
         else -> default
+    }
+
+    private fun Any?.asBoolOrNull(): Boolean? = when (this) {
+        is Boolean -> this
+        is String -> if (this.equals("true", ignoreCase = true)) true else if (this.equals("false", ignoreCase = true)) false else null
+        else -> null
     }
 
     @Suppress("UNCHECKED_CAST")
@@ -631,6 +926,18 @@ internal object JarvisParser {
             is String -> rawOffset.toIntOrNull()
             else -> null
         }
+        val frameCards = buildList {
+            payload?.get("card").asMap()?.let(::parseStructuredCardFromMap)?.let(::add)
+            payload?.get("structured_card").asMap()?.let(::parseStructuredCardFromMap)?.let(::add)
+            payload?.get("cards").asList().forEach { it.asMap()?.let(::parseStructuredCardFromMap)?.let(::add) }
+            payload?.get("structured_cards").asList().forEach { it.asMap()?.let(::parseStructuredCardFromMap)?.let(::add) }
+            map["card"].asMap()?.let(::parseStructuredCardFromMap)?.let(::add)
+            map["cards"].asList().forEach { it.asMap()?.let(::parseStructuredCardFromMap)?.let(::add) }
+            map["structured_cards"].asList().forEach { it.asMap()?.let(::parseStructuredCardFromMap)?.let(::add) }
+        }.let { mergeStructuredCards(emptyList(), it) }
+        val frameTaint = payload?.get("taint_level").asStr()
+            ?: map["taint_level"].asStr()
+            ?: task?.taintLevel
         return JarvisEventFrame(
             seq = map["seq"].asInt(0),
             epoch = map["epoch"].asStr().orEmpty(),
@@ -645,7 +952,255 @@ internal object JarvisParser {
             stepText = payload?.get("step_text").asStr(),
             participantId = payload?.get("participant_id").asStr(),
             participantRole = payload?.get("participant_role").asStr(),
-            participantExecutor = payload?.get("participant_executor").asStr()
+            participantExecutor = payload?.get("participant_executor").asStr(),
+            cards = frameCards,
+            taintLevel = frameTaint
+        )
+    }
+
+    fun mergeStructuredCards(
+        existing: List<JarvisStructuredCard>,
+        incoming: List<JarvisStructuredCard>
+    ): List<JarvisStructuredCard> {
+        if (existing.isEmpty() && incoming.isEmpty()) return emptyList()
+        val byKey = LinkedHashMap<String, JarvisStructuredCard>()
+        for (card in existing) {
+            byKey[card.dedupeKey] = card
+        }
+        for (card in incoming) {
+            byKey[card.dedupeKey] = card
+        }
+        return byKey.values.toList()
+    }
+
+    private fun parseCardActionsFromList(rawList: List<Any?>): List<JarvisCardAction> =
+        rawList.mapNotNull { item ->
+            val m = item.asMap() ?: return@mapNotNull null
+            val label = m["label"].asStr() ?: return@mapNotNull null
+            JarvisCardAction(
+                actionId = m["action_id"].asStr() ?: label,
+                label = label,
+                kind = m["kind"].asStr() ?: "follow_up_prompt",
+                prompt = m["prompt"].asStr(),
+                url = m["url"].asStr(),
+                path = m["path"].asStr(),
+                method = m["method"].asStr(),
+                endpoint = m["endpoint"].asStr()
+            )
+        }
+
+    fun parseStructuredCardFromMap(map: Map<String, Any?>): JarvisStructuredCard? {
+        val type = map["card_type"].asStr() ?: map["type"].asStr() ?: return null
+        val cardId = map["card_id"].asStr() ?: map["id"].asStr()
+        val actions = parseCardActionsFromList(map["actions"].asList())
+        return when (type) {
+            "hotlist_card" -> {
+                val items = map["items"].asList().mapIndexedNotNull { idx, raw ->
+                    val im = raw.asMap() ?: return@mapIndexedNotNull null
+                    val itemTitle = im["title"].asStr() ?: return@mapIndexedNotNull null
+                    JarvisHotlistItem(
+                        rank = im["rank"].asInt(idx + 1),
+                        title = itemTitle,
+                        heatText = im["heat_text"].asStr() ?: im["heat"].asStr(),
+                        heatScore = im["heat_score"].asDoubleOrNull(),
+                        excerpt = im["excerpt"].asStr() ?: im["summary"].asStr(),
+                        url = im["url"].asStr(),
+                        followUpPrompt = im["follow_up_prompt"].asStr()
+                    )
+                }
+                val sourceName = map["source_name"].asStr() ?: map["source"].asStr() ?: "热榜"
+                val taint = map["taint_level"].asStr() ?: "T2"
+                JarvisStructuredCard.Hotlist(
+                    cardId = cardId,
+                    title = map["title"].asStr() ?: "$sourceName 实时热榜",
+                    subtitle = map["subtitle"].asStr(),
+                    sourceName = sourceName,
+                    sourceUrl = map["source_url"].asStr(),
+                    taintLevel = taint,
+                    provenanceBadge = map["provenance_badge"].asStr() ?: "外部网页源 ($taint 隔离)",
+                    fetchedAt = map["fetched_at"].asStr(),
+                    latencyMs = map["latency_ms"].asIntOrNull(),
+                    items = items,
+                    actions = actions
+                )
+            }
+            "workspace_health_card" -> {
+                val daemons = map["daemons"].asList().mapNotNull { raw ->
+                    val dm = raw.asMap() ?: return@mapNotNull null
+                    val name = dm["name"].asStr() ?: return@mapNotNull null
+                    JarvisDaemonStatus(
+                        name = name,
+                        status = dm["status"].asStr() ?: "healthy",
+                        pid = dm["pid"].asIntOrNull(),
+                        port = dm["port"].asIntOrNull(),
+                        detail = dm["detail"].asStr()
+                    )
+                }
+                val tcMap = map["task_counts"].asMap()
+                val tc = tcMap?.let {
+                    JarvisWorkspaceTaskCounts(
+                        total = it["total"].asInt(0),
+                        completed = it["completed"].asInt(it["passed"].asInt(0)),
+                        running = it["running"].asInt(it["active"].asInt(0)),
+                        pendingReview = it["pending_review"].asInt(it["awaiting_confirmation"].asInt(0)),
+                        stalled = it["stalled"].asInt(0),
+                        failed = it["failed"].asInt(0)
+                    )
+                }
+                val alias = map["workspace_alias"].asStr()
+                JarvisStructuredCard.WorkspaceHealth(
+                    cardId = cardId,
+                    title = map["title"].asStr() ?: (alias?.let { "$it 工作区健康" } ?: "工作区状态"),
+                    subtitle = map["subtitle"].asStr(),
+                    workspaceAlias = alias,
+                    workspacePath = map["workspace_path"].asStr(),
+                    gitBranch = map["git_branch"].asStr(),
+                    gitHead = map["git_head"].asStr(),
+                    dirtyCount = map["dirty_count"].asInt(0),
+                    stashCount = map["stash_count"].asInt(0),
+                    overallStatus = map["overall_status"].asStr() ?: "healthy",
+                    daemons = daemons,
+                    taskCounts = tc,
+                    alerts = map["alerts"].asList().mapNotNull { it?.toString()?.takeIf(String::isNotBlank) },
+                    quotaSummary = map["quota_summary"].asStr(),
+                    latencyMs = map["latency_ms"].asIntOrNull(),
+                    suggestedActions = map["suggested_actions"].asList().mapNotNull { it?.toString()?.takeIf(String::isNotBlank) },
+                    actions = actions
+                )
+            }
+            "download_job_card" -> {
+                JarvisStructuredCard.DownloadJob(
+                    cardId = cardId,
+                    jobId = map["job_id"].asStr(),
+                    title = map["title"].asStr() ?: "媒体下载任务",
+                    subtitle = map["subtitle"].asStr(),
+                    status = map["status"].asStr() ?: "queued",
+                    engine = map["engine"].asStr(),
+                    sourceUrl = map["source_url"].asStr(),
+                    targetPath = map["target_path"].asStr() ?: "~/Movies",
+                    progressPct = map["progress_pct"].asDouble(0.0).coerceIn(0.0, 100.0),
+                    downloadedBytes = map["downloaded_bytes"].asLongOrNull(),
+                    totalBytes = map["total_bytes"].asLongOrNull(),
+                    speedBps = map["speed_bps"].asLongOrNull(),
+                    speedText = map["speed_text"].asStr(),
+                    etaSeconds = map["eta_seconds"].asIntOrNull(),
+                    freeDiskBytes = map["free_disk_bytes"].asLongOrNull(),
+                    ffprobeVerified = map["ffprobe_verified"].asBoolOrNull(),
+                    mediaSummary = map["media_summary"].asStr(),
+                    actions = actions
+                )
+            }
+            "tiered_approval_card" -> {
+                val risk = (map["risk_level"].asStr() ?: if (map["tier"].asInt(2) >= 3) "L3" else "L2").uppercase()
+                val tier = map["tier"].asInt(if (risk == "L3") 3 else 2)
+                val taint = map["taint_level"].asStr() ?: "T0"
+                JarvisStructuredCard.TieredApproval(
+                    cardId = cardId,
+                    confirmationId = map["confirmation_id"].asStr() ?: cardId.orEmpty(),
+                    taskId = map["task_id"].asStr(),
+                    stepId = map["step_id"].asStr(),
+                    riskLevel = risk,
+                    tier = tier,
+                    title = map["title"].asStr() ?: if (risk == "L3") "L3 硬件指纹核身" else "L2 动作确认",
+                    summary = map["summary"].asStr().orEmpty(),
+                    capabilityId = map["capability_id"].asStr(),
+                    targets = map["targets"].asList().mapNotNull { it?.toString()?.takeIf(String::isNotBlank) },
+                    argv = map["argv"].asList().mapNotNull { it?.toString() },
+                    cwd = map["cwd"].asStr(),
+                    envHash = map["env_hash"].asStr(),
+                    freeDiskBytes = map["free_disk_bytes"].asLongOrNull(),
+                    estimatedSizeBytes = map["estimated_size_bytes"].asLongOrNull(),
+                    estimatedCostUsd = map["estimated_cost_usd"].asDouble(0.0),
+                    taintLevel = taint,
+                    taintWarning = map["taint_warning"].asStr(),
+                    requiresHardwareSignature = map["requires_hardware_signature"].asBool(risk == "L3" || tier >= 3),
+                    challengeNonce = map["challenge_nonce"].asStr() ?: map["nonce"].asStr(),
+                    actionScopeSha256 = map["action_scope_sha256"].asStr(),
+                    expiresAt = map["expires_at"].asStr(),
+                    expiresAtMs = map["expires_at_ms"].asLongOrNull(),
+                    status = map["status"].asStr() ?: "pending",
+                    actions = actions
+                )
+            }
+            "memory_candidate_card" -> {
+                val cid = map["candidate_id"].asStr() ?: cardId ?: return null
+                val content = map["content"].asStr() ?: return null
+                JarvisStructuredCard.MemoryCandidate(
+                    cardId = cardId,
+                    candidateId = cid,
+                    title = map["title"].asStr() ?: "候选记忆待确认",
+                    content = content,
+                    kind = map["kind"].asStr() ?: "fact",
+                    scope = map["scope"].asStr() ?: "global",
+                    tags = map["tags"].asList().mapNotNull { it?.toString()?.takeIf(String::isNotBlank) },
+                    proposedBy = map["proposed_by"].asStr(),
+                    taintLevel = map["taint_level"].asStr() ?: "T0",
+                    conflictHint = map["conflict_hint"].asStr(),
+                    status = map["status"].asStr() ?: "pending",
+                    queueExpiresAt = map["queue_expires_at"].asStr(),
+                    actions = actions
+                )
+            }
+            "comparison_card" -> {
+                val rows = map["rows"].asList().mapNotNull { r ->
+                    val rm = r.asMap() ?: return@mapNotNull null
+                    val pos = rm["positions"].asMap().orEmpty().mapValues { it.value?.toString().orEmpty() }
+                    JarvisComparisonRow(
+                        dimension = rm["dimension"].asStr().orEmpty(),
+                        positions = pos,
+                        consensus = rm["consensus"].asBool(false),
+                        recommendation = rm["recommendation"].asStr()
+                    )
+                }
+                JarvisStructuredCard.Comparison(
+                    cardId = cardId,
+                    title = map["title"].asStr() ?: "多模型盲评对比",
+                    subtitle = map["subtitle"].asStr(),
+                    participants = map["participants"].asList().mapNotNull { it?.toString()?.takeIf(String::isNotBlank) },
+                    consensusPoints = map["consensus_points"].asList().mapNotNull { it?.toString()?.takeIf(String::isNotBlank) },
+                    rows = rows,
+                    recommendation = map["recommendation"].asStr(),
+                    actions = actions
+                )
+            }
+            else -> null
+        }
+    }
+
+    fun parseMemoryCandidates(json: JSONObject): List<JarvisMemoryCandidateItem> =
+        parseMemoryCandidatesFromMap(json.dashboardJson())
+
+    fun parseMemoryCandidatesFromMap(map: Map<String, Any?>): List<JarvisMemoryCandidateItem> {
+        val rawList = map["items"].asList().ifEmpty { map["candidates"].asList() }
+        return rawList.mapNotNull { it.asMap()?.let(::parseMemoryCandidateItemFromMap) }
+    }
+
+    fun parseMemoryCandidateItemFromMap(map: Map<String, Any?>): JarvisMemoryCandidateItem? {
+        val id = map["id"].asStr() ?: map["candidate_id"].asStr() ?: return null
+        val content = map["content"].asStr() ?: return null
+        val sim = map["similarity"].asMap()
+        val hasDup = sim?.get("has_duplicate").asBool(false) || sim?.get("exact_duplicate").asBool(false)
+        val hasConflict = sim?.get("has_conflict").asBool(false)
+        val hint = when {
+            hasConflict -> "与既有记忆存在潜在冲突"
+            hasDup -> "与既有记忆高度相似"
+            else -> sim?.get("status").asStr()?.takeIf { it != "unique" && it != "clean" && it != "ok" }
+        }
+        return JarvisMemoryCandidateItem(
+            id = id,
+            content = content,
+            kind = map["kind"].asStr() ?: "fact",
+            scope = map["scope"].asStr() ?: "global",
+            tags = map["tags"].asList().mapNotNull { it?.toString()?.takeIf(String::isNotBlank) },
+            source = map["source"].asStr(),
+            proposedBy = map["proposed_by"].asStr(),
+            taintLevel = map["taint_level"].asStr() ?: "T0",
+            hasDuplicate = hasDup,
+            hasConflict = hasConflict,
+            similarityHint = hint,
+            createdAt = map["created_at"].asStr(),
+            queueExpiresAt = map["queue_expires_at"].asStr(),
+            queueTtlRemainingSeconds = map["queue_ttl_remaining_seconds"].asIntOrNull()
         )
     }
 
@@ -678,21 +1233,30 @@ internal object JarvisParser {
         val pcMap = map["pending_confirmation"].asMap()
         val pc = pcMap?.let { p ->
             val sc = p["action_scope"].asMap().orEmpty()
+            val risk = p["risk_level"].asStr() ?: "L2"
+            val parsedArgv = sc["argv"].asList().ifEmpty { p["argv"].asList() }.mapNotNull { it?.toString() }
             JarvisPendingConfirmation(
                 confirmationId = p["confirmation_id"].asStr().orEmpty(),
                 stepId = p["step_id"].asStr().orEmpty(),
-                riskLevel = p["risk_level"].asStr() ?: "L2",
+                riskLevel = risk,
                 targetDeviceId = p["target_device_id"].asStr() ?: "mac-primary",
                 actionScope = JarvisActionScope(
                     capabilityId = sc["capability_id"].asStr().orEmpty(),
                     targets = sc["targets"].asList().mapNotNull { it?.toString() },
                     summary = sc["summary"].asStr().orEmpty(),
                     irreversible = sc["irreversible"].asBool(false),
-                    estimatedCostUsd = sc["estimated_cost_usd"].asDouble(0.0)
+                    estimatedCostUsd = sc["estimated_cost_usd"].asDouble(0.0),
+                    argv = parsedArgv,
+                    cwd = sc["cwd"].asStr() ?: p["cwd"].asStr(),
+                    envHash = sc["env_hash"].asStr() ?: p["env_hash"].asStr()
                 ),
                 actionScopeSha256 = p["action_scope_sha256"].asStr().orEmpty(),
                 expiresAt = p["expires_at"].asStr().orEmpty(),
-                failClosed = p["fail_closed"].asBool(true)
+                failClosed = p["fail_closed"].asBool(true),
+                challengeNonce = p["challenge_nonce"].asStr() ?: p["nonce"].asStr(),
+                expiresAtMs = p["expires_at_ms"].asLongOrNull(),
+                requiresHardwareSignature = p["requires_hardware_signature"].asBool(risk.equals("L3", ignoreCase = true)),
+                taintLevel = p["taint_level"].asStr() ?: map["taint_level"].asStr()
             )
         }
 
@@ -719,6 +1283,18 @@ internal object JarvisParser {
         val ov = ovMap?.let(::parseOrchestrationViewFromMap)
 
         val frMap = map["final_result"].asMap()
+        val execRefMap = map["executor_ref"].asMap()
+        val parsedCards = buildList {
+            map["structured_cards"].asList().forEach { it.asMap()?.let(::parseStructuredCardFromMap)?.let(::add) }
+            map["cards"].asList().forEach { it.asMap()?.let(::parseStructuredCardFromMap)?.let(::add) }
+            frMap?.get("structured_cards").asList().forEach { it.asMap()?.let(::parseStructuredCardFromMap)?.let(::add) }
+            frMap?.get("cards").asList().forEach { it.asMap()?.let(::parseStructuredCardFromMap)?.let(::add) }
+        }.let { mergeStructuredCards(emptyList(), it) }
+        val taintLevel = map["taint_level"].asStr() ?: frMap?.get("taint_level").asStr()
+        val selectedModel = map["selected_model"].asStr()
+            ?: map["preferred_model"].asStr()
+            ?: execRefMap?.get("model_id").asStr()
+            ?: rd?.cloudEgress?.targetModel
         val qMap = map["quota_usage"].asMap().orEmpty()
         val atts = map["attachments"].asList().mapNotNull { a ->
             val am = a.asMap() ?: return@mapNotNull null
@@ -758,7 +1334,10 @@ internal object JarvisParser {
             orchestrationView = ov,
             createdAt = map["created_at"].asStr().orEmpty(),
             updatedAt = map["updated_at"].asStr().orEmpty(),
-            externalConversationId = map["external_conversation_id"].asStr()
+            externalConversationId = map["external_conversation_id"].asStr(),
+            taintLevel = taintLevel,
+            selectedModel = selectedModel,
+            structuredCards = parsedCards
         )
     }
 

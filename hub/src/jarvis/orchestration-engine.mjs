@@ -106,35 +106,110 @@ function splitParallelSubtasks(cleanPrompt, maxConcurrency) {
   }))
 }
 
-function buildComparisonFromAnonymous(anonymized, mode) {
-  const v1 = anonymized[0]?.content || ''
-  const v2 = anonymized[1]?.content || ''
-  const consensus = [
-    '各方均聚焦原需求核心目标并给出了可执行落地路径',
-    '所有执行结果与原文附件均独立隔离落盘 outputs/，可随时展开复核'
-  ]
-  const matrix = []
-  if (anonymized.length >= 2) {
-    matrix.push({
-      dimension: mode === 'blind' ? '核心方案与侧重点' : '各方结论对照',
-      positions: {
-        [anonymized[0].label]: v1.slice(0, 180),
-        [anonymized[1].label]: v2.slice(0, 180)
-      },
-      consensus: v1 === v2,
-      recommendation: '优先采纳双方共识主干，分歧细节建议结合本地约束与可回滚验证小步推进'
-    })
-  } else if (anonymized.length === 1) {
-    matrix.push({
-      dimension: '部分完成结论（降级模式）',
-      positions: {
-        [anonymized[0].label]: v1.slice(0, 220)
-      },
-      consensus: false,
-      recommendation: '当前仅基于已完成分支生成汇总，可随时补跑超时方或切换替补补充对照'
-    })
+function extractComparisonPoints(text) {
+  const lines = String(text || '')
+    .split(/\r?\n/)
+    .map(l => l.replace(/^[-*•\d.)\s#>`]+/, '').trim())
+    .filter(l => l.length >= 6)
+  return lines.slice(0, 6)
+}
+
+function parseStructuredBlindSummary(summaryText, anonymized, mode) {
+  // 1. Try parsing explicit JSON block emitted by summarizer LLM
+  const jsonMatch = String(summaryText || '').match(/```json\s*([\s\S]*?)```/i)
+  if (jsonMatch) {
+    try {
+      const parsed = JSON.parse(jsonMatch[1].trim())
+      if (Array.isArray(parsed?.rows) && parsed.rows.length > 0) {
+        const cleanMarkdown = String(summaryText)
+          .replace(jsonMatch[0], '')
+          .trim() || String(parsed.recommendation || summaryText).trim()
+        const consensus = Array.isArray(parsed.consensus_points) && parsed.consensus_points.length > 0
+          ? parsed.consensus_points.map(String).filter(Boolean)
+          : ['已完成多路独立隔离评估并提取核心共识']
+        const rows = parsed.rows
+          .filter(r => r && typeof r.dimension === 'string' && r.positions && typeof r.positions === 'object')
+          .map(r => ({
+            dimension: String(r.dimension).trim() || '方案对照',
+            positions: Object.fromEntries(
+              Object.entries(r.positions).map(([k, v]) => [String(k), String(v ?? '').slice(0, 260)])
+            ),
+            consensus: Boolean(r.consensus),
+            recommendation: String(r.recommendation || parsed.recommendation || '建议按实测验证推进').trim()
+          }))
+        if (rows.length > 0) {
+          return {
+            cleanMarkdown,
+            consensus,
+            matrix: rows,
+            recommendation: String(parsed.recommendation || rows[0].recommendation)
+          }
+        }
+      }
+    } catch {}
   }
-  return {consensus, matrix}
+
+  // 2. Real token-overlap & structural comparison across anonymized viewpoints (ZERO fake v1 === v2!)
+  if (anonymized.length >= 2) {
+    const ptsA = extractComparisonPoints(anonymized[0].content)
+    const ptsB = extractComparisonPoints(anonymized[1].content)
+    const tokensA = new Set((String(anonymized[0].content || '').toLowerCase().match(/[\u4e00-\u9fff]{2,}|[a-z0-9_.-]{3,}/g) || []))
+    const tokensB = new Set((String(anonymized[1].content || '').toLowerCase().match(/[\u4e00-\u9fff]{2,}|[a-z0-9_.-]{3,}/g) || []))
+    const sharedTokens = [...tokensA].filter(t => tokensB.has(t))
+    const unionSize = Math.max(1, tokensA.size + tokensB.size - sharedTokens.length)
+    const overlapRatio = sharedTokens.length / unionSize
+    const hasStrongConsensus = overlapRatio >= 0.32
+
+    const sharedThemes = sharedTokens.slice(0, 5).join('、')
+    const consensus = sharedThemes
+      ? [`双方在核心要素（${sharedThemes}）上达成实质交集（词项重合率 ${Math.round(overlapRatio * 100)}%）`]
+      : ['双方从互补视角给出了独立分析与执行路径']
+
+    const matrix = [
+      {
+        dimension: mode === 'blind' ? '核心主张与技术路线' : '主干结论对照',
+        positions: {
+          [anonymized[0].label]: (ptsA[0] || anonymized[0].content || '').slice(0, 200) || '（无内容）',
+          [anonymized[1].label]: (ptsB[0] || anonymized[1].content || '').slice(0, 200) || '（无内容）'
+        },
+        consensus: hasStrongConsensus,
+        recommendation: hasStrongConsensus
+          ? '双方主干路线一致，可直接采纳共同结论落地验证'
+          : '双方路线存在侧重差异，建议对分歧点做最小原型或基准实测后再拍板'
+      }
+    ]
+    if (ptsA.length > 1 || ptsB.length > 1) {
+      matrix.push({
+        dimension: '风险边界与落地细节',
+        positions: {
+          [anonymized[0].label]: (ptsA.slice(1, 3).join('；') || ptsA[0] || '').slice(0, 200),
+          [anonymized[1].label]: (ptsB.slice(1, 3).join('；') || ptsB[0] || '').slice(0, 200)
+        },
+        consensus: overlapRatio >= 0.45,
+        recommendation: '合并双方列出的边界防护项纳入验收清单'
+      })
+    }
+    return {
+      cleanMarkdown: summaryText,
+      consensus,
+      matrix,
+      recommendation: matrix[0].recommendation
+    }
+  }
+
+  const singleContent = (anonymized[0]?.content || '').slice(0, 220) || '（已完成单路结果）'
+  const singleRow = {
+    dimension: '已完成分支结论（部分完成模式）',
+    positions: {[anonymized[0]?.label || '观点 1']: singleContent},
+    consensus: false,
+    recommendation: '当前基于已完成分支输出结论，可按需补跑未完成分支或切换替补交叉验真'
+  }
+  return {
+    cleanMarkdown: summaryText,
+    consensus: ['已保留已完成分支独立结论，待交叉复核'],
+    matrix: [singleRow],
+    recommendation: singleRow.recommendation
+  }
 }
 
 function buildDegradedRetryOptions(fallbackState, mode) {
@@ -690,7 +765,8 @@ export class JarvisOrchestrationEngine {
     // Run local DSH summarizer (strictly local-loopback, 0 cloud egress)
     const sumStart = this.nowFn()
     const summaryPromptLines = [
-      `你是本地匿名汇总引擎（dsh），请基于以下${saved.mode === 'blind' ? '去标识化双盲观点（严禁泄露模型名）' : '多方执行产出'}生成统一结论、共识点与分歧对照：`,
+      `你是匿名对比汇总引擎，请基于以下${saved.mode === 'blind' ? '去标识化双盲观点（严禁猜测或泄露模型名）' : '多方执行产出'}提炼真实共识点、实质分歧与行动建议。`,
+      '请在简明中文结论末尾附上 ```json 代码块，包含 {"consensus_points":["..."],"recommendation":"...","rows":[{"dimension":"...","positions":{"观点 1":"...","观点 2":"..."},"consensus":true,"recommendation":"..."}]}：',
       `原需求：${saved.directive.clean_prompt}`
     ]
     for (const item of anonymized) {
@@ -733,9 +809,23 @@ export class JarvisOrchestrationEngine {
       summaryMarkdown = `已完成 ${completedEntries.length}/${saved.participants.length} 分支执行（本地汇总降级为结构化拼装）。`
     }
 
-    const {consensus, matrix} = buildComparisonFromAnonymous(anonymized, saved.mode)
+    const parsedComp = parseStructuredBlindSummary(summaryMarkdown, anonymized, saved.mode)
+    summaryMarkdown = parsedComp.cleanMarkdown || summaryMarkdown
+    const {consensus, matrix, recommendation} = parsedComp
     if (partialOverride) {
       summaryMarkdown = `> **部分完成降级汇总（已完成 ${completedEntries.length}/${saved.participants.length}）**\n\n${summaryMarkdown}`
+    }
+
+    const comparisonCard = {
+      card_type: 'comparison_card',
+      card_id: `card-comp-${task.task_id}`,
+      title: saved.mode === 'blind' ? '双盲隔离对比结论' : `${saved.directive.primary_prefix} 多方对照结论`,
+      subtitle: `${completedEntries.length}/${saved.participants.length} 路独立产出 · 匿名交叉汇总`,
+      participants: saved.participants.map(p => `${p.executor_id} (${p.status})`),
+      consensus_points: consensus,
+      rows: matrix,
+      recommendation,
+      actions: []
     }
 
     const summaryArtifact = this.jarvisLedger.writeOutputArtifact(task.task_id, {
@@ -785,6 +875,7 @@ export class JarvisOrchestrationEngine {
       orchestration_view: orchView,
       summary_markdown: summaryMarkdown,
       comparison_matrix: matrix,
+      structured_cards: [comparisonCard],
       quota_usage: quotaUsage,
       artifacts: [...saved.artifactsByIdx.filter(Boolean), summaryArtifact]
     }

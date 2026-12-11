@@ -66,11 +66,13 @@ export class WinWorkerSupervisor {
     this.onRestart=onRestart
 
     this.stopping=false
+    this.probing=false
     this.child=null
     this.childStartedAt=0
     this.restartCount=0
     this.backoffMs=initialBackoffMs
     this.consecutiveHealthFailures=0
+    this.logWriteCounter=0
     this.healthTimer=null
     this.restartTimer=null
     this.stoppedResolve=null
@@ -81,9 +83,23 @@ export class WinWorkerSupervisor {
     this.workerPidFile=path.join(this.logsDir,'worker.pid')
   }
 
+  rotateLogIfNeeded(filePath,maxBytes=10*1024*1024,maxBackups=5) {
+    try {
+      const st=fs.statSync(filePath,{throwIfNoEntry:false})
+      if(!st || st.size<maxBytes) return
+      for(let i=maxBackups-1;i>=1;i--) {
+        const src=`${filePath}.${i}`
+        const dst=`${filePath}.${i+1}`
+        if(fs.existsSync(src)) fs.renameSync(src,dst)
+      }
+      fs.renameSync(filePath,`${filePath}.1`)
+    } catch {}
+  }
+
   appendLog(message) {
     try {
-      fs.mkdirSync(this.logsDir,{recursive:true})
+      fs.mkdirSync(this.logsDir,{recursive:true,mode:0o700})
+      this.rotateLogIfNeeded(this.watchdogLog)
       fs.appendFileSync(this.watchdogLog,`${now()} [supervisor] ${message}\n`,'utf8')
     } catch {}
   }
@@ -100,22 +116,29 @@ export class WinWorkerSupervisor {
     this.stopHealthLoop()
     if(!this.healthIntervalMs || this.healthIntervalMs<=0) return
     this.healthTimer=setInterval(async()=>{
-      if(this.stopping || !this.child || this.child.exitCode!==null) return
+      if(this.probing || this.stopping || !this.child || this.child.exitCode!==null) return
       if(Date.now()-this.childStartedAt<this.healthGraceMs) return
       const target=this.loadProbeTarget()
       if(!target) return
-      const res=await this.probeHealth(target)
-      if(res?.ok) {
-        this.consecutiveHealthFailures=0
-        return
-      }
-      this.consecutiveHealthFailures++
-      this.appendLog(`health probe failed (${this.consecutiveHealthFailures}/${this.healthFailureThreshold}): ${res?.error || `HTTP ${res?.status || 0}`}`)
-      if(this.consecutiveHealthFailures>=this.healthFailureThreshold && this.child && !this.stopping) {
-        const hungPid=this.child.pid
-        this.consecutiveHealthFailures=0
-        this.appendLog(`worker pid=${hungPid} unresponsive; killing process tree for self-healing restart`)
-        this.killTreeFn(this.child,{platform:process.platform})
+      this.probing=true
+      try {
+        const res=await this.probeHealth(target)
+        if(res?.ok) {
+          this.consecutiveHealthFailures=0
+          return
+        }
+        this.consecutiveHealthFailures++
+        this.appendLog(`health probe failed (${this.consecutiveHealthFailures}/${this.healthFailureThreshold}): ${res?.error || `HTTP ${res?.status || 0}`}`)
+        if(this.consecutiveHealthFailures>=this.healthFailureThreshold && this.child && !this.stopping) {
+          const hungPid=this.child.pid
+          this.consecutiveHealthFailures=0
+          this.appendLog(`worker pid=${hungPid} unresponsive; killing process tree for self-healing restart`)
+          this.killTreeFn(this.child,{platform:process.platform})
+        }
+      } catch(err) {
+        this.appendLog(`health probe exception: ${err?.message || err}`)
+      } finally {
+        this.probing=false
       }
     },this.healthIntervalMs)
     this.healthTimer.unref?.()
@@ -154,11 +177,19 @@ export class WinWorkerSupervisor {
     this.appendLog(`launched worker pid=${child.pid ?? 'unknown'} entry=${this.entryScript} (restarts=${this.restartCount})`)
     const outFile=path.join(this.logsDir,'worker-stdout.log')
     const errFile=path.join(this.logsDir,'worker-stderr.log')
+    this.rotateLogIfNeeded(outFile)
+    this.rotateLogIfNeeded(errFile)
     child.stdout?.on('data',chunk=>{
-      try {fs.appendFileSync(outFile,chunk)} catch {}
+      try {
+        if((++this.logWriteCounter & 0xff)===0) this.rotateLogIfNeeded(outFile)
+        fs.appendFileSync(outFile,chunk)
+      } catch {}
     })
     child.stderr?.on('data',chunk=>{
-      try {fs.appendFileSync(errFile,chunk)} catch {}
+      try {
+        if((++this.logWriteCounter & 0xff)===0) this.rotateLogIfNeeded(errFile)
+        fs.appendFileSync(errFile,chunk)
+      } catch {}
     })
     let handled=false
     const onExited=(code,signal)=>{
@@ -242,4 +273,11 @@ if(isDirectEntry) {
   const onSig=()=>void sup.stop().then(()=>process.exit(0))
   process.on('SIGINT',onSig)
   process.on('SIGTERM',onSig)
+  process.on('unhandledRejection',reason=>{
+    sup.logLine(`[supervisor unhandledRejection] ${String(reason?.stack || reason?.message || reason || 'unknown').slice(0,400)}`)
+  })
+  process.on('uncaughtException',err=>{
+    sup.logLine(`[supervisor uncaughtException] ${String(err?.stack || err?.message || err || 'unknown').slice(0,400)}`)
+    void sup.stop().finally(()=>process.exit(1))
+  })
 }

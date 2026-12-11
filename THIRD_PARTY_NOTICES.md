@@ -9,10 +9,13 @@
 | Gradle Wrapper | 8.9 | Apache-2.0 | `android/gradle/wrapper/gradle-wrapper.jar` 与 `gradle-wrapper.properties` |
 | Android Gradle Plugin | 8.7.3 | Apache-2.0 | `android/build.gradle.kts`，坐标 `com.android.application` |
 | Kotlin Gradle Plugin | 2.0.21 | Apache-2.0 | `android/build.gradle.kts`，坐标 `org.jetbrains.kotlin.android` |
+| Kotlin Compose Compiler Plugin | 2.0.21 | Apache-2.0 | `android/build.gradle.kts`，坐标 `org.jetbrains.kotlin.plugin.compose` |
 | AndroidX Activity Compose | 1.9.3 | Apache-2.0 | `android/app/build.gradle.kts`，坐标 `androidx.activity:activity-compose` |
 | Jetpack Compose BOM | 2024.10.01 | Apache-2.0 | `android/app/build.gradle.kts`，坐标 `androidx.compose:compose-bom` |
 | Jetpack Compose Material 3 | 由 BOM 管理 | Apache-2.0 | `android/app/build.gradle.kts`，坐标 `androidx.compose.material3:material3` |
 | OkHttp | 4.12.0 | Apache-2.0 | `android/app/build.gradle.kts`，坐标 `com.squareup.okhttp3:okhttp` |
+| Go Standard Library (`pty-daemon`) | Go 1.22+ | BSD-3-Clause | `hub/pty-daemon/go.mod`，零第三方 Go 模块与零 CGO 依赖 |
+| JUnit 4 / Hamcrest / Gson（仅测试） | 由 Gradle 8.9 分发包提供 | EPL-1.0 / BSD-3-Clause / Apache-2.0 | `android/app/build.gradle.kts` `testImplementation`，仅用于本地/CI JVM 单测，不打入 APK |
 
 Hub 与 Win Worker 运行时均为零 npm 依赖。Android 单测仅使用构建环境提供的 JUnit / JSON 测试类库。
 
