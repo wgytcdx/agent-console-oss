@@ -4,7 +4,7 @@ Android 8.0（API 26）及以上。通过手机的 Tailscale 连接 Mac Hub。�
 
 ## 构建
 
-从 android/ 执行。使用 JDK 17 或 21，Android SDK Platform 35、Build Tools 34.0.0、Platform Tools。设置 ANDROID_HOME 或在本机 local.properties 填 sdk.dir。Gradle Wrapper 固定 8.9，Kotlin 和 Compose 编译插件固定 2.0.21。
+在 `android/` 目录运行构建命令。使用 JDK 17 或 21，安装 Android SDK Platform 35、Build Tools 35.0.0 和 Platform Tools。Gradle 版本见 [Wrapper 配置](gradle/wrapper/gradle-wrapper.properties)，Android Gradle Plugin、Kotlin 和 Compose 插件版本见 [构建配置](build.gradle.kts)。
 
 ```sh
 ./gradlew :app:assembleDebug
